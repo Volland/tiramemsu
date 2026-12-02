@@ -1688,11 +1688,12 @@ class Database:
 
     def tags(self) -> List[Dict[str, Any]]:
         """The live tags, by name: ``[{"name", "t", "taggedIn", "eid"}]``."""
-        return json.loads(_call(self._native, "tags", "{}"))["tags"]
+        tags: List[Dict[str, Any]] = json.loads(_call(self._native, "tags", "{}"))["tags"]
+        return tags
 
     def resolve(self, ref: Any) -> int:
         """Resolve a tag, a number or ``"now"`` to a committed transaction number."""
-        return json.loads(_call(self._native, "resolve", json.dumps({"ref": ref})))["t"]
+        return int(json.loads(_call(self._native, "resolve", json.dumps({"ref": ref})))["t"])
 
     def diff(
         self,
@@ -1716,7 +1717,7 @@ class Database:
         }
         if limit is not None:
             args["limit"] = limit
-        r = json.loads(_call(self._native, "diff", json.dumps(args)))
+        r: Dict[str, Any] = json.loads(_call(self._native, "diff", json.dumps(args)))
         for key in ("added", "removed", "transient"):
             for e in r[key]:
                 for pos in ("s", "p", "o"):
@@ -1729,7 +1730,8 @@ class Database:
         args: Dict[str, Any] = {"target": target}
         if tag_before is not None:
             args["tagBefore"] = tag_before
-        return json.loads(_call(self._native, "previewRevert", json.dumps(args)))
+        preview: Dict[str, Any] = json.loads(_call(self._native, "previewRevert", json.dumps(args)))
+        return preview
 
     def preview_bundle(
         self, bundle: Dict[str, Any], *, budget: Optional[QueryBudget] = None
