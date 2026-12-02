@@ -8,7 +8,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use redb::{
-    Database, ReadOnlyTable, ReadTransaction, ReadableDatabase, ReadableTable,
+    CompactionMode, Database, ReadOnlyTable, ReadTransaction, ReadableDatabase, ReadableTable,
     ReadableTableMetadata, Table, WriteTransaction,
 };
 use tm_core::term::TermKey;
@@ -213,7 +213,9 @@ impl RedbStore {
     pub fn compact(&self) -> Result<bool> {
         self.sync()?;
         let mut db = self.inner.db.write().expect("redb database lock");
-        db.compact()
+        // `Balanced` is what 4.x `compact()` did; `Maximum` would also repack
+        // partly filled pages and slow the next inserts (upgrade-redb, U-3)
+        db.compact(CompactionMode::Balanced)
             .map_err(|e| Error::storage(format!("redb: compaction refused: {e}")))
     }
 
@@ -228,7 +230,8 @@ impl RedbStore {
             .begin_read()
             .map_err(st)?;
         let t = r.open_table(PRED_STATS).map_err(st)?;
-        Ok(stats_of(t.get(p).map_err(st)?.map(|v| *v.value())))
+        let v = t.get(p).map_err(st)?.map(|v| *v.value());
+        Ok(stats_of(v))
     }
 
     /// Which of the six live and three history permutations hold statement `eid`
@@ -440,7 +443,7 @@ impl RedbRead {
 fn log_after<T: ReadableTable<&'static [u8], ()>>(t: &T, after: i64) -> Result<Vec<i64>> {
     let lo = key(&[after, i64::MAX]);
     let mut out = Vec::new();
-    for e in t.range::<&[u8]>(lo.as_slice()..).map_err(st)? {
+    for e in t.range(lo.as_slice()..).map_err(st)? {
         let (k, _) = e.map_err(st)?;
         if k.value() == lo.as_slice() {
             continue;
@@ -454,7 +457,7 @@ fn volatile_rows<T: ReadableTable<&'static [u8], &'static [u8; 16]>>(
     t: &T,
 ) -> Result<Vec<(i64, i64, VolatileRow)>> {
     let mut out = Vec::new();
-    for e in t.range::<&[u8]>(..).map_err(st)? {
+    for e in t.range(..).map_err(st)? {
         let (k, v) = e.map_err(st)?;
         let v = v.value();
         out.push((
@@ -473,7 +476,7 @@ fn embedding_rows<T: ReadableTable<&'static [u8], &'static [u8]>>(
     t: &T,
 ) -> Result<Vec<EmbeddingRow>> {
     let mut out = Vec::new();
-    for e in t.range::<&[u8]>(..).map_err(st)? {
+    for e in t.range(..).map_err(st)? {
         let (k, v) = e.map_err(st)?;
         out.push(embedding_row(at(k.value(), 0), at(k.value(), 1), v.value()));
     }
@@ -485,7 +488,7 @@ fn tokens_with_prefix<T: ReadableTable<&'static str, u64>>(
     prefix: &str,
 ) -> Result<Vec<String>> {
     let mut out = Vec::new();
-    for e in t.range::<&str>(prefix..).map_err(st)? {
+    for e in t.range(prefix..).map_err(st)? {
         let (k, _) = e.map_err(st)?;
         if !k.value().starts_with(prefix) {
             break;
@@ -503,10 +506,7 @@ fn postings<T: ReadableTable<&'static [u8], &'static [u8]>>(
     pre.push(0);
     let end = prefix_end(&pre).expect("a token prefix ends");
     let mut out = Vec::new();
-    for e in t
-        .range::<&[u8]>(pre.as_slice()..end.as_slice())
-        .map_err(st)?
-    {
+    for e in t.range(pre.as_slice()..end.as_slice()).map_err(st)? {
         let (k, v) = e.map_err(st)?;
         out.push((at(&k.value()[pre.len()..], 0), positions(v.value())));
     }
@@ -541,7 +541,7 @@ impl ReadStore for RedbRead {
     fn tx_at_or_before(&self, instant: i64) -> Result<i64> {
         Ok(self
             .tx_instant
-            .range::<i64>(..=instant)
+            .range(..=instant)
             .map_err(st)?
             .next_back()
             .transpose()
@@ -632,7 +632,7 @@ impl ReadStore for RedbRead {
 
     fn pred_multi_all(&self) -> Result<Vec<i64>> {
         self.pred_multi
-            .range::<i64>(..)
+            .range(..)
             .map_err(st)?
             .map(|e| e.map(|(k, _)| k.value()).map_err(st))
             .collect()
@@ -676,7 +676,7 @@ impl ReadStore for RedbRead {
         let end = prefix_end(&pre).expect("an id prefix ends");
         let range = self
             .embedding
-            .range::<&[u8]>(pre.as_slice()..end.as_slice())
+            .range(pre.as_slice()..end.as_slice())
             .map_err(st)?;
         Ok(Box::new(range.map(move |e| {
             let (k, v) = e.map_err(st)?;
@@ -753,7 +753,7 @@ impl RedbWrite {
         let pre = key(&[a, b]);
         let end = prefix_end(&pre).expect("an id prefix ends");
         let n = t
-            .range::<&[u8]>(pre.as_slice()..end.as_slice())
+            .range(pre.as_slice()..end.as_slice())
             .map_err(st)?
             .take(2)
             .count();
@@ -788,7 +788,7 @@ impl ReadStore for RedbWrite {
     fn tx_at_or_before(&self, instant: i64) -> Result<i64> {
         let t = self.table(TX_INSTANT)?;
         let last = t
-            .range::<i64>(..=instant)
+            .range(..=instant)
             .map_err(st)?
             .next_back()
             .transpose()
@@ -857,7 +857,7 @@ impl ReadStore for RedbWrite {
     fn pred_multi_all(&self) -> Result<Vec<i64>> {
         let t = self.table(PRED_MULTI)?;
         let v: Result<Vec<i64>> = t
-            .range::<i64>(..)
+            .range(..)
             .map_err(st)?
             .map(|e| e.map(|(k, _)| k.value()).map_err(st))
             .collect();
@@ -901,7 +901,7 @@ impl ReadStore for RedbWrite {
         let pre = key(&[model]);
         let end = prefix_end(&pre).expect("an id prefix ends");
         let rows: Vec<Result<EmbeddingRow>> = t
-            .range::<&[u8]>(pre.as_slice()..end.as_slice())
+            .range(pre.as_slice()..end.as_slice())
             .map_err(st)?
             .map(|e| {
                 let (k, v) = e.map_err(st)?;

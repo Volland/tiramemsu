@@ -9,6 +9,34 @@ OpenSpec changes in `openspec/changes/archive/`.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-02
+
+Memory checkpoints (`openspec/changes/archive/2026-12-02-add-memory-checkpoints`, decisions D54–D60 in `lat.md/checkpoints.md`) and redb 5 (`openspec/changes/archive/2026-12-02-upgrade-redb`). No file format change: tags and restore links are statements under new engine-owned `sys:` predicates, and redb files written by earlier releases open unchanged.
+
+### Added
+
+- **Tags:** `Tx::tag(name, &at)`, `Tx::untag`, `View::tags`, `Db::tags`, `Db::resolve` and `Db::at_tag`; a moment is a `TxRef` (`now`, a transaction number, or a tag). Tags are history, so `asOf(t)` shows the tags of `t`.
+- **Diff:** `Db::diff(from, to, DiffOptions)` reports added, removed (with kind and transaction), superseded pairs and, on request, transient statements. It reads only rows with an event after `from`, through the event indexes. `by_content` sees through reverts.
+- **Revert:** `Tx::revert_to(target, RevertOptions)` and `Db::revert_to` retract what the target did not hold and re-assert what it held, with fresh eids, `sys:restoredFrom` links and a `sys:revertedTo` record. Nothing is deleted. `tag_before` makes a revert revertible, and `Db::preview_revert` dry-runs one.
+- **Surfaces:**
+  - bridge reads `tags`, `resolve`, `diff`, `previewRevert`; ops `tag`, `untag`, `revertTo`; `asOf` with `tag`;
+  - Node and Python wrappers;
+  - `tm tag|untag|tags|diff|revert`;
+  - MCP tools `checkpoint`, `checkpoints`, `diff`, and `revert` behind the new flag `--allow-revert`.
+- **Errors:** `TagExists`, `TagNotFound`, `InvalidTag`, `InvalidTx`.
+- **`tm-transitional`** (not published): posits and assertions after Rönnbäck's transitional modeling, stored as statements and resolved on read, with the paper's Archie example as tests.
+
+### Changed
+
+- **redb 5.0** (was 4.4.0): 4.6 fixed bugs that could lose data, and 5.0 is the current major version. `tm-redb` is ported to its API; `Db::compact` uses `CompactionMode::Balanced`. No layout change: a fixture written by redb 4.4.0 opens unchanged and is tested. New redb files start at 72 KiB instead of about 1 MiB.
+- **MSRV:** `rust-version` is 1.90 (was 1.88, which redb 4.4 already did not build on).
+- **Reserved predicates:** `sys:tag`, `sys:restoredFrom` and `sys:revertedTo` are engine-owned, so a user write of any of them is `ReservedNamespace`. `sys:restoredFrom`, like `sys:supersedes`, may name a retracted statement.
+- **MCP `tools/list`:** it now includes `checkpoint`, `checkpoints` and `diff`.
+
+### Not done
+
+- **Erasure:** reverting over erased content is specified but untestable until `add-crypto-shredding`. `RevertReport.erased` is always empty.
+
 ## [0.12.0] - 2026-11-01
 
 ELPI (λProlog) as a third reasoning language (`openspec/changes/archive/2026-10-31-add-elpi-*`, decisions E1–E13 in `lat.md/elpi.md`). No file format change: programs are ordinary statements. The feature `elpi` is off by default; it uses lean-elpi's `leanelpi` 0.4 from crates.io and links the native `libleanelpi` from a [lean-elpi release](https://github.com/Volland/lean-elpi/releases) (macOS and Linux), found through `LEANELPI_DIST`. `tm-elpi` and `tm-elpi-store` are published to crates.io.
@@ -312,7 +340,8 @@ First release.
 - Named graphs: `Tx::add_to_graph`, `remove_from_graph`, `clear_graph`, `View::graphs`, `View::graph_members`. SPARQL gains `GRAPH`, `FROM NAMED` and graph management updates.
 - JSON bridge (`tiramemsu-json`), Node.js bindings (`@tiramemsu/node`) and Python bindings (`tiramemsu`), with release workflows for PyPI wheels and npm.
 
-[Unreleased]: https://github.com/Volland/tiramemsu/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/Volland/tiramemsu/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/Volland/tiramemsu/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/Volland/tiramemsu/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/Volland/tiramemsu/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/Volland/tiramemsu/compare/v0.9.0...v0.10.0

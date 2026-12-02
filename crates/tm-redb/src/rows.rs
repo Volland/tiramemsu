@@ -158,8 +158,8 @@ where
     T: ReadableTable<&'static [u8], &'static [u8; 24]>,
 {
     let range = match pre.end() {
-        Some(end) => t.range::<&[u8]>(pre.as_slice()..end.as_slice()),
-        None => t.range::<&[u8]>(pre.as_slice()..),
+        Some(end) => t.range(pre.as_slice()..end.as_slice()),
+        None => t.range(pre.as_slice()..),
     }
     .map_err(st)?;
     Ok(range.filter_map(move |e| match e {
@@ -182,8 +182,8 @@ where
     T: ReadableTable<&'static [u8], &'static [u8; 32]>,
 {
     let range = match pre.end() {
-        Some(end) => t.range::<&[u8]>(pre.as_slice()..end.as_slice()),
-        None => t.range::<&[u8]>(pre.as_slice()..),
+        Some(end) => t.range(pre.as_slice()..end.as_slice()),
+        None => t.range(pre.as_slice()..),
     }
     .map_err(st)?;
     Ok(range.filter_map(move |e| match e {
@@ -203,7 +203,7 @@ pub fn scan_stmt<'t, T>(
 where
     T: ReadableTable<i64, &'static [u8; 64]>,
 {
-    let range = t.range::<i64>(..).map_err(st)?;
+    let range = t.range(..).map_err(st)?;
     Ok(range.filter_map(move |e| match e {
         Ok((k, v)) => {
             let r = stmt_row(k.value(), v.value());

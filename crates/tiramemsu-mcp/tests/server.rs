@@ -106,6 +106,8 @@ fn read_only_refuses_writes_before_a_transaction() {
         "export_bundle",
         "conflicts",
         "preview_bundle",
+        "checkpoints",
+        "diff",
         "text_search",
         "vector_search",
         "recall",
@@ -529,7 +531,8 @@ fn protocol_handshake_and_errors() {
     let elpi_tools = if cfg!(feature = "elpi") { 5 } else { 0 };
     assert_eq!(
         r["result"]["tools"].as_array().unwrap().len(),
-        20 + n3_tools + datalog_tools + elpi_tools
+        // + checkpoint, checkpoints and diff (`revert` needs --allow-revert)
+        23 + n3_tools + datalog_tools + elpi_tools
     );
     // protocol errors
     let code = |r: Option<J>| r.unwrap()["error"]["code"].as_i64().unwrap();
@@ -1409,4 +1412,101 @@ fn elpi_tools() {
         .call_tool("enforce_elpi", &json!({ "program": "urn:tiramemsu:v:g" }))
         .unwrap();
     assert!(e["eid"].as_u64().is_some(), "{e}");
+}
+
+fn tool_names(server: &Server) -> Vec<String> {
+    server
+        .tools()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+// @tg: verifies:: [[openspec:memory-checkpoints#Agent access to revert is opt-in#Revert hidden by default]] {level: integration}
+#[test]
+fn revert_hidden_by_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = open(&dir);
+    let names = tool_names(&server);
+    for t in ["checkpoint", "checkpoints", "diff"] {
+        assert!(names.iter().any(|n| n == t), "{t} missing");
+    }
+    assert!(!names.iter().any(|n| n == "revert"));
+    let e = server
+        .call_tool("revert", &json!({ "target": "1" }))
+        .unwrap_err();
+    assert_eq!(e.code, "UnknownTool");
+    let with = Server::open(Config {
+        allow_revert: true,
+        ..config(&dir)
+    })
+    .unwrap();
+    let def = with
+        .tools()
+        .into_iter()
+        .find(|t| t["name"] == "revert")
+        .expect("listed with --allow-revert");
+    assert_eq!(def["annotations"]["destructiveHint"], true);
+}
+
+// @tg: verifies:: [[openspec:memory-checkpoints#Agent access to revert is opt-in#Read-only refuses writes]] {level: integration}
+#[test]
+fn checkpoint_read_only_refuses_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(&open(&dir));
+    let mut ro = Server::open(Config {
+        read_only: true,
+        allow_revert: true,
+        ..config(&dir)
+    })
+    .unwrap();
+    let before = counters(&ro);
+    let r = rpc_call(&mut ro, "checkpoint", json!({ "name": "start" }));
+    assert_eq!(tool_error(&r), "ReadOnly");
+    let r = rpc_call(&mut ro, "revert", json!({ "target": "1" }));
+    assert_eq!(tool_error(&r), "ReadOnly");
+    assert_eq!(counters(&ro), before);
+    let names = tool_names(&ro);
+    assert!(names.iter().any(|n| n == "diff"));
+    assert!(!names.iter().any(|n| n == "checkpoint" || n == "revert"));
+}
+
+// @tg: verifies:: [[openspec:memory-checkpoints#Agent access to revert is opt-in#Agent rolls back]] {level: integration}
+#[test]
+fn agent_rolls_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::open(Config {
+        allow_revert: true,
+        ..config(&dir)
+    })
+    .unwrap();
+    seed(&server);
+    let c = server
+        .call_tool("checkpoint", &json!({ "name": "start" }))
+        .unwrap();
+    assert_eq!(c["name"], "start");
+    let a = server
+        .call_tool(
+            "assert",
+            &json!({ "s": v("mallory"), "p": v("worksAt"), "o": v("acme") }),
+        )
+        .unwrap();
+    let list = server.call_tool("checkpoints", &json!({})).unwrap();
+    assert_eq!(list["checkpoints"][0]["name"], "start");
+    let d = server
+        .call_tool("diff", &json!({ "from": "start" }))
+        .unwrap();
+    assert_eq!(d["added"][0]["eid"], a["eid"]);
+    let p = server
+        .call_tool("revert", &json!({ "target": "start", "preview": true }))
+        .unwrap();
+    assert_eq!(p["preview"]["wouldCommit"], true);
+    let r = server
+        .call_tool("revert", &json!({ "target": "start" }))
+        .unwrap();
+    assert_eq!(r["revert"]["retracted"], json!([a["eid"]]));
+    let d = server
+        .call_tool("diff", &json!({ "from": "start", "byContent": true }))
+        .unwrap();
+    assert!(d["added"].as_array().unwrap().is_empty());
 }

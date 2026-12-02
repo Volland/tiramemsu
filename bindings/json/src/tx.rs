@@ -413,6 +413,29 @@ fn apply(tx: &mut Tx<'_>, ops: &[J]) -> Res<(Vec<J>, HashMap<String, Eid>)> {
                 let g = term(tx, op, "graph", &refs)?;
                 json!(tx.drop_graph(g)?.iter().map(|e| e.n()).collect::<Vec<_>>())
             }
+            "tag" => {
+                let name = op
+                    .get("name")
+                    .and_then(J::as_str)
+                    .ok_or_else(|| arg("`name` must be a string"))?;
+                let at = match op.get("at") {
+                    None | Some(J::Null) => tiramemsu::TxRef::Now,
+                    _ => crate::checkpoint::tx_ref(op, "at")?,
+                };
+                json!({ "eid": tx.tag(name, &at)?.n() })
+            }
+            "untag" => {
+                let name = op
+                    .get("name")
+                    .and_then(J::as_str)
+                    .ok_or_else(|| arg("`name` must be a string"))?;
+                json!({ "t": tx.untag(name)?.0 })
+            }
+            "revertTo" => {
+                let target = crate::checkpoint::tx_ref(op, "target")?;
+                let opts = crate::checkpoint::revert_options(op)?;
+                crate::checkpoint::revert_json(&tx.revert_to(&target, &opts)?)
+            }
             "importBundle" => {
                 let j = op
                     .get("bundle")

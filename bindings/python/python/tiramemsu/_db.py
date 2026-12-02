@@ -544,6 +544,30 @@ class TxBuilder:
         self._ops.append({"op": "importBundle", "bundle": bundle, "as": name})
         return Ref(name)
 
+    def tag(self, name: str, at: Any = None) -> None:
+        """Tag transaction *at* (a number, ``"now"`` or a tag; default the last
+        committed one) with *name*. Names are unique among live tags; the op's
+        entry in ``report.results`` is ``{"eid"}``."""
+        op: Dict[str, Any] = {"op": "tag", "name": name}
+        if at is not None:
+            op["at"] = at
+        self._ops.append(op)
+
+    def untag(self, name: str) -> None:
+        """Retract the live tag *name*; the op result is ``{"t"}``."""
+        self._ops.append({"op": "untag", "name": name})
+
+    def revert_to(self, target: Any, *, tag_before: Optional[str] = None) -> None:
+        """Make the live statements equal in content to those at *target* (a
+        number, ``"now"`` or a tag), by retracting and re-asserting; nothing is
+        deleted. With *tag_before*, the state before the revert is tagged so it
+        can be undone. The op result is ``{"t", "target", "retracted",
+        "restored": [{"from", "to"}], "erased"}``."""
+        op: Dict[str, Any] = {"op": "revertTo", "target": target}
+        if tag_before is not None:
+            op["tagBefore"] = tag_before
+        self._ops.append(op)
+
     def store_rules(self, rule_set: Any, n3: str) -> Ref:
         """Store N3 rule text as the rule set *rule_set* (an IRI ``str`` or a term).
 
@@ -1447,17 +1471,20 @@ class Database:
         *,
         tx: Optional[int] = None,
         instant: Any = None,
+        tag: Optional[str] = None,
     ) -> View:
         """A view of the database as it was at a past transaction or wall-clock time.
 
-        Specify exactly one of *tx* (a transaction number) or *instant* (a
-        ``datetime``, epoch-ms ``int``, or RFC 3339 ``str``).
+        Specify exactly one of *tx* (a transaction number), *instant* (a
+        ``datetime``, epoch-ms ``int``, or RFC 3339 ``str``) or *tag* (a live tag).
         """
-        if (tx is None) == (instant is None):
-            raise ValueError("specify exactly one of tx and instant")
+        if sum(x is not None for x in (tx, instant, tag)) != 1:
+            raise ValueError("specify exactly one of tx, instant and tag")
         view: Dict[str, Any] = {"kind": "asOf"}
         if tx is not None:
             view["tx"] = tx
+        elif tag is not None:
+            view["tag"] = tag
         else:
             view["instant"] = time_to_json(instant)
         return View(self._native, view)
@@ -1656,6 +1683,53 @@ class Database:
         """Delete a saved answer; returns whether there was one."""
         j = json.loads(_call(self._native, "deleteSavedAnswer", json.dumps({"name": name})))
         return bool(j["deleted"])
+
+    # ------------------------------------------------------------- checkpoints
+
+    def tags(self) -> List[Dict[str, Any]]:
+        """The live tags, by name: ``[{"name", "t", "taggedIn", "eid"}]``."""
+        return json.loads(_call(self._native, "tags", "{}"))["tags"]
+
+    def resolve(self, ref: Any) -> int:
+        """Resolve a tag, a number or ``"now"`` to a committed transaction number."""
+        return json.loads(_call(self._native, "resolve", json.dumps({"ref": ref})))["t"]
+
+    def diff(
+        self,
+        from_: Any,
+        to: Any = "now",
+        *,
+        by_content: bool = False,
+        include_transient: bool = False,
+        include_bookkeeping: bool = False,
+        limit: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """The net change between two moments: ``{"from", "to", "added", "removed",
+        "superseded", "transient", "complete"}``, statements with decoded terms.
+        With *by_content*, a revert shows as no change."""
+        args: Dict[str, Any] = {
+            "from": from_,
+            "to": to,
+            "byContent": by_content,
+            "includeTransient": include_transient,
+            "includeBookkeeping": include_bookkeeping,
+        }
+        if limit is not None:
+            args["limit"] = limit
+        r = json.loads(_call(self._native, "diff", json.dumps(args)))
+        for key in ("added", "removed", "transient"):
+            for e in r[key]:
+                for pos in ("s", "p", "o"):
+                    e[pos] = term_from_json(e[pos])
+        return r
+
+    def preview_revert(self, target: Any, *, tag_before: Optional[str] = None) -> Dict[str, Any]:
+        """Preview a revert to *target* as a dry run: ``{"wouldCommit", "report",
+        "failure"}``. Write and constraint failures are reported, not raised."""
+        args: Dict[str, Any] = {"target": target}
+        if tag_before is not None:
+            args["tagBefore"] = tag_before
+        return json.loads(_call(self._native, "previewRevert", json.dumps(args)))
 
     def preview_bundle(
         self, bundle: Dict[str, Any], *, budget: Optional[QueryBudget] = None

@@ -118,6 +118,19 @@ The read `conflicts` ([[query#Conflict Inspection]]) and the dry run `previewBun
 
 `previewBundle` takes `bundle` and `budget` and returns `{"wouldCommit", "failure", "root", "statements", "report", "burned": {"statements", "nodes", "blankNodes", "terms"}, "scope": {"basis", "t", "instant", "reserved": false}}` ([[bindings/json/src/tx.rs#preview_bundle]]); `failure` is the schema error object, and then `root`, `statements` and `report` are `null`. Applying is the `importBundle` op of `transact`. Node exposes `View.conflicts(opts)` and `Database.previewBundle(bundle, budget)`; Python `View.conflicts(s=, p=, limit=, confidence=, source=)` and `Database.preview_bundle(bundle, budget=)`, returning `Conflict` and `BundlePreview` dataclasses.
 
+### Checkpoints
+
+The checkpoint calls of [[time-model#Checkpoints]], in [[bindings/json/src/checkpoint.rs]]. A moment (`ref`, `from`, `to`, `target`, `at`) is a transaction number, `"now"` or a tag name.
+
+The reads are `tags` (`view`), returning `{"tags": [{"name", "t", "taggedIn", "eid"}]}`; `resolve` (`ref`), returning `{"t"}`; `diff` (`from`, `to` default `"now"`, `byContent`, `includeTransient`, `includeBookkeeping`, `limit`, `budget`), returning `{"from", "to", "added", "removed", "superseded": [{"removed", "added"}], "transient", "complete"}`; and `previewRevert` (`target`, `tagBefore`), returning `{"wouldCommit", "report", "failure"}`. Diff entries have the shape of a `triples` row.
+
+The transaction ops are `tag` (`name`, `at`) → `{"eid"}`, `untag` (`name`) → `{"t"}`, and `revertTo` (`target`, `tagBefore`), which returns `{"t", "target", "retracted", "restored": [{"from", "to"}], "erased"}`. An `asOf` view also accepts `tag`. The error codes are `TagExists`, `TagNotFound`, `InvalidTag` and `InvalidTx`.
+
+The wrappers:
+
+- **Node:** `Database.tags`, `resolve`, `diff(from, to?, opts)` and `previewRevert`; `Tx.tag`, `untag` and `revertTo`; `asOf({tag})`.
+- **Python:** `Database.tags`, `resolve`, `diff(from_, to, by_content=, …)` and `preview_revert`; `TxBuilder.tag`, `untag` and `revert_to`; `as_of(tag=)`.
+
 ### N3 Reasoning
 
 The N3 calls of [[reasoning]] behind the bridge feature `n3`, in [[bindings/json/src/n3.rs]]; without the feature they fail with `Unsupported`. Node, Python, wasm, the MCP server and the CLI build with it.

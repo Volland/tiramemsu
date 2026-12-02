@@ -260,3 +260,18 @@ Scheduled as milestone M6 (`add-crypto-shredding`). Format 1 reserves tag 15 `SE
 - Panics in operations or queries follow the same cleanup: capture advanced counters, roll back, burn ids, then resume the original panic. Ordinary transaction panics roll back their dictionary state and counters without burning ids.
 - It holds the single write lock, so it is meant for short speculation, not long-lived sandboxes.
 - Speculation always starts from "now". Branching the past is not supported, as in Datomic.
+
+## Checkpoints
+
+A tag names a committed transaction. A diff reports the net change between two moments, and a revert returns the live statements to an earlier moment without deleting or rewriting a row.
+
+The decisions are D54–D60 in [[checkpoints]]. The OpenSpec capability is `memory-checkpoints`.
+
+- **Tags:** `tx.tag(name, &at)` writes `(tx:<at> sys:tag "name")`, `tx.untag(name)` retracts it, and `View::tags` lists the live ones. A moment is a `TxRef`: `now`, a transaction number, or a tag. `Db::at_tag(name)` is `as_of` of the tagged transaction.
+- **Diff:** [[crates/tiramemsu/src/checkpoint.rs#Db#diff]] lists added, removed (with retraction kind and transaction), superseded pairs and, on request, transient statements. It reads only the rows with an event after `from`, through the event indexes. Content mode makes a revert read as no change, and bookkeeping (tags, transaction metadata, restored-from links) is left out by default.
+- **Revert:** [[crates/tm-core/src/checkpoint.rs#TxHandle#revert_to]] retracts what the target did not hold, then re-asserts what it held with fresh eids and `sys:restoredFrom` links, and records `sys:revertedTo`. Bookkeeping is left alone, and `tag_before` makes the revert itself revertible.
+- **Preview:** `Db::preview_revert` is the same revert as a dry run.
+- **Surfaces:** the JSON bridge (`tags`, `resolve`, `diff`, `previewRevert`, and the ops `tag`, `untag`, `revertTo`), Node and Python, `tm tag|untag|tags|diff|revert`, and the MCP tools `checkpoint`, `checkpoints`, `diff` and `revert`, the last behind `--allow-revert`.
+- **Both backends:** diff and revert are written once, over `ReadStore` and the backend-neutral write handle, so SQLite and redb give equal results.
+
+Speculation tries a change from now and discards it, while a checkpoint names a moment to compare with or return to. Neither is a branch: two lines of work are two files, which `add-memory-merge` will reconcile.

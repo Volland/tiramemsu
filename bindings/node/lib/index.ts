@@ -727,9 +727,72 @@ export interface SavedAnswer {
 }
 
 /** A time reference for `Database.asOf`. */
-export type TimeRef = { tx: number } | { instant: Date | number | string };
+export type TimeRef = { tx: number } | { instant: Date | number | string } | { tag: string };
 
-type ViewJson = { kind: string; tx?: number; instant?: number | string; validAt?: number | string };
+type ViewJson = { kind: string; tx?: number; instant?: number | string; tag?: string; validAt?: number | string };
+
+/** A moment for checkpoints: a transaction number, `"now"`, or a tag name. */
+export type TxRefInput = number | string;
+
+/** A live tag (`Database.tags`): `name` names transaction `t`, written by `taggedIn`. */
+export interface TagInfo {
+  name: string;
+  t: number;
+  taggedIn: number;
+  eid: number;
+}
+
+/** One statement of a `DiffReport`. */
+export interface DiffEntry {
+  eid: number;
+  s: Term;
+  p: Term;
+  o: Term;
+  validFrom: number | null;
+  validTo: number | null;
+  tAdd: number;
+  tRet: number | null;
+  retKind: string | null;
+}
+
+/** Options of `Database.diff`. */
+export interface DiffOptions {
+  /** Compare by content; a revert then shows as no change. */
+  byContent?: boolean;
+  /** Also list statements asserted and retracted inside the range. */
+  includeTransient?: boolean;
+  /** Also list tags, transaction metadata and restored-from links. */
+  includeBookkeeping?: boolean;
+  /** At most this many statements; `complete` is false when cut. */
+  limit?: number;
+}
+
+/** The net change between two moments (`Database.diff`). */
+export interface DiffReport {
+  from: number;
+  to: number;
+  added: DiffEntry[];
+  removed: DiffEntry[];
+  superseded: Array<{ removed: number; added: number }>;
+  transient: DiffEntry[];
+  complete: boolean;
+}
+
+/** What a revert did (the result of a `revertTo` op, or `RevertPreview.report`). */
+export interface RevertReport {
+  t: number;
+  target: number;
+  retracted: number[];
+  restored: Array<{ from: number; to: number }>;
+  erased: number[];
+}
+
+/** The result of `Database.previewRevert`: a dry-run revert, nothing committed. */
+export interface RevertPreview {
+  wouldCommit: boolean;
+  report: RevertReport | null;
+  failure: { code: string; message: string } | null;
+}
 
 // ---- N3 reasoning ----------------------------------------------------------
 
@@ -1789,6 +1852,32 @@ export class Tx {
   }
 
   /**
+   * Tags transaction `at` (default: the last committed one) with `name`. Names are unique
+   * among live tags; the op result is `{eid}`.
+   */
+  tag(name: string, at?: TxRefInput): void {
+    const op: Record<string, unknown> = { op: "tag", name };
+    if (at !== undefined) op.at = at;
+    this._ops.push(op);
+  }
+
+  /** Retracts the live tag `name`; the op result is `{t}`, the transaction it named. */
+  untag(name: string): void {
+    this._ops.push({ op: "untag", name });
+  }
+
+  /**
+   * Makes the live statements equal in content to those at `target` (a tag, a number or
+   * `"now"`), retracting and re-asserting; nothing is deleted. With `tagBefore`, the state
+   * before the revert is tagged so it can be undone. The op result is a `RevertReport`.
+   */
+  revertTo(target: TxRefInput, opts?: { tagBefore?: string }): void {
+    const op: Record<string, unknown> = { op: "revertTo", target };
+    if (opts?.tagBefore !== undefined) op.tagBefore = opts.tagBefore;
+    this._ops.push(op);
+  }
+
+  /**
    * Stores N3 rule text as the rule set `ruleSet`: one statement `(ruleSet n3:source "<n3>")`.
    * New text supersedes the live version (its materialized conclusions are retracted);
    * equal text returns the live statement. Text that does not parse fails the transaction
@@ -1948,6 +2037,7 @@ export class Database {
   /** A view as of a past transaction number (`{tx: n}`) or wall-clock instant (`{instant: ...}`). */
   asOf(ref: TimeRef): View {
     if ("tx" in ref) return new View(this._db, { kind: "asOf", tx: ref.tx });
+    if ("tag" in ref) return new View(this._db, { kind: "asOf", tag: ref.tag });
     return new View(this._db, { kind: "asOf", instant: timeArg(ref.instant) });
   }
 
@@ -2076,6 +2166,37 @@ export class Database {
     const args: Record<string, unknown> = { bundle };
     if (budget) args.budget = budget;
     return callNative(this._db, "previewBundle", args) as BundlePreview;
+  }
+
+  /** The live tags (or those of `view`), by name. */
+  tags(view?: TimeRef): TagInfo[] {
+    let v: ViewJson | undefined;
+    if (view !== undefined) {
+      if ("tx" in view) v = { kind: "asOf", tx: view.tx };
+      else if ("tag" in view) v = { kind: "asOf", tag: view.tag };
+      else v = { kind: "asOf", instant: timeArg(view.instant) };
+    }
+    return (callNative(this._db, "tags", v ? { view: v } : {}) as { tags: TagInfo[] }).tags;
+  }
+
+  /** Resolves a tag, a number or `"now"` to a committed transaction number. */
+  resolve(ref: TxRefInput): number {
+    return (callNative(this._db, "resolve", { ref }) as { t: number }).t;
+  }
+
+  /** The net change between two moments (`to` defaults to `"now"`). */
+  diff(from: TxRefInput, to?: TxRefInput, opts?: DiffOptions): DiffReport {
+    const args: Record<string, unknown> = { from, ...opts };
+    if (to !== undefined) args.to = to;
+    const r = callNative(this._db, "diff", args) as DiffReport;
+    const dec = (xs: DiffEntry[]) =>
+      xs.map((e) => ({ ...e, s: fromJson(e.s), p: fromJson(e.p), o: fromJson(e.o) }));
+    return { ...r, added: dec(r.added), removed: dec(r.removed), transient: dec(r.transient) };
+  }
+
+  /** Previews a revert to `target` as a dry run; failures are reported, not thrown. */
+  previewRevert(target: TxRefInput, opts?: { tagBefore?: string }): RevertPreview {
+    return callNative(this._db, "previewRevert", { target, ...opts }) as RevertPreview;
   }
 
   /** `View.reason` on the live database (`now()`). */

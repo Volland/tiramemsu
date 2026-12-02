@@ -47,6 +47,8 @@ Six more (2026-10-27) add the redb backend and its native runner ([[backends]]).
 | 0.7 | `fix-sparql-value-semantics` | Exact decimals, language-tag-preserving strings, zoned dates, `!p` paths |
 | 0.8 | `add-crypto-shredding` (M6) | Sealed terms under per-subject keys and erase, per [[time-model#Erasure]] |
 | 0.8 | `add-signed-bundles` | Ed25519-signed bundles with a trust policy |
+| 0.13 | `add-memory-checkpoints` (released in 0.13.0; erasure scenarios wait for `add-crypto-shredding`) | Tags on transactions, net diff, revert as a compensating transaction, preview; every surface, MCP `revert` opt-in ([[time-model#Checkpoints]]) |
+| 0.13 | `upgrade-redb` (released in 0.13.0) | redb 4.4 → 5.0 with no layout change, a redb 4.4 fixture test, MSRV 1.90 ([[storage#redb Layout]]) |
 | 0.9 | `add-memory-merge` | Merge across origins over the reserved origin bits ([[data-model#ObjectId#Origin Bits]]) |
 | 0.8 | `add-store-trait` | Typed storage trait, the shared transaction engine over it, an in-memory reference store, the SQLite engine as oracle ([[backends#Typed Storage Trait]]) |
 | 0.8 | `add-redb-backend` | redb storage with six live permutations, exact statistics, FTS5-compatible text index, detection, `Db::create`, `durability`, lossless `convert` ([[backends#Same Logical Database]]) |

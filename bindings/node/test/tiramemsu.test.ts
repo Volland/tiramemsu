@@ -1056,3 +1056,27 @@ describe("Datalog", () => {
     } finally { cleanup(dir); }
   });
 });
+
+// ---- memory checkpoints --------------------------------------------------
+
+describe("checkpoints", () => {
+  it("tags, diffs, previews and reverts", () => {
+    const { db, dir } = tempDb();
+    try {
+      db.transact((tx) => { tx.assert(alice, worksAt, acme); });
+      db.transact((tx) => { tx.tag("v1"); });
+      db.transact((tx) => { tx.assert(v("bob"), worksAt, acme); tx.retract(1); });
+      expect(db.tags().map((t) => [t.name, t.t])).toEqual([["v1", 1]]);
+      expect(db.resolve("v1")).toBe(1);
+      const d = db.diff("v1");
+      expect(d.added).toHaveLength(1);
+      expect(d.removed.map((e) => e.eid)).toEqual([1]);
+      expect(db.asOf({ tag: "v1" }).triples()).toHaveLength(1);
+      expect(db.previewRevert("v1").wouldCommit).toBe(true);
+      const r = db.transact((tx) => { tx.revertTo("v1", { tagBefore: "pre" }); });
+      expect((r.results[0] as { target: number }).target).toBe(1);
+      expect(db.diff("v1", "now", { byContent: true }).added).toHaveLength(0);
+      expect(() => db.transact((tx) => { tx.tag("pre"); })).toThrow(TiramemsuError);
+    } finally { cleanup(dir); }
+  });
+});

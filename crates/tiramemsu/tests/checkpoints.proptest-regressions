@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 358fb09e66a00eefd542591b1d331a57771c8d9f77fb51f6ecad946d97d9ab49 # shrinks to ops = [Assert(0, 0, 0), Revert(0), Supersede(0, 1), Layer(0, 0), Assert(0, 0, 0), Assert(0, 0, 0), Revert(11353393321619568813), Assert(0, 0, 0), Retract(12017136940392027456), Revert(41210433), Layer(515580249725706695, 0), Assert(0, 0, 0), Assert(0, 0, 0), Revert(290638130211559), Assert(0, 0, 0), Revert(11194784583495105325)], a = 0, b = 0
+cc bb7d3009524eda742f04219668ea895e8dc7f155f435ae0b787d60e54781f577 # shrinks to ops = [Assert(0, 0, 0), Supersede(0, 1), Layer(0, 0), Assert(0, 0, 0), Assert(0, 0, 0), Supersede(5710997080296916910, 0), Revert(256279812857554729), Revert(2220703283243885317), Layer(1166369409872570811, 0), Assert(0, 0, 0), Revert(0), Assert(0, 0, 0), Assert(0, 0, 0), Assert(0, 0, 0), Revert(0), Assert(0, 0, 0), Assert(0, 0, 0)], at = 14784918851379256660

@@ -86,6 +86,7 @@ past = db.as_of(instant=<span class="s">"2026-10-06T09:00:00Z"</span>)
     <div class="card"><span class="tag">Correct</span><h3>Supersede, confirm, speculate</h3><p>Correct a fact and its layers are replayed on the new one. Confirm a fact from a new source. Try changes in a <code>with</code> block that leaves no trace.</p></div>
     <div class="card"><span class="tag">Schema</span><h3>Cardinality, uniqueness, types</h3><p>Predicates can be single-valued, unique or typed, checked on every write, with idempotent <code>assert</code> and parallel edges by <code>create</code>.</p></div>
     <div class="card"><span class="tag">Review</span><h3>Conflicts and import previews</h3><p>See where values overlap in valid time, with every statement’s evidence, and dry-run a bundle from another memory before taking it.</p></div>
+    <div class="card"><span class="tag">Undo · new in 0.13</span><h3>Checkpoints</h3><p>Tag a moment, see exactly what changed since, and revert to it in one transaction. Nothing is deleted: the bad write stays in history and the revert records itself. <a href="articles/whats-new-0-13.html">What’s new</a> · <a href="articles/how-checkpoints-work.html">How it works →</a></p></div>
   </div>
   <h3 class="group">Time travel</h3>
   <div class="grid four">
@@ -161,6 +162,7 @@ past = db.as_of(instant=<span class="s">"2026-10-06T09:00:00Z"</span>)
       <tr><td>Speculative <code>with</code> blocks</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="n">–</td><td class="y eng">✓</td><td class="y">✓</td></tr>
       <tr><td>Predicate schemas</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="p">checked</td><td class="y eng">✓</td><td class="y">✓</td></tr>
       <tr><td>Conflicts and bundle previews</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>Checkpoints: tag, diff, revert</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>
       <tr><td>Fact bundles (export, import)</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>
       <tr class="grp"><td colspan="8">Time travel</td></tr>
       <tr><td>Now, as-of, history, valid-at views</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>

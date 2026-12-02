@@ -95,6 +95,8 @@ pub trait TxOps {
     fn assert_with(&mut self, s: Obj, p: Obj, o: Obj, opts: AssertOpts) -> Result<Asserted>;
     fn create(&mut self, s: Obj, p: Obj, o: Obj, valid: Valid) -> Result<Eid>;
     fn meta(&mut self, p: Obj, o: Obj) -> Result<Eid>;
+    #[doc(hidden)]
+    fn write_engine(&mut self, s: Obj, p: Obj, o: Obj, valid: Valid) -> Result<Eid>;
     fn confirm(&mut self, eid: Eid) -> Result<Eid>;
     fn upsert(&mut self, p: Obj, o: Obj) -> Result<ObjectId>;
     fn derive(&mut self, s: Obj, p: Obj, o: Obj, valid: Valid, support: &[Eid])
@@ -175,6 +177,15 @@ macro_rules! forward_tx_ops {
             o: $crate::handle::__Obj,
         ) -> $crate::handle::__Result<$crate::handle::__Eid> {
             Self::meta(self, p, o)
+        }
+        fn write_engine(
+            &mut self,
+            s: $crate::handle::__Obj,
+            p: $crate::handle::__Obj,
+            o: $crate::handle::__Obj,
+            valid: $crate::handle::__Valid,
+        ) -> $crate::handle::__Result<$crate::handle::__Eid> {
+            Self::write_engine(self, s, p, o, valid)
         }
         fn confirm(
             &mut self,
@@ -697,6 +708,18 @@ impl<'a> TxHandle<'a> {
     /// Decodes an id, seeing this transaction's own terms.
     pub fn decode(&mut self, id: ObjectId) -> Result<Value> {
         self.ops.decode(id)
+    }
+
+    /// An engine-owned insert (no reserved-namespace check); crate-internal.
+    pub(crate) fn write_engine(
+        &mut self,
+        s: impl IntoObj,
+        p: impl IntoObj,
+        o: impl IntoObj,
+        valid: Valid,
+    ) -> Result<Eid> {
+        self.ops
+            .write_engine(s.into_obj(), p.into_obj(), o.into_obj(), valid)
     }
 
     /// Allocates a fresh `NODE` id.

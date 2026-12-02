@@ -502,6 +502,83 @@ fn compaction_after_churn() {
     assert_eq!(rows(&redb(&p)), before);
 }
 
+// --- redb upgrades ------------------------------------------------------------------
+
+/// A redb file written by redb 4.4.0, the version every release from 0.8.0 to
+/// 0.12.0 shipped, with [`history`] and text indexing under [`clock`].
+const REDB_4_4_FIXTURE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/history-redb-4.4.redb"
+);
+
+fn fixture_opts() -> OpenOptions {
+    OpenOptions {
+        backend: Backend::Redb,
+        clock: clock(),
+        text_index: true,
+        ..OpenOptions::default()
+    }
+}
+
+/// Writes [`REDB_4_4_FIXTURE`]. Run once on a redb 4.4 build:
+/// `cargo test -p tiramemsu --features redb --test backends -- --ignored write_redb_fixture`.
+#[test]
+#[ignore = "regenerates a committed fixture; only meaningful on redb 4.4"]
+fn write_redb_fixture() {
+    let p = Path::new(REDB_4_4_FIXTURE);
+    let _ = std::fs::remove_file(p);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    let db = Db::open(p, fixture_opts()).unwrap();
+    history(&db);
+    db.compact().unwrap();
+}
+
+// @tg: verifies:: [[openspec:redb-storage#Files from earlier redb versions#A redb 4.4 file opens unchanged]] {since: "2026-11-30", level: integration}
+#[test]
+fn a_redb_4_4_file_opens_unchanged() {
+    let (d, old) = tmp("old.redb");
+    std::fs::copy(REDB_4_4_FIXTURE, &old).unwrap();
+    let fresh = d.path().join("fresh.redb");
+    let db = Db::open(&fresh, fixture_opts()).unwrap();
+    history(&db);
+    let migrated = Db::open(&old, fixture_opts()).unwrap();
+    assert_eq!(migrated.backend(), Backend::Redb);
+    assert_eq!(rows(&migrated), rows(&db));
+    assert_eq!(
+        migrated.events_since(0).unwrap(),
+        db.events_since(0).unwrap()
+    );
+    assert_eq!(migrated.now().graphs().unwrap(), db.now().graphs().unwrap());
+    for view in [Db::now, Db::history] {
+        let q = TextQuery::new("monday");
+        let a: Vec<_> = view(&migrated)
+            .text_search(&q)
+            .unwrap()
+            .into_iter()
+            .map(|h| (h.eid, h.rank, h.text))
+            .collect();
+        let b: Vec<_> = view(&db)
+            .text_search(&q)
+            .unwrap()
+            .into_iter()
+            .map(|h| (h.eid, h.rank, h.text))
+            .collect();
+        assert_eq!(a, b);
+    }
+    let next = |db: &Db| {
+        let r = db
+            .transact(TxOptions::default(), |tx| {
+                tx.assert(v("carol"), v("p"), Value::Int(1), Valid::ALWAYS)
+                    .map(|_| ())
+            })
+            .unwrap();
+        (r.t, r.asserted)
+    };
+    assert_eq!(next(&migrated), next(&db), "numbering continues");
+    migrated.compact().unwrap();
+    assert_eq!(rows(&migrated), rows(&db));
+}
+
 // --- durability-modes -------------------------------------------------------------
 
 /// Runs the named test in a child process with `CHILD` set, and waits for it.

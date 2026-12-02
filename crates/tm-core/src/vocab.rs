@@ -107,6 +107,14 @@ pub const ELPI_RECONCILED_COUNT: &str = "urn:tiramemsu:elpi:reconciledCount";
 
 /// `sys:inGraph`: the membership predicate `(eid sys:inGraph graph)` (engine-owned).
 pub const SYS_IN_GRAPH: &str = "urn:tiramemsu:sys:inGraph";
+/// `(tx sys:tag "name")`: names a committed transaction (engine-owned,
+/// OpenSpec change `add-memory-checkpoints`).
+pub const SYS_TAG: &str = "urn:tiramemsu:sys:tag";
+/// `(restored sys:restoredFrom original)`: a statement a revert asserted again
+/// (engine-owned lineage).
+pub const SYS_RESTORED_FROM: &str = "urn:tiramemsu:sys:restoredFrom";
+/// `(tx sys:revertedTo tx)`: the transaction a revert returned to (engine-owned).
+pub const SYS_REVERTED_TO: &str = "urn:tiramemsu:sys:revertedTo";
 /// `sys:derivedFrom`: the support link `(D sys:derivedFrom e)` of a derived belief
 /// `D` (engine-owned; written only by `Tx::derive`).
 pub const SYS_DERIVED_FROM: &str = "urn:tiramemsu:sys:derivedFrom";

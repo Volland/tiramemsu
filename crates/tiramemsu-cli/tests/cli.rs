@@ -606,3 +606,43 @@ fn cli_program_enforce() {
         .unwrap()
         .ends_with("not enforced"));
 }
+
+// @tg: verifies:: [[openspec:memory-checkpoints#Checkpoint surfaces#CLI dry run]] {level: e2e}
+#[test]
+fn checkpoints_tag_diff_and_dry_run() {
+    for backend in ["sqlite", "redb"] {
+        let dir = tempfile::tempdir().unwrap();
+        let f = p(dir.path(), "mem.db");
+        ok(&["create", &f, "--backend", backend]);
+        let nt = p(dir.path(), "a.nt");
+        std::fs::write(&nt, "<urn:a> <urn:knows> <urn:b> .\n").unwrap();
+        ok(&["import", &f, &nt]);
+        ok(&["tag", &f, "v1"]);
+        let tags: serde_json::Value = serde_json::from_str(&ok(&["tags", &f, "--json"])).unwrap();
+        assert_eq!(tags["tags"][0]["name"], "v1");
+        let nt2 = p(dir.path(), "b.nt");
+        std::fs::write(&nt2, "<urn:b> <urn:knows> <urn:c> .\n").unwrap();
+        ok(&["import", &f, &nt2]);
+        let text = ok(&["diff", &f, "v1"]);
+        assert!(text.contains("1 added, 0 removed"), "{text}");
+        let d: serde_json::Value =
+            serde_json::from_str(&ok(&["diff", &f, "v1", "now", "--json"])).unwrap();
+        assert_eq!(d["added"].as_array().unwrap().len(), 1);
+        let before = info(Path::new(&f))["transactions"].clone();
+        let dry = ok(&["revert", &f, "v1", "--dry-run"]);
+        assert!(dry.contains("would retract 1"), "{dry}");
+        assert_eq!(
+            info(Path::new(&f))["transactions"],
+            before,
+            "a dry run writes nothing"
+        );
+        let done = ok(&["revert", &f, "v1"]);
+        assert!(done.contains("retracted 1"), "{done}");
+        let d: serde_json::Value =
+            serde_json::from_str(&ok(&["diff", &f, "v1", "now", "--by-content", "--json"]))
+                .unwrap();
+        assert!(d["added"].as_array().unwrap().is_empty());
+        ok(&["untag", &f, "v1"]);
+        assert!(ok(&["tags", &f]).contains("no tags"));
+    }
+}

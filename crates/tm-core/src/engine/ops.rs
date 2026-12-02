@@ -92,6 +92,25 @@ impl Tx<'_> {
         Ok(self.write(s, p, o, valid, false, Writer::User)?.eid())
     }
 
+    /// Inserts a new engine-owned statement `(s, p, o)` (no reserved-namespace
+    /// check, not idempotent; schema checks apply). Used by checkpoints for tags,
+    /// restored statements and their lineage; not part of the user write API.
+    #[doc(hidden)]
+    pub fn write_engine(
+        &mut self,
+        s: impl IntoObject,
+        p: impl IntoObject,
+        o: impl IntoObject,
+        valid: Valid,
+    ) -> Result<Eid> {
+        let (s, p, o) = (
+            s.into_object(self)?,
+            p.into_object(self)?,
+            o.into_object(self)?,
+        );
+        Ok(self.write(s, p, o, valid, false, Writer::Engine)?.eid())
+    }
+
     /// Asserts a metadata statement about this transaction: `(tx p o)`.
     pub fn meta(&mut self, p: impl IntoObject, o: impl IntoObject) -> Result<Eid> {
         let s = self.t().oid();
@@ -209,7 +228,10 @@ impl Tx<'_> {
         p: ObjectId,
         o: ObjectId,
     ) -> Result<()> {
-        let lineage = self.iri_of(p)?.as_deref() == Some(vocab::SYS_SUPERSEDES);
+        let lineage = matches!(
+            self.iri_of(p)?.as_deref(),
+            Some(vocab::SYS_SUPERSEDES | vocab::SYS_RESTORED_FROM)
+        );
         for id in [s, o] {
             if let Some(eid) = Eid::from_oid(id) {
                 match self.live(eid)? {

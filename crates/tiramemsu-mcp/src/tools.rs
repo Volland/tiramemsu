@@ -352,6 +352,59 @@ reserves nothing: import_bundle validates again when it applies.",
         )],
     },
     Tool {
+        name: "checkpoint",
+        title: "Checkpoint memory",
+        description: "Name the current state of memory (the last committed transaction, or `at`) with a tag, \
+so diff can compare against it and an operator can revert to it. Names are unique among live tags. \
+Returns the tag statement and the transaction.",
+        writes: true,
+        idempotent: false,
+        args: &[
+            ("name", Schema::Text("The tag name: 1-128 characters, not a number and not \"now\"."), true),
+            ("at", Schema::Text("The transaction to tag: a number, \"now\" or another tag (default: now)."), false),
+        ],
+    },
+    Tool {
+        name: "checkpoints",
+        title: "List checkpoints",
+        description: "List the live tags, each with the transaction it names and the transaction that wrote it. \
+On an asOf view, the tags that existed then.",
+        writes: false,
+        idempotent: true,
+        args: &[("view", Schema::View, false)],
+    },
+    Tool {
+        name: "diff",
+        title: "What changed since a checkpoint",
+        description: "The net change between two moments (a tag, a transaction number or \"now\"): statements \
+added, statements removed with how and when they were retracted, and corrections (superseded pairs). \
+Tags and transaction metadata are left out. Nothing is written.",
+        writes: false,
+        idempotent: true,
+        args: &[
+            ("from", Schema::Text("Start: a tag, a transaction number or \"now\"."), true),
+            ("to", Schema::Text("End (default \"now\")."), false),
+            ("byContent", Schema::Flag("Compare by content: a revert then shows as no change."), false),
+            ("includeTransient", Schema::Flag("Also list statements asserted and retracted inside the range."), false),
+            ("limit", Schema::Count("The most statements to return."), false),
+        ],
+    },
+    Tool {
+        name: "revert",
+        title: "Revert memory to a checkpoint",
+        description: "Return the live statements to an earlier moment in one transaction: retract what was \
+asserted since, and re-assert what was retracted since (as new statements linked to the originals). \
+Nothing is deleted; history still shows every step. With preview: true it only reports what it would do. \
+Offered only when the server runs with --allow-revert.",
+        writes: true,
+        idempotent: false,
+        args: &[
+            ("target", Schema::Text("The moment to return to: a tag or a transaction number."), true),
+            ("tagBefore", Schema::Text("Tag the state before the revert with this name, so it can be undone."), false),
+            ("preview", Schema::Flag("Report what the revert would do and write nothing."), false),
+        ],
+    },
+    Tool {
         name: "text_search",
         title: "Search memory by text",
         description: "Find statements whose string object matches the words, ranked by lexical score, \
@@ -904,6 +957,7 @@ pub fn definitions(config: &Config) -> Vec<J> {
     TOOLS
         .iter()
         .filter(|t| !(config.read_only && t.writes))
+        .filter(|t| config.allow_revert || t.name != "revert")
         .map(|t| {
             let mut props = Map::new();
             let mut required = Vec::new();
@@ -926,7 +980,7 @@ pub fn definitions(config: &Config) -> Vec<J> {
                 "annotations": {
                     "title": t.title,
                     "readOnlyHint": !t.writes,
-                    "destructiveHint": false,
+                    "destructiveHint": t.name == "revert",
                     "idempotentHint": t.idempotent,
                     "openWorldHint": false,
                 },
@@ -977,6 +1031,10 @@ fn check_args<'a>(t: &Tool, args: &'a J) -> Result<&'a Map<String, J>, ToolError
 /// bridge's codes for what the database refuses. `None` for an unknown tool.
 pub fn call(db: &Database, config: &Config, name: &str, args: &J) -> Option<Result<J, ToolError>> {
     let t = tool(name)?;
+    // not offered without --allow-revert: an unknown tool, as tools/list says
+    if t.name == "revert" && !config.allow_revert {
+        return None;
+    }
     Some(run(db, config, t, args))
 }
 
@@ -1065,6 +1123,47 @@ fn run(db: &Database, config: &Config, t: &Tool, args: &J) -> Result<J, ToolErro
             let r = transact(json!([{ "op": "importBundle", "bundle": bundle }]))?;
             let out = &r["results"][0];
             Ok(json!({ "root": out["root"], "statements": out["statements"], "t": r["t"] }))
+        }
+        // @tg: implements:: [[openspec:memory-checkpoints#Agent access to revert is opt-in]]
+        "checkpoint" => {
+            let mut op = json!({ "op": "tag", "name": get("name").unwrap_or(J::Null) });
+            if let Some(at) = get("at") {
+                op["at"] = at;
+            }
+            let r = transact(json!([op]))?;
+            let t = db.call("resolve", &json!({ "ref": get("name").unwrap_or(J::Null) }))?;
+            Ok(
+                json!({ "name": get("name"), "tx": t["t"], "eid": r["results"][0]["eid"], "t": r["t"] }),
+            )
+        }
+        "checkpoints" => {
+            let v = view();
+            let r = db.call("tags", &json!({ "view": v, "budget": budget }))?;
+            Ok(json!({ "view": v, "checkpoints": r["tags"] }))
+        }
+        "diff" => {
+            let mut c = Map::new();
+            for k in ["from", "to", "byContent", "includeTransient", "limit"] {
+                if let Some(v) = get(k) {
+                    c.insert(k.into(), v);
+                }
+            }
+            c.insert("budget".into(), budget.clone());
+            Ok(db.call("diff", &J::Object(c))?)
+        }
+        "revert" => {
+            let target = get("target").unwrap_or(J::Null);
+            let mut args = json!({ "target": target });
+            if let Some(tb) = get("tagBefore") {
+                args["tagBefore"] = tb;
+            }
+            if get("preview").and_then(|p| p.as_bool()) == Some(true) {
+                return Ok(json!({ "preview": db.call("previewRevert", &args)? }));
+            }
+            let mut op = args;
+            op["op"] = json!("revertTo");
+            let r = transact(json!([op]))?;
+            Ok(json!({ "revert": r["results"][0], "t": r["t"] }))
         }
         "query" => query(&get, read),
         "conflicts" => {
@@ -1542,7 +1641,16 @@ mod tests {
     fn definitions_declare_strict_schemas() {
         let config = Config::new("m.db");
         let all = definitions(&config);
-        assert_eq!(all.len(), TOOLS.len());
+        // `revert` is listed only with --allow-revert
+        assert_eq!(all.len(), TOOLS.len() - 1);
+        assert_eq!(
+            definitions(&Config {
+                allow_revert: true,
+                ..config.clone()
+            })
+            .len(),
+            TOOLS.len()
+        );
         for d in &all {
             assert_eq!(d["inputSchema"]["additionalProperties"], json!(false));
             let props = d["inputSchema"]["properties"].as_object().unwrap();
@@ -1559,6 +1667,8 @@ mod tests {
             "export_bundle",
             "conflicts",
             "preview_bundle",
+            "checkpoints",
+            "diff",
             "text_search",
             "vector_search",
             "recall",

@@ -267,12 +267,7 @@ impl<'a> Transitional<'a> {
                 let did = iri(&format!("dset:{}", p.dset.id()));
                 tx.assert(&pid, pred("dset"), &did, Valid::ALWAYS)?;
                 tx.assert(&pid, pred("value"), &p.value, Valid::ALWAYS)?;
-                tx.assert(
-                    &pid,
-                    pred("appearsAt"),
-                    Value::Int(p.t_app),
-                    Valid::ALWAYS,
-                )?;
+                tx.assert(&pid, pred("appearsAt"), Value::Int(p.t_app), Valid::ALWAYS)?;
                 for (thing, role) in &p.dset.0 {
                     // one member node per (thing, role), shared by every dset using it
                     let m = iri(&format!("member:{}", hash128(&[thing, role])));

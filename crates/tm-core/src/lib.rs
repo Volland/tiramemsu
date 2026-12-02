@@ -4,6 +4,7 @@
 
 pub mod budget;
 pub mod bundle;
+pub mod checkpoint;
 pub mod clock;
 pub mod codec;
 pub mod conflict;
@@ -30,6 +31,7 @@ pub mod vocab;
 
 pub use budget::{CancelToken, Interrupt, ResultLimit};
 pub use bundle::{BTerm, Bundle, BundleSource, BundleStatement, ImportReport, ImportedStatement};
+pub use checkpoint::{Diff, DiffOptions, RevertOptions, RevertReport, TxRef};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use conflict::{Conflict, ConflictEvidence, ConflictQuery, ConflictValue};
 pub use engine::{IntoObject, PredicateSchema, Store, StoreOptions, Tx};

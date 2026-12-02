@@ -475,6 +475,35 @@ pub enum Error {
         /// The include chain, ending where it started.
         chain: Vec<String>,
     },
+    /// A tag name that is already live (OpenSpec change `add-memory-checkpoints`).
+    #[error("tag {name} already exists")]
+    TagExists {
+        /// The name.
+        name: String,
+    },
+    /// A reference names no live tag.
+    #[error("tag not found: {name}")]
+    TagNotFound {
+        /// The name.
+        name: String,
+    },
+    /// A tag name that is empty, too long, holds a control character, or reads
+    /// as a transaction number or `now`.
+    #[error("invalid tag name {name:?}: {reason}")]
+    InvalidTag {
+        /// The name.
+        name: String,
+        /// Why it was refused.
+        reason: String,
+    },
+    /// A transaction number that is not committed (or 0).
+    #[error("transaction {t} is not committed (last committed: {last})")]
+    InvalidTx {
+        /// The number asked for.
+        t: u64,
+        /// The last committed transaction.
+        last: u64,
+    },
     /// A file that is neither a SQLite nor a redb database.
     #[error("{path} is not a database file this build can open (neither SQLite nor redb)")]
     UnknownFormat {

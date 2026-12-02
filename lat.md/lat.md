@@ -24,3 +24,4 @@ This directory defines the high-level concepts, business logic, and architecture
 - [[constraints]] — Project-level constraints that bind several decisions, with their sources
 - [[changes]] — Changes that moved intent and code together, cited by `changed_by` edges
 - [[derived-beliefs]] — Decisions D45–D52: derived beliefs with `sys:derivedFrom` support links, the support cascade, supersede, bundles and derived upsert
+- [[checkpoints]] — Decisions D54–D60: tags on transactions, the net diff, revert as a compensating transaction, revert preview, and opt-in agent revert

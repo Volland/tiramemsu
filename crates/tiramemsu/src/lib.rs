@@ -20,6 +20,7 @@
 mod backend;
 mod budget;
 mod bundle;
+mod checkpoint;
 #[cfg(feature = "cypher")]
 mod cypher;
 #[cfg(feature = "datalog")]
@@ -56,6 +57,7 @@ mod view;
 pub use backend::{Backend, Durability};
 pub use budget::QueryBudget;
 pub use bundle::{BundleFormat, BUNDLE_FORMAT};
+pub use checkpoint::{DiffEntry, DiffReport, RevertPreview, TagInfo};
 #[cfg(feature = "cypher")]
 pub use cypher::TxCypher;
 #[cfg(feature = "datalog")]
@@ -83,6 +85,7 @@ pub use saved::{
 };
 #[cfg(feature = "sparql")]
 pub use sparql::{SparqlOptions, SparqlResult};
+pub use tm_core::{DiffOptions, RevertOptions, RevertReport, TxRef};
 pub use view::View;
 #[cfg(feature = "exec")]
 pub use view::{PathArgs, PathReport};

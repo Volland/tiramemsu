@@ -24,6 +24,10 @@ pub struct Config {
     /// Build the derived text index at open, so `text_search` works on a file
     /// that has never had it.
     pub text_index: bool,
+    /// List and allow the `revert` tool (OpenSpec change
+    /// `add-memory-checkpoints`); without it agents can checkpoint and diff but
+    /// not revert. Read-only mode refuses `revert` even with it.
+    pub allow_revert: bool,
 }
 
 impl Config {
@@ -35,6 +39,7 @@ impl Config {
             read_only: false,
             budget: Budget::default(),
             text_index: false,
+            allow_revert: false,
         }
     }
 }
@@ -183,13 +188,14 @@ where
             }
             "--read-only" => config.read_only = true,
             "--text-index" => config.text_index = true,
+            "--allow-revert" => config.allow_revert = true,
             "--timeout-ms" => config.budget.timeout_ms = number(flag, value(flag)?)?,
             "--reader-timeout-ms" => config.budget.reader_timeout_ms = number(flag, value(flag)?)?,
             "--max-rows" => config.budget.max_rows = number(flag, value(flag)?)?,
             "--max-bytes" => config.budget.max_bytes = number(flag, value(flag)?)?,
             other => return Err(format!("unknown argument {other:?}")),
         }
-        if inline.is_some() && matches!(flag, "--read-only" | "--text-index") {
+        if inline.is_some() && matches!(flag, "--read-only" | "--text-index" | "--allow-revert") {
             return Err(format!("{flag} takes no value"));
         }
     }

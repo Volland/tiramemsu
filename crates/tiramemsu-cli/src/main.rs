@@ -5,6 +5,7 @@
 //! backend (SQL on SQLite, the native runner on redb). Errors print their typed
 //! name (`Parse: …`) on stderr and exit 1; usage errors exit 2.
 
+mod checkpoint;
 #[cfg(feature = "datalog")]
 mod datalog;
 #[cfg(feature = "elpi")]
@@ -129,6 +130,26 @@ enum Cmd {
     },
     /// Compact a redb file (nothing to do on SQLite).
     Compact { file: PathBuf },
+    /// Name a transaction (default: the last committed one).
+    Tag {
+        file: PathBuf,
+        name: String,
+        /// The transaction to tag: a number, `now`, or another tag.
+        at: Option<String>,
+    },
+    /// Remove a tag (the name may be used again).
+    Untag { file: PathBuf, name: String },
+    /// List the live tags.
+    Tags {
+        file: PathBuf,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// The net change between two moments (numbers, `now` or tags).
+    Diff(checkpoint::DiffArgs),
+    /// Return the live statements to an earlier moment, keeping all history.
+    Revert(checkpoint::RevertArgs),
     /// Run N3 rules over memory and print what follows (writes nothing).
     #[cfg(feature = "n3")]
     Reason(n3::ReasonArgs),
@@ -465,6 +486,11 @@ fn run(cmd: Cmd) -> Result<()> {
         Cmd::Program { cmd } => datalog::programs(cmd),
         #[cfg(feature = "elpi")]
         Cmd::Elpi { cmd } => elpi::elpi(cmd),
+        Cmd::Tag { file, name, at } => checkpoint::tag(&open(&file)?, &name, at.as_deref()),
+        Cmd::Untag { file, name } => checkpoint::untag(&open(&file)?, &name),
+        Cmd::Tags { file, json } => checkpoint::tags(|| open(&file), &file, json),
+        Cmd::Diff(a) => checkpoint::diff(|| open(&a.file), &a),
+        Cmd::Revert(a) => checkpoint::revert(|| open(&a.file), &a),
         Cmd::Compact { file } => {
             let db = open(&file)?;
             let before = db.summary()?.file_size;

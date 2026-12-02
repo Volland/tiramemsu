@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How checkpoints work: tiramemsu</title>
+<meta name="description" content="Inside tiramemsu's checkpoints: tags as statements on transactions, a diff that reads only the rows that changed, revert as retract-then-restore with fresh ids and restored-from links, the bookkeeping rule a property test found, previews that burn ids, and one implementation for SQLite and redb.">
+<link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="../"><img src="../assets/logo.svg" alt="">Tiramemsu</a>
+  <nav class="menu"><a href="../#features">Features</a><a href="../#start">Quick start</a><a href="./" aria-current="page">Articles</a><a href="../datalog/">Datalog</a><a href="../elpi/">ELPI</a><a href="../paper/">Papers</a><a href="https://github.com/Volland/tiramemsu">GitHub</a></nav>
+</div></header>
+
+<article class="post">
+<h1>How checkpoints work</h1>
+<p class="meta">Tiramemsu articles · 2 December 2026</p>
+
+<p>Tiramemsu 0.13 can tag a moment in memory, diff two moments and revert to a tag (<a href="whats-new-0-13.html">the release notes</a> show how to use them). This article explains how they work inside a store that never deletes anything. Version control usually gets undo by rewriting a pointer or dropping rows. Tiramemsu can do neither, and that constraint shapes every part of the design.</p>
+<p>The design adds no table, no index and no file format version. Tags, diff and revert are built from what the store already kept.</p>
+
+<ol class="toc">
+  <li><a href="#rows">What the store already knows</a></li>
+  <li><a href="#tags">A tag is a statement</a></li>
+  <li><a href="#diff">A diff reads only what changed</a></li>
+  <li><a href="#revert">Revert: retract, then restore</a></li>
+  <li><a href="#bookkeeping">What a revert leaves alone</a></li>
+  <li><a href="#preview">Previews that burn ids</a></li>
+  <li><a href="#engines">One implementation, two engines</a></li>
+  <li><a href="#tests">How it is tested</a></li>
+</ol>
+
+<h2 id="rows">1. What the store already knows</h2>
+<p>Every statement in tiramemsu is a row with its own id (the <em>eid</em>), a subject, a predicate, an object and a valid time. It also carries two transaction numbers:</p>
+<ul>
+  <li><code>t_add</code>, the transaction that asserted it;</li>
+  <li><code>t_ret</code>, the transaction that retracted it, or nothing while it is live.</li>
+</ul>
+<p><code>t_ret</code> is set once and never cleared, and no row is ever deleted. On SQLite, triggers refuse anything else. So the memory as of transaction <code>t</code> is exact: it is every row with <code>t_add ≤ t</code> that was not retracted by <code>t</code>.</p>
+<p>The store can also list rows by their events, through two indexes: rows asserted after a transaction (by <code>t_add</code>), and rows retracted after it (by <code>t_ret</code>). Constraint checks at commit and file conversion already used those two lists. Checkpoints are built from the same lists and from <code>asOf</code>.</p>
+
+<h2 id="tags">2. A tag is a statement</h2>
+<p>A tag is not a pointer in a side table. It is a statement whose subject is a transaction:</p>
+<pre><code>tx.tag("before-sync")      <span class="c"># writes  (tx:1  sys:tag  "before-sync")  in transaction 2</span></code></pre>
+<p>Because tags are statements, they are history:</p>
+<ul>
+  <li><code>asOf(t)</code> shows the tags that existed at <code>t</code>.</li>
+  <li>Untagging is an ordinary retraction, and the name can be used again afterwards. Asking an old view for a tag gives the transaction the tag named at that time.</li>
+  <li>A tag can name an earlier transaction than the one that writes it. A revert needs that, to name the state just before itself.</li>
+</ul>
+<p>A tag table would have needed a file format bump and would have had no history.</p>
+<p>Three rules keep tags trustworthy:</p>
+<ul>
+  <li><code>sys:tag</code> is engine-owned. Only the tag operation writes it, and a user assert fails with <code>ReservedNamespace</code>, so a tag cannot be forged.</li>
+  <li>Names are unique among <em>live</em> tags (<code>TagExists</code>).</li>
+  <li>A name may not be <code>now</code> or look like a number. Every operation that takes a moment accepts a transaction number, <code>now</code> or a tag name, and these rules keep that unambiguous (<code>InvalidTag</code>).</li>
+</ul>
+
+<h2 id="diff">3. A diff reads only what changed</h2>
+<p>The obvious diff compares two full snapshots, so every call costs as much as the database. Tiramemsu uses a simpler fact: <strong>a row can differ between <code>asOf(a)</code> and <code>asOf(b)</code> only if it has an event between <code>a</code> and <code>b</code>.</strong> So the diff reads the rows with an event after <code>a</code>, through the two event indexes, and sorts each one into a list:</p>
+<table>
+  <tr><th>Row</th><th>List</th></tr>
+  <tr><td>asserted after <code>a</code>, still live at <code>b</code></td><td>added</td></tr>
+  <tr><td>live at <code>a</code>, retracted by <code>b</code></td><td>removed</td></tr>
+  <tr><td>asserted and retracted between them</td><td>transient (left out unless asked for)</td></tr>
+</table>
+<p>In the code that is two loops over the event lists, bounded by <code>b</code>:</p>
+<pre><code><span class="k">for</span> r <span class="k">in</span> store.added_since(a)? {
+    <span class="k">if</span> r.t_add &gt; b { <span class="k">continue</span>; }
+    <span class="k">if</span> r.t_ret.is_some_and(|t| t &lt;= b) { transient.push(r) } <span class="k">else</span> { added.push(r) }
+}
+<span class="k">for</span> r <span class="k">in</span> store.retracted_since(a)? {
+    <span class="k">if</span> r.t_add &lt;= a &amp;&amp; r.t_ret.is_some_and(|t| t &lt;= b) { removed.push(r) }
+}</code></pre>
+<p>The cost follows what happened after <code>a</code>, not the size of the memory. The usual question, “what changed since my checkpoint?”, reads exactly the change: a diff from a tag one transaction ago reads that transaction’s rows, even in a memory of ten million statements. A diff between two old moments also reads the events after the later one and skips them, so it costs more the further back it starts.</p>
+<p>Three refinements sit on top:</p>
+<ul>
+  <li><strong>Corrections come as pairs.</strong> When a supersede link added in the range joins an added statement to a removed one, the diff reports the pair as <code>superseded</code>, so a reader sees “5 replaced 1” rather than an unrelated add and remove.</li>
+  <li><strong>A reversed range</strong> (from a later moment to an earlier one) swaps <code>added</code> and <code>removed</code>.</li>
+  <li><strong>A diff is a read.</strong> It honours a result limit and says whether it is <code>complete</code>.</li>
+</ul>
+<p>A property test checks the contract: on random histories, applying every diff to the earlier statement set gives exactly the later one.</p>
+
+<h2 id="revert">4. Revert: retract, then restore</h2>
+<p>A revert to <code>r</code> has to make the live memory equal in content to <code>asOf(r)</code>. It must not delete or rewrite anything on the way. It runs as one transaction in four steps.</p>
+
+<h3>Step 1: diff from the target to now</h3>
+<p>It is the same diff as above. <code>added</code> is what has to go, and <code>removed</code> is what has to come back.</p>
+
+<h3>Step 2: retract everything in <code>added</code>, first</h3>
+<p>Each retraction is explicit, so it cascades to the layers that stand on the statement, as any retraction does. The retractions come before any restore because of unique predicates.</p>
+<p>Take <code>email</code>, declared unique. Alice held <code>"a@x"</code> at the target, and someone else holds it now. Restoring Alice’s statement first would fail. Retracting first frees the value, and the later holder has to go anyway, because it was not there at the target.</p>
+
+<h3>Step 3: restore everything in <code>removed</code>, with new ids</h3>
+<p>The original row cannot come back. Its <code>t_ret</code> is set, and clearing it would change every past view and break the invariant the triggers enforce. So each statement is asserted again as a copy:</p>
+<ul>
+  <li>the copy gets a <strong>fresh eid</strong>, with the original subject, predicate, object and valid time;</li>
+  <li>a link <code>(copy sys:restoredFrom original)</code> says where it came from.</li>
+</ul>
+<p>Layers raise one problem. A layer is a statement about a statement: <code>(stmt 1 confidence 0.9)</code>. When statement 1 comes back as 16, its confidence has to come back about 16, not about the retracted 1.</p>
+<p>The restore therefore keeps a map from old eid to new eid and rewrites subjects and objects through it. It processes statements in ascending eid order. That order is enough, because a statement is always younger than any statement it refers to: by the time the layer on 1 is restored, 1 already has its new eid. Graph memberships and derived-belief supports are statements too, so they come back the same way.</p>
+
+<h3>Step 4: the transaction records itself</h3>
+<p>It writes <code>(tx:4 sys:revertedTo tx:1)</code>. If the caller passed <code>tag_before</code>, the transaction also tags the state just before the revert, so the revert can itself be reverted.</p>
+
+<h3>The result, row by row</h3>
+<p>This is the bad sync from <a href="memory-checkpoints.html">the walk-through</a>. The output is from a real run:</p>
+<ul>
+  <li>Transaction 1 asserted Alice’s job at Acme (1), a confidence on it (2) and her email preference (3).</li>
+  <li>Transaction 2 tagged transaction 1 as <code>before-sync</code>.</li>
+  <li>Transaction 3, the sync, superseded the job with Globex and added two wrong facts.</li>
+</ul>
+<p>Transaction 4 is <code>revert_to("before-sync", tag_before="bad-sync")</code>. These are the rows that are live after it:</p>
+<pre><code> eid  subject     predicate          object          t_add
+   3  v:alice     v:prefers          "email"         1      <span class="c">untouched: live at both ends</span>
+   4  tx:1        sys:tag            "before-sync"   2      <span class="c">bookkeeping, left alone</span>
+  15  tx:3        sys:tag            "bad-sync"      4      <span class="c">tag_before</span>
+  16  v:alice     v:worksAt          v:acme          4      <span class="c">copy of 1</span>
+  17  stmt 16     sys:restoredFrom   stmt 1          4
+  18  stmt 16     v:confidence       0.9             4      <span class="c">copy of 2, now about 16</span>
+  19  stmt 18     sys:restoredFrom   stmt 2          4
+  20  tx:4        sys:revertedTo     tx:1            4</code></pre>
+<p>Statements 5 to 9, written by the sync, are retracted with <code>t_ret = 4</code>, and statements 1 and 2 keep <code>t_ret = 3</code>. <code>asOf(1)</code>, <code>asOf(2)</code> and <code>asOf(3)</code> return exactly what they returned before the revert.</p>
+
+<h3>Seeing through a revert</h3>
+<p>Compared by statement id, the memory now differs from <code>before-sync</code>: 1 and 2 are removed, 16 and 18 are added. That is true, but it is not what a person means by “did the revert work?”.</p>
+<p>The diff’s content mode answers that question. It compares <code>(subject, predicate, object, valid time)</code> and first follows each statement reference through the <code>restoredFrom</code> chain to its oldest original. Under that comparison 18 is about 1, just as 2 was, so both pairs cancel and the diff is empty. The chain also crosses several reverts, so reverting a revert still compares cleanly.</p>
+
+<h2 id="bookkeeping">5. What a revert leaves alone</h2>
+<p>The first design excluded only tags from a revert. Without that, reverting to a moment before a tag was written would retract the tag you had just reverted to.</p>
+<p>Then the property test added random reverts to random histories, and it failed with <code>NotLive</code>. It had found this sequence:</p>
+<ol>
+  <li>A revert restores statement 1 as 16 and writes the link 17, <code>(16 restoredFrom 1)</code>.</li>
+  <li>A user writes a layer on that link: a note on 17.</li>
+  <li>A second revert goes back to a moment before the first revert. The link 17 is not user data, so it is neither retracted nor restored, but the note on it is user data. The revert tries to restore the note, and its base is not live.</li>
+</ol>
+<p>The fix was a rule rather than a special case. A revert ignores <strong>bookkeeping</strong>: anything that records history rather than belief. Bookkeeping is:</p>
+<ul>
+  <li>statements about transactions (tags and transaction metadata, such as who wrote a transaction and why);</li>
+  <li><code>restoredFrom</code> links;</li>
+  <li>transitively, any statement that stands on one of those.</li>
+</ul>
+<p>A note about history is history too. The check is memoized, so a deep chain of layers is walked once. Diff leaves bookkeeping out by default as well, so a diff after a revert does not list its own links as news.</p>
+
+<h2 id="preview">6. Previews that burn ids</h2>
+<p><code>preview_revert</code> runs the whole revert in a dry-run transaction, the mechanism behind speculative transactions, and rolls it back. It runs every check a real revert runs, including the schema, unique-predicate and constraint checks at commit. If any of them fails, the preview returns that failure in its report instead of raising it.</p>
+<p>The preview allocated ids 10 to 14 and then rolled back. Those ids are never issued again, which is why the real revert’s copies are 16 and 18, not 10 and 12. That is deliberate. An id the preview showed you never names a different statement later, so a log of the preview stays accurate.</p>
+
+<h2 id="engines">7. One implementation, two engines</h2>
+<p>Tiramemsu has two engines: SQL over SQLite, and a typed storage engine over redb. Checkpoints have one implementation for both:</p>
+<ul>
+  <li><strong>Reading.</strong> The diff is a single function over a small read trait: rows added since a transaction, rows retracted since one, a statement by id, and a pattern scan. redb implements the trait directly, and SQLite through an adapter. Nothing is written twice.</li>
+  <li><strong>Writing.</strong> The revert uses the shared transaction handle and one new primitive in each engine. That primitive writes a statement as the engine rather than as the user, so it may use the reserved predicates. It may also point a <code>restoredFrom</code> link at a retracted statement, the same exception <code>supersedes</code> already had.</li>
+</ul>
+<p>Every checkpoint test runs on both engines and compares the results.</p>
+
+<h2 id="tests">8. How it is tested</h2>
+<ul>
+  <li><strong>19 scenario tests</strong> in the facade’s suite, each run on SQLite and on redb. They cover tags (including forged tags), diffs (including transient statements and reversed ranges) and reverts. The revert scenarios include layers and graph memberships coming back, an unchanged history, undoing a revert, the unique conflict above, and a preview that matches the real revert.</li>
+  <li><strong>Two property tests</strong>, run for 800 cases each, mix random asserts, layers, supersedes, retractions and reverts:
+    <ul>
+      <li>every diff replays exactly;</li>
+      <li>after a revert, the live memory equals the target in content, ignoring bookkeeping.</li>
+    </ul>
+    The second test is the one that found the bookkeeping rule.</li>
+  <li><strong>Every package</strong> has its own test: the JSON bridge round trip, Node, Python, a <code>tm revert --dry-run</code> run that checks the file’s last transaction is unchanged, and an MCP session in which an agent checkpoints, writes and rolls back. The MCP tests also check that <code>revert</code> is hidden by default and refused in read-only mode.</li>
+</ul>
+
+<h2>What is still open</h2>
+<ul>
+  <li><strong>Erasure.</strong> The specification says a revert must not bring back content that has been legally erased, and must list it as <code>erased</code>. Until erasure exists there is nothing to test, so that requirement is marked partial.</li>
+  <li><strong>Cost of large reverts.</strong> Each restored statement adds a link row, so a revert of a large import writes about twice as many rows as it restores. The preview shows the counts before anything is written.</li>
+  <li><strong>Branches.</strong> They are deliberately not here. A tag names a point on the file’s one line of history. A second line of work will be a second file, merged back by the planned memory merge, which combines files by statement identity and reports disagreements as conflicts instead of picking a winner.</li>
+</ul>
+<p>The design decisions are recorded as D54–D60 in <a href="https://github.com/Volland/tiramemsu/blob/main/lat.md/checkpoints.md"><code>lat.md/checkpoints.md</code></a>, and the code is in <a href="https://github.com/Volland/tiramemsu/blob/main/crates/tm-core/src/checkpoint.rs"><code>tm-core/src/checkpoint.rs</code></a>.</p>
+
+<p><a href="memory-checkpoints.html">Next: checkpoints for agent memory, a walk-through →</a></p>
+</article>
+
+<footer><div class="wrap">
+  <span>Tiramemsu · MIT OR Apache-2.0 · <a href="https://github.com/Volland/tiramemsu">github.com/Volland/tiramemsu</a></span>
+  <span><a href="https://bsky.app/profile/tiramemsu.com" rel="me">Bluesky @tiramemsu.com</a> · <a href="https://fosstodon.org/@vpavlyshyn" rel="me">Mastodon @vpavlyshyn@fosstodon.org</a></span>
+  <span><a href="../">Home</a> · <a href="./">All articles</a></span>
+  <span><a href="../impressum.html">Impressum</a> · <a href="../datenschutz.html">Datenschutz</a> · <a href="../agb.html">AGB</a></span>
+</div></footer>
+</body>
+</html>

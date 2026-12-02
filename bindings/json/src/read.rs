@@ -13,20 +13,21 @@ use tiramemsu::{
 use crate::value::{eid_from_json, params_from_json, value_from_json, value_to_json};
 use crate::{arg, Res};
 
-/// The view a read runs on, from `{"kind", "tx", "instant", "validAt"}`; `null` is now.
+/// The view a read runs on, from `{"kind", "tx", "instant", "tag", "validAt"}`; `null` is now.
 pub fn view_from_json<'a>(db: &'a Db, j: &J) -> Res<View<'a>> {
     let get = |k: &str| j.get(k).filter(|v| !v.is_null());
     let kind = j.get("kind").and_then(J::as_str).unwrap_or("now");
     let view = match kind {
         "now" => db.now(),
         "history" => db.history(),
-        "asOf" => match (get("tx"), get("instant")) {
-            (Some(t), None) => db.as_of(TimeRef::Tx(
+        "asOf" => match (get("tx"), get("instant"), get("tag")) {
+            (Some(t), None, None) => db.as_of(TimeRef::Tx(
                 t.as_u64()
                     .ok_or_else(|| arg("tx must be a non-negative integer"))?,
             )),
-            (None, Some(i)) => db.as_of(TimeRef::Instant(instant(i)?)),
-            _ => return Err(arg("an asOf view needs exactly one of tx and instant")),
+            (None, Some(i), None) => db.as_of(TimeRef::Instant(instant(i)?)),
+            (None, None, Some(J::String(name))) => db.at_tag(name)?,
+            _ => return Err(arg("an asOf view needs exactly one of tx, instant and tag")),
         },
         other => return Err(arg(format!("unknown view kind {other:?}"))),
     };

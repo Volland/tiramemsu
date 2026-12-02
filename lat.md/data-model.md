@@ -292,7 +292,7 @@ These namespaces belong to the engine. User data cannot assert `sys:` predicates
 
 | Prefix | IRI | Use |
 |---|---|---|
-| `sys:` | `urn:tiramemsu:sys:` | Engine bookkeeping: `supersedes`, `confirmedBy`, `inGraph`, `derivedFrom`, `Graph`, `reason`, `author`, schema flags, vocab, prefixes, virtual `subject`/`object` hops |
+| `sys:` | `urn:tiramemsu:sys:` | Engine bookkeeping: `supersedes`, `confirmedBy`, `inGraph`, `derivedFrom`, `tag`, `restoredFrom`, `revertedTo` ([[time-model#Checkpoints]]), `Graph`, `reason`, `author`, schema flags, vocab, prefixes, virtual `subject`/`object` hops |
 | `tm:` | `urn:tiramemsu:tm:` | Time IRIs and functions in queries: `tm:asOf/…`, `tm:validAt/…`, `tm:history`, `tm:txAdded` |
 | `v:` | `urn:tiramemsu:v:` (default) | User vocabulary |
 | — | `urn:tiramemsu:node:` / `urn:tiramemsu:bnode:` | Skolem IRIs for anonymous nodes |

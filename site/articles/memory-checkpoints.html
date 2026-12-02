@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Checkpoints for agent memory: tag, diff, revert: tiramemsu</title>
+<meta name="description" content="Name a moment in an agent's memory, see exactly what changed since, and go back to it without deleting anything: tags, net diff and revert in tiramemsu, from Python, the command line and MCP.">
+<link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="../"><img src="../assets/logo.svg" alt="">Tiramemsu</a>
+  <nav class="menu"><a href="../#features">Features</a><a href="../#start">Quick start</a><a href="./" aria-current="page">Articles</a><a href="../datalog/">Datalog</a><a href="../elpi/">ELPI</a><a href="../paper/">Papers</a><a href="https://github.com/Volland/tiramemsu">GitHub</a></nav>
+</div></header>
+
+<article class="post">
+<h1>Checkpoints for agent memory: tag, diff, revert</h1>
+<p class="meta">Tiramemsu articles · 1 December 2026</p>
+
+<p>Coding agents have learned to undo. Claude Code rewinds to a checkpoint, LangGraph forks from any step, and sandboxes snapshot and restore. The code and the conversation can go back. The agent’s <em>memory</em> usually cannot. Most memory layers only move forward: once a bad sync, a hallucinated fact or a confused session has written to them, the damage stays until someone cleans it by hand.</p>
+<p>Tiramemsu never deleted anything in the first place. Every statement keeps the transaction that added it and the one that retracted it, so the memory as of any past transaction is exact. Checkpoints build three tools on that history:</p>
+<ul>
+  <li><strong>Tag</strong> gives a transaction a name, such as <code>before-sync</code>.</li>
+  <li><strong>Diff</strong> says exactly what changed between two moments.</li>
+  <li><strong>Revert</strong> returns the live memory to an earlier moment, and keeps the record of everything in between.</li>
+</ul>
+
+<h2>A bad sync, undone</h2>
+<p>A support agent remembers that Alice works at Acme, with confidence 0.9, and that she prefers email. Before a sync from another tool runs, the agent takes a checkpoint. The session below was run against the Python package; the output is real.</p>
+<pre><code>from tiramemsu import Database, Iri
+v = lambda x: Iri("urn:tiramemsu:v:" + x)
+db = Database("memory.db")
+
+with db.transact() as tx:
+    job = tx.assert_(v("alice"), v("worksAt"), v("acme"))
+    tx.assert_(job, v("confidence"), 0.9)
+    tx.assert_(v("alice"), v("prefers"), "email")
+
+with db.transact() as tx:
+    tx.tag("before-sync")          <span class="c"># names the last committed transaction</span>
+
+db.tags()
+<span class="c"># [{'name': 'before-sync', 't': 1, 'taggedIn': 2, 'eid': 4}]</span></code></pre>
+<p>The sync then goes wrong. It moves Alice to Globex, adds a second contact preference, and puts her in Atlantis:</p>
+<pre><code>with db.transact() as tx:
+    tx.supersede(1, o=v("globex"))
+    tx.assert_(v("alice"), v("prefers"), "phone")
+    tx.assert_(v("alice"), v("livesIn"), v("atlantis"))</code></pre>
+
+<h3>What changed?</h3>
+<p><code>diff</code> answers with the net change, not the raw log. Removed statements say how they went (here, by supersede), and a correction is reported as a pair:</p>
+<pre><code>d = db.diff("before-sync")             <span class="c"># to "now" by default</span>
+
+- 1  v:alice      v:worksAt     v:acme      (supersede)
+- 2  stmt 1       v:confidence  0.9         (supersede)
++ 5  v:alice      v:worksAt     v:globex
++ 6  stmt 5       v:confidence  0.9
++ 7  stmt 5       sys:supersedes stmt 1
++ 8  v:alice      v:prefers     "phone"
++ 9  v:alice      v:livesIn     v:atlantis
+superseded: [{'removed': 1, 'added': 5}]</code></pre>
+<p>Supersede carried the 0.9 confidence over to the new job (statements 2 → 6), as it always does. The diff shows that too, so nothing moves without a trace.</p>
+<p>A diff reads only the statements with an event after the earlier moment, through an index. A diff from a checkpoint to now costs the size of the change, not the size of the memory.</p>
+
+<h3>Look before you leap</h3>
+<p><code>preview_revert</code> runs the revert as a dry run, with every check a real one runs, and writes nothing:</p>
+<pre><code>db.preview_revert("before-sync")
+<span class="c"># {'wouldCommit': True, 'failure': None,
+#  'report': {'target': 1, 'retracted': [5, 6, 7, 8, 9],
+#             'restored': [{'from': 1, 'to': 10}, {'from': 2, 'to': 12}], 'erased': []}}</span></code></pre>
+
+<h3>Go back</h3>
+<pre><code>with db.transact() as tx:
+    tx.revert_to("before-sync", tag_before="bad-sync")
+
+<span class="c"># {'t': 4, 'target': 1, 'retracted': [5, 6, 7, 8, 9],
+#  'restored': [{'from': 1, 'to': 16}, {'from': 2, 'to': 18}], 'erased': []}</span></code></pre>
+<p>Alice is back at Acme, with her confidence layer, and prefers email again:</p>
+<pre><code>SELECT ?p ?o WHERE { v:alice ?p ?o }
+<span class="c"># now:            worksAt acme · prefers "email"</span>
+<span class="c"># as of bad-sync: worksAt globex · prefers "email" · prefers "phone" · livesIn atlantis</span></code></pre>
+<p><code>tag_before</code> named the broken state <code>bad-sync</code>, so it can still be inspected and the revert can itself be reverted.</p>
+<p>The restored ids are 16 and 18, not 10 and 12. The preview burned the ids it showed, so no id is ever issued twice.</p>
+
+<h2>How it works, and why nothing is lost</h2>
+<p>A revert is one ordinary transaction. It never deletes or rewrites a row. It does three things:</p>
+<ol>
+  <li><strong>It retracts</strong> what is live now but was not live at the target. Here that is statements 5 to 9. Each retraction cascades to the layers on it, as usual.</li>
+  <li><strong>It asserts again</strong> what was live at the target but is not live now, as new statements with their original content and valid time. A restored statement gets a fresh id, because a retraction is permanent: the old statement 1 stays retracted in history, where it belongs.
+    <ul>
+      <li>Layers come back on the new copy. The confidence is now about statement 16.</li>
+      <li>Graph memberships and derived beliefs come back the same way.</li>
+      <li>Each copy carries a <code>sys:restoredFrom</code> link to its original.</li>
+    </ul>
+  </li>
+  <li><strong>It records itself.</strong> The transaction gets <code>sys:revertedTo</code>, naming its target.</li>
+</ol>
+<p>Two consequences follow:</p>
+<ul>
+  <li><strong>History is untouched.</strong> The memory as of every earlier transaction is exactly what it was. An auditor can still see the bad sync, when it happened, and what undid it.</li>
+  <li><strong>The diff sees through the revert.</strong> By statement id, the memory now differs from <code>before-sync</code>: statements 16 and 18 replaced 1 and 2. By content, it does not, because content mode follows the restored-from links:</li>
+</ul>
+<pre><code>db.diff("before-sync", by_content=True)    <span class="c"># added: [], removed: []</span></code></pre>
+<p>The memory’s rules still apply to the result. Unique and single-valued predicates are checked, enforced Datalog and ELPI constraints run at commit, and a revert that would break one fails as a whole and writes nothing.</p>
+<p>The new values are retracted before the old ones come back. So restoring <code>alice email "a@x"</code> works even when a later statement gave that unique address to someone else: the later holder was not there at the target, so it is retracted first.</p>
+<p>Tags and transaction metadata are history, not belief, so a revert leaves them alone. The tag you reverted to survives the revert.</p>
+<p>A property test checks two claims after random sequences of asserts, layers, corrections, retractions and reverts:</p>
+<ul>
+  <li>a revert makes the memory equal in content to the past;</li>
+  <li>every diff replays exactly.</li>
+</ul>
+<p>It found one case we had not thought of, a note attached to a restored-from link, and that case is now covered.</p>
+
+<h2>From the command line</h2>
+<pre><code>$ tm tag mem.db clean
+tagged 1 as "clean" (in tx 2)
+$ tm import mem.db bad.nt
+$ tm diff mem.db clean
+diff tx 1 → tx 3: 2 added, 0 removed, 0 superseded
++ e3      &lt;urn:tiramemsu:v:alice&gt; &lt;urn:tiramemsu:v:livesIn&gt; &lt;urn:tiramemsu:v:atlantis&gt;
++ e4      &lt;urn:tiramemsu:v:mallory&gt; &lt;urn:tiramemsu:v:worksAt&gt; &lt;urn:tiramemsu:v:acme&gt;
+$ tm revert mem.db clean --dry-run
+dry run: reverting to tx 1 would retract 2 and restore 0 statement(s); nothing written
+$ tm revert mem.db clean --tag-before oops
+reverted to tx 1 in tx 4: retracted 2, restored 0
+$ tm tags mem.db
+clean                    tx 1        (tagged in tx 2)
+oops                     tx 3        (tagged in tx 4)</code></pre>
+<p>Every command takes <code>--json</code> and prints the same JSON the Node.js and Python packages receive. A moment is a transaction number, <code>now</code>, or a tag name. That is why a tag may not be called <code>now</code> or look like a number.</p>
+
+<h2>For agents over MCP</h2>
+<p>The MCP server (see <a href="mcp-memory.html">Give your agent a memory over MCP</a>) has three new tools by default:</p>
+<ul>
+  <li><code>checkpoint</code> tags the current state.</li>
+  <li><code>checkpoints</code> lists the tags.</li>
+  <li><code>diff</code> reports what changed since one.</li>
+</ul>
+<p>An agent can mark the start of a task and show you, at the end, exactly what it learned and what it corrected.</p>
+<p><code>revert</code> is different: one call can retract a great deal at once. The server lists it only when you start it with <code>--allow-revert</code>. MCP clients see it marked as destructive, and read-only mode refuses it even with the flag.</p>
+<pre><code>claude mcp add tiramemsu -- tiramemsu-mcp --db ./memory.db --allow-revert
+
+→ checkpoint {"name": "start"}
+→ assert     {"s": {"iri": "urn:tiramemsu:v:mallory"}, "p": …, "o": …}
+→ diff       {"from": "start"}                      ← one statement added
+→ revert     {"target": "start", "preview": true}   ← wouldCommit: true
+→ revert     {"target": "start"}                    ← retracted: [that statement]</code></pre>
+
+<h2>What it does not do</h2>
+<ul>
+  <li><strong>Branches.</strong> One file has one line of history, and a checkpoint names a point on it. Two lines of work are two files, a fork of the memory. Merging them back is the planned memory merge, which combines files by statement identity and shows disagreements as conflicts instead of picking a winner.</li>
+  <li><strong>Partial reverts.</strong> A revert covers the whole memory. Undoing one subject or one graph is not supported yet. Until it is, use <code>diff</code> to find the statements and retract or supersede them.</li>
+  <li><strong>Reverts that touch everything else.</strong> Volatile values and embeddings are not statements, so a revert leaves them as they are. Restored statements have new ids and show up in <code>unembedded</code> until you embed them again.</li>
+  <li><strong>Bringing back erased data.</strong> Legal erasure destroys a key, not a row. When it arrives, a revert will not bring erased content back. It will list it as <code>erased</code> instead.</li>
+</ul>
+
+<p>How diff stays cheap, why a restored statement gets a new id and what the property test found: <a href="how-checkpoints-work.html">How checkpoints work</a>.</p>
+<p><a href="recall-review-recheck.html">Next: recall, review, recheck →</a></p>
+</article>
+
+<footer><div class="wrap">
+  <span>Tiramemsu · MIT OR Apache-2.0 · <a href="https://github.com/Volland/tiramemsu">github.com/Volland/tiramemsu</a></span>
+  <span><a href="https://bsky.app/profile/tiramemsu.com" rel="me">Bluesky @tiramemsu.com</a> · <a href="https://fosstodon.org/@vpavlyshyn" rel="me">Mastodon @vpavlyshyn@fosstodon.org</a></span>
+  <span><a href="../">Home</a> · <a href="./">All articles</a></span>
+  <span><a href="../impressum.html">Impressum</a> · <a href="../datenschutz.html">Datenschutz</a> · <a href="../agb.html">AGB</a></span>
+</div></footer>
+</body>
+</html>

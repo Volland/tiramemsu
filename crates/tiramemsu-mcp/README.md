@@ -46,6 +46,7 @@ Claude Desktop (`claude_desktop_config.json`; use an absolute path, since the wo
 | `--max-rows <n>` | Rows one call may decode (`ResultLimitExceeded`). | 10000 |
 | `--max-bytes <n>` | Decoded bytes one call may produce (`ResultLimitExceeded`). | 8388608 |
 | `--text-index` | Build the derived text index at open, for `text_search`. | off |
+| `--allow-revert` | List and allow the `revert` tool (refused in read-only mode even then). | off |
 
 `0` turns a bound off. The bounds apply to every tool call as one `QueryBudget`; a call past one fails with a structured error, commits nothing, and the server goes on serving.
 
@@ -65,6 +66,10 @@ Arguments use the JSON forms of the tiramemsu bindings. A term is a string (a pl
 | `export_bundle` | no | `eid`, `view` | `{view, bundle}` |
 | `conflicts` | no | `s`, `p`, `limit`, `confidence`, `source`, `view` | `{view, conflicts}`: overlapping distinct values, each statement with its evidence |
 | `preview_bundle` | no | `bundle` | `{preview}`: proposed and reused statements, dependency changes, `failure`, burned ids, `scope` |
+| `checkpoint` | yes | `name`, `at` (a number, `now` or a tag) | `{name, tx, eid, t}` |
+| `checkpoints` | no | `view` | `{view, checkpoints}`: `[{name, t, taggedIn, eid}]` |
+| `diff` | no | `from`, `to` (default `now`), `byContent`, `includeTransient`, `limit` | `{from, to, added, removed, superseded, transient, complete}` |
+| `revert` | yes, only with `--allow-revert` | `target`, `tagBefore`, `preview` | `{revert: {t, target, retracted, restored, erased}, t}`, or `{preview}` with `preview: true` |
 | `text_search` | no | `text`, `mode`, `graphs`, `predicates`, `limit`, `confidence`, `view` | `{view, hits}` with evidence per hit |
 | `save_answer` | answer record | `name`, `language`, `text`, `params`, `view` | `{answer}`: result, cited statements, coverage, status |
 | `saved_answers` | no | `name` (optional) | `{answers}` |

@@ -36,7 +36,7 @@ These are explicitly out of scope, so the design can stay small and exact.
 
 - Server-grade analytics at 10⁹+ triples, where custom storage (MillenniumDB, Kùzu) wins.
 - Physical deletion or excision of facts. See [[time-model#Never Forget]]. Legal erasure is served by crypto-shredding instead, which deletes no row. See [[time-model#Erasure]].
-- Persistent git-style branches. Only short speculative transactions exist. See [[time-model#Speculative Transactions]].
+- Persistent git-style branches inside one file. Short speculative transactions exist, and named checkpoints with diff and revert ([[time-model#Checkpoints]]). A branch is a forked file, to be merged by `add-memory-merge`. See [[time-model#Speculative Transactions]].
 - Multi-writer replication in v1. The event log is kept ready for it. See [[time-model#Event Log]].
 - Datalog as a query language in v1. Reversed by DL1 ([[datalog#One Language Three Uses]]) on 2026-10-28: goal queries, reasoning and constraint checks ship in `add-datalog-engine`.
 
@@ -106,6 +106,13 @@ D35 was added on 2026-10-01: it reserves origin bits so that agent files can lat
 | D51 | `upsert_derived` reuses a node only through a key derived from exactly the same support | [[derived-beliefs#Derived Upsert For Invented Nodes]] |
 | D52 | A derived interval widens by supersede, keeping its support | [[derived-beliefs#Widening Is A Supersede]] |
 | D53 | `tm export --format sg-nt12` writes LeanRDF's proven statement-graph format byte for byte; valid time as `tm:validFromMs`/`tm:validToMs`, apart from the `xsd:dateTime` virtual predicates | [[api#Statement Graph Export]] |
+| D54 | A tag is the engine-owned statement `(tx sys:tag "name")`, unique among live tags | [[checkpoints#A Tag Is A Statement On A Transaction]] |
+| D55 | Diff reads only rows with an event in the range; content mode sees through restores | [[checkpoints#Diff Reads Only The Changed Rows]] |
+| D56 | Revert retracts, then restores with fresh eids and `sys:restoredFrom` links | [[checkpoints#Revert Retracts Then Restores]] |
+| D57 | Revert leaves bookkeeping and annotations of it alone | [[checkpoints#Bookkeeping Is Left Alone]] |
+| D58 | Erased content is not restored | [[checkpoints#Erased Content Stays Erased]] |
+| D59 | Revert preview is a dry run reporting failures | [[checkpoints#Preview Is A Dry Run]] |
+| D60 | MCP `revert` only with `--allow-revert`; branches are forked files | [[checkpoints#Agents Revert Only By Opt-In]] |
 
 ## Open Inputs
 

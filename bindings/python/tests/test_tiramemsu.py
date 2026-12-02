@@ -1339,3 +1339,33 @@ class TestDatalog:
         with db.transact() as tx:
             tx.assert_(iri("b"), iri("role"), iri("CEO"))
         assert len(db.now().triples(p=iri("role"))) == 2
+
+
+# --------------------------------------------------------------------------- checkpoints
+
+
+class TestCheckpoints:
+    def test_tag_diff_preview_and_revert(self, tmp_path: Any) -> None:
+        db = Database(str(tmp_path / "c.db"))
+        with db.transact() as tx:
+            tx.assert_(iri("alice"), iri("worksAt"), iri("acme"))
+        with db.transact() as tx:
+            tx.tag("v1")
+        with db.transact() as tx:
+            tx.assert_(iri("bob"), iri("worksAt"), iri("acme"))
+            tx.retract(1)
+        assert [(t["name"], t["t"]) for t in db.tags()] == [("v1", 1)]
+        assert db.resolve("v1") == 1
+        d = db.diff("v1")
+        assert [e["s"] for e in d["added"]] == [iri("bob")]
+        assert [e["eid"] for e in d["removed"]] == [1]
+        assert len(db.as_of(tag="v1").triples()) == 1
+        assert db.preview_revert("v1")["wouldCommit"] is True
+        with db.transact() as tx:
+            tx.revert_to("v1", tag_before="pre")
+        assert tx.report is not None and tx.report.results[0]["target"] == 1
+        assert db.diff("v1", by_content=True)["added"] == []
+        with pytest.raises(TiramemsuError) as e:
+            with db.transact() as tx:
+                tx.tag("pre")
+        assert e.value.code == "TagExists"

@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tiramemsu 0.13: memory you can undo: tiramemsu</title>
+<meta name="description" content="Tiramemsu 0.13.0 adds checkpoints: tag a moment in an agent's memory, diff any two moments, and revert to a tag in one transaction without deleting anything. Also redb 5. In Rust, Python, Node.js, the tm command line and MCP.">
+<link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="../"><img src="../assets/logo.svg" alt="">Tiramemsu</a>
+  <nav class="menu"><a href="../#features">Features</a><a href="../#start">Quick start</a><a href="./" aria-current="page">Articles</a><a href="../datalog/">Datalog</a><a href="../elpi/">ELPI</a><a href="../paper/">Papers</a><a href="https://github.com/Volland/tiramemsu">GitHub</a></nav>
+</div></header>
+
+<article class="post">
+<h1>Tiramemsu 0.13: memory you can undo</h1>
+<p class="meta">Release notes · 2 December 2026</p>
+
+<p>Agents can already undo their code and their conversation. Claude Code rewinds, LangGraph forks from a checkpoint, sandboxes snapshot and restore. Their memory usually cannot go back. A bad sync, a hallucinated fact or a confused session stays until someone cleans it up by hand.</p>
+<p>Tiramemsu 0.13.0 adds <strong>checkpoints</strong>, so an agent’s memory can be undone as well:</p>
+<ul>
+  <li><strong>Tag</strong> a moment: <code>before-sync</code>, <code>start-of-task</code>, <code>v1</code>.</li>
+  <li><strong>Diff</strong> any two moments and get the net change: what was added, what was removed and how, and which statements corrected which.</li>
+  <li><strong>Revert</strong> to a tag in one transaction. Nothing is deleted. The bad write stays in history, and the revert records itself, so it can be undone too.</li>
+</ul>
+<p>Checkpoints work on both engines, SQLite and redb, and in every package: Rust, Python, Node.js, the JSON bridge, the <code>tm</code> command line and the MCP server.</p>
+
+<div class="note"><strong>Upgrading.</strong> There is no file format change. Files from earlier releases open as they are, and the new features need no migration step.
+<br><code>cargo add tiramemsu@0.13</code> · <code>pip install -U tiramemsu</code> · <code>npm install @tiramemsu/node@0.13.0</code> · <code>cargo install tiramemsu-cli tiramemsu-mcp</code></div>
+
+<h2>Checkpoints in one minute</h2>
+<p>Take a checkpoint, let something go wrong, look at what changed, and go back:</p>
+<div class="tabs">
+  <input type="radio" name="g-cp" id="cp-py" checked><label for="cp-py">Python</label>
+  <input type="radio" name="g-cp" id="cp-js"><label for="cp-js">Node.js</label>
+  <input type="radio" name="g-cp" id="cp-rs"><label for="cp-rs">Rust</label>
+  <input type="radio" name="g-cp" id="cp-cli"><label for="cp-cli">tm</label>
+  <div class="panel">
+<pre><code><span class="k">with</span> db.transact() <span class="k">as</span> tx:
+    tx.tag(<span class="s">"before-sync"</span>)              <span class="c"># names the last committed transaction</span>
+
+<span class="c"># ... the sync writes things it should not have ...</span>
+
+d = db.diff(<span class="s">"before-sync"</span>)              <span class="c"># to "now" by default</span>
+db.preview_revert(<span class="s">"before-sync"</span>)       <span class="c"># a dry run: what would change, and would it commit?</span>
+
+<span class="k">with</span> db.transact() <span class="k">as</span> tx:
+    tx.revert_to(<span class="s">"before-sync"</span>, tag_before=<span class="s">"bad-sync"</span>)
+
+db.diff(<span class="s">"before-sync"</span>, by_content=<span class="k">True</span>)  <span class="c"># added: [], removed: []</span></code></pre>
+  </div>
+  <div class="panel">
+<pre><code>db.transact((tx) =&gt; { tx.tag(<span class="s">"v1"</span>); });
+
+<span class="c">// ... later writes ...</span>
+
+<span class="k">const</span> d = db.diff(<span class="s">"v1"</span>);                    <span class="c">// { added, removed, superseded, complete }</span>
+db.asOf({ tag: <span class="s">"v1"</span> }).triples();          <span class="c">// the memory as it was at v1</span>
+db.previewRevert(<span class="s">"v1"</span>).wouldCommit;         <span class="c">// true</span>
+db.transact((tx) =&gt; { tx.revertTo(<span class="s">"v1"</span>, { tagBefore: <span class="s">"pre"</span> }); });
+db.diff(<span class="s">"v1"</span>, <span class="s">"now"</span>, { byContent: <span class="k">true</span> }).added;  <span class="c">// []</span></code></pre>
+  </div>
+  <div class="panel">
+<pre><code>db.transact(TxOptions::default(), |tx| tx.tag(<span class="s">"clean"</span>, &amp;TxRef::Now).map(|_| ()))?;
+
+<span class="c">// ... later writes ...</span>
+
+<span class="k">let</span> d = db.diff(&amp;TxRef::parse(<span class="s">"clean"</span>), &amp;TxRef::Now, &amp;DiffOptions::default())?;
+<span class="k">let</span> preview = db.preview_revert(&amp;TxRef::parse(<span class="s">"clean"</span>), &amp;RevertOptions::default())?;
+<span class="k">let</span> report = db.revert_to(
+    &amp;TxRef::parse(<span class="s">"clean"</span>),
+    &amp;RevertOptions { tag_before: Some(<span class="s">"oops"</span>.into()) },
+)?;
+<span class="c">// report.retracted, report.restored: [(original, copy)], report.t</span></code></pre>
+  </div>
+  <div class="panel">
+<pre><code>$ tm tag mem.db clean
+tagged 1 as "clean" (in tx 2)
+$ tm import mem.db bad.nt
+$ tm diff mem.db clean
+diff tx 1 → tx 3: 2 added, 0 removed, 0 superseded
+$ tm revert mem.db clean --dry-run
+dry run: reverting to tx 1 would retract 2 and restore 0 statement(s); nothing written
+$ tm revert mem.db clean --tag-before oops
+reverted to tx 1 in tx 4: retracted 2, restored 0</code></pre>
+  </div>
+</div>
+<p>A moment is a transaction number, <code>now</code>, or a tag name. Everything that takes a moment takes any of the three, including <code>as_of</code>, so <code>db.as_of(tag="v1")</code> is the memory as it was at <code>v1</code>.</p>
+
+<h2>For agents over MCP</h2>
+<p>The MCP server has three new tools, on by default:</p>
+<ul>
+  <li><code>checkpoint</code> tags the current state.</li>
+  <li><code>checkpoints</code> lists the tags.</li>
+  <li><code>diff</code> reports what changed since a tag.</li>
+</ul>
+<p>An agent can mark the start of a task and report at the end exactly what it learned and what it corrected. The fourth tool, <code>revert</code>, can retract a great deal in one call, so the server lists it only when you start it with <code>--allow-revert</code>. Clients see it marked as destructive, and read-only mode refuses it even with the flag.</p>
+<pre><code>claude mcp add tiramemsu -- tiramemsu-mcp --db ./memory.db --allow-revert</code></pre>
+
+<h2>What a revert does, briefly</h2>
+<p>A revert is one ordinary transaction:</p>
+<ol>
+  <li>It retracts what is live now but was not live at the target.</li>
+  <li>It asserts again what was live at the target but is not now, as new statements with their original content and valid time. Each copy links to its original with <code>sys:restoredFrom</code>, and the layers on it (confidence, sources, graph memberships) come back on the copy.</li>
+  <li>It records <code>sys:revertedTo</code> on itself.</li>
+</ol>
+<p>Every earlier view of the memory stays exactly as it was, so an auditor can still see the bad write, when it happened and what undid it. The memory’s rules still apply: unique predicates, schemas and enforced Datalog and ELPI constraints are checked at commit, and a revert that would break one fails as a whole.</p>
+<p>How diff stays cheap, why a restored statement gets a new id, and what the property tests found are in <a href="how-checkpoints-work.html">How checkpoints work</a>. A longer walk-through of a bad sync, undone step by step, is in <a href="memory-checkpoints.html">Checkpoints for agent memory</a>.</p>
+
+<h2>Also in 0.13.0</h2>
+<ul>
+  <li><strong>redb 5.</strong> The redb engine moves from redb 4.4 to 5.0. redb 4.6 fixed bugs that could lose data, and 5.0 is the current major version. The on-disk layout is unchanged: a file written by the old redb is kept as a test fixture, and the test opens it and compares every row, event and id with a fresh file. New redb files also start at 72 KiB instead of about 1 MiB.</li>
+  <li><strong>Rust 1.90</strong> is now the declared minimum. redb already needed it, so the old 1.88 was wrong.</li>
+  <li><strong>New errors</strong> for checkpoints: <code>TagExists</code>, <code>TagNotFound</code>, <code>InvalidTag</code> and <code>InvalidTx</code>, with the same codes in every package.</li>
+  <li><strong>Reserved predicates.</strong> <code>sys:tag</code>, <code>sys:restoredFrom</code> and <code>sys:revertedTo</code> are written only by the engine. A user write of any of them fails with <code>ReservedNamespace</code>, so a tag cannot be forged.</li>
+</ul>
+
+<h2>What is not in it</h2>
+<ul>
+  <li><strong>Branches.</strong> A file has one line of history, and a tag names a point on it. Two lines of work will be two files: a fork, merged back later by the planned memory merge.</li>
+  <li><strong>Partial reverts.</strong> A revert covers the whole memory. To undo one subject, use <code>diff</code> to find its statements and retract or supersede them.</li>
+  <li><strong>Erasure.</strong> When legal erasure arrives, a revert will not bring erased content back and will list it as <code>erased</code>. Until then that list is always empty.</li>
+  <li><strong>Volatile values and embeddings</strong> are not statements, so a revert leaves them alone. Restored statements have new ids and show up in <code>unembedded</code> until you embed them again.</li>
+</ul>
+<p>The full list is in the <a href="https://github.com/Volland/tiramemsu/blob/main/CHANGELOG.md">changelog</a>.</p>
+
+<p><a href="how-checkpoints-work.html">Next: how checkpoints work →</a></p>
+</article>
+
+<footer><div class="wrap">
+  <span>Tiramemsu · MIT OR Apache-2.0 · <a href="https://github.com/Volland/tiramemsu">github.com/Volland/tiramemsu</a></span>
+  <span><a href="https://bsky.app/profile/tiramemsu.com" rel="me">Bluesky @tiramemsu.com</a> · <a href="https://fosstodon.org/@vpavlyshyn" rel="me">Mastodon @vpavlyshyn@fosstodon.org</a></span>
+  <span><a href="../">Home</a> · <a href="./">All articles</a></span>
+  <span><a href="../impressum.html">Impressum</a> · <a href="../datenschutz.html">Datenschutz</a> · <a href="../agb.html">AGB</a></span>
+</div></footer>
+</body>
+</html>

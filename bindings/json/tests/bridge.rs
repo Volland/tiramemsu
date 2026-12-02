@@ -1704,3 +1704,84 @@ fn derive_writes_a_belief_that_falls_with_its_support() {
         .collect();
     assert_eq!(kinds, [json!("cascade")]);
 }
+
+// @tg: verifies:: [[openspec:memory-checkpoints#Checkpoint surfaces#Bridge round trip]] {level: integration}
+#[test]
+fn checkpoints_round_trip() {
+    let (_d, db) = open();
+    db.call(
+        "transact",
+        &json!({ "ops": [
+            { "op": "assert", "s": v("alice"), "p": v("worksAt"), "o": v("acme") }
+        ]}),
+    )
+    .unwrap();
+    let t = db
+        .call(
+            "transact",
+            &json!({ "ops": [{ "op": "tag", "name": "v1" }] }),
+        )
+        .unwrap();
+    assert!(t["results"][0]["eid"].is_u64());
+    db.call(
+        "transact",
+        &json!({ "ops": [
+            { "op": "assert", "s": v("bob"), "p": v("worksAt"), "o": v("acme") },
+            { "op": "retract", "eid": 1 }
+        ]}),
+    )
+    .unwrap();
+    let tags = db.call("tags", &json!({})).unwrap();
+    assert_eq!(tags["tags"][0]["name"], "v1");
+    assert_eq!(tags["tags"][0]["t"], 1);
+    assert_eq!(db.call("resolve", &json!({ "ref": "v1" })).unwrap()["t"], 1);
+    let d = db.call("diff", &json!({ "from": "v1" })).unwrap();
+    assert_eq!(d["added"].as_array().unwrap().len(), 1);
+    assert_eq!(d["added"][0]["s"], v("bob"));
+    assert_eq!(d["removed"][0]["eid"], 1);
+    assert_eq!(d["removed"][0]["retKind"], "explicit");
+    // the same answer as the facade
+    let at = db
+        .call(
+            "triples",
+            &json!({ "view": { "kind": "asOf", "tag": "v1" } }),
+        )
+        .unwrap();
+    // asOf(1): only alice (the tag itself was written in tx 2)
+    assert_eq!(
+        at.as_array()
+            .map(|a| a.len())
+            .unwrap_or_else(|| at["triples"].as_array().unwrap().len()),
+        1
+    );
+    let p = db
+        .call("previewRevert", &json!({ "target": "v1" }))
+        .unwrap();
+    assert_eq!(p["wouldCommit"], true);
+    let r = db
+        .call(
+            "transact",
+            &json!({ "ops": [
+                { "op": "revertTo", "target": "v1", "tagBefore": "pre" }
+            ]}),
+        )
+        .unwrap();
+    let rep = &r["results"][0];
+    assert_eq!(rep["target"], 1);
+    assert_eq!(rep["restored"][0]["from"], 1);
+    let d = db
+        .call("diff", &json!({ "from": "v1", "byContent": true }))
+        .unwrap();
+    assert!(
+        d["added"].as_array().unwrap().is_empty() && d["removed"].as_array().unwrap().is_empty()
+    );
+    let e = db
+        .call(
+            "transact",
+            &json!({ "ops": [{ "op": "tag", "name": "pre" }] }),
+        )
+        .unwrap_err();
+    assert_eq!(e.code(), "TagExists");
+    let e = db.call("diff", &json!({ "from": "nope" })).unwrap_err();
+    assert_eq!(e.code(), "TagNotFound");
+}
