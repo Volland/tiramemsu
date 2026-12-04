@@ -58,7 +58,7 @@ None.
 ## Non-goals
 
 - Peer sync with stable ids across files (`add-memory-merge`).
-- Bringing the parent's newer changes into the child (rebase); fork again instead.
+- Bringing the parent's newer changes into the child: that is `add-memory-rebase`, which reuses this change's replay with the new fork as target.
 - Merging a fork into anything but its own parent, or a grandchild directly into its grandparent (merge into the intermediate parent first).
 - Three-way content merge of literal values: two different values are two statements, and the policy decides.
 - Merging volatile values, saved answers or tags.

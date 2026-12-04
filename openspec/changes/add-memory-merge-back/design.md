@@ -15,7 +15,7 @@ Terms are file-local dictionary ids, so values travel by content, never by term 
 - Nothing in the parent is replaced silently.
 
 **Non-Goals:**
-- Stable ids across files (sync), rebase, merging non-parents.
+- Stable ids across files (sync), merging non-parents. Rebase is `add-memory-rebase`; it reuses B1–B5, so they are written as a replay into a target (the parent here).
 
 ## Decisions
 
@@ -57,7 +57,7 @@ A child statement with support links is merged through `derive(content, remapped
 
 ### B6. Provenance (D69)
 
-Tags and transaction metadata of the child are not merged. For every inserted or retracted statement the parent writes `merge_source(eid, fork, child_eid, child_t, child_instant, author, reason)`, an append-only bookkeeping table written in the merge transaction, with the child transaction's `sys:author` and `sys:reason` copied as text. The merge transaction itself gets `(<urn:tiramemsu:fork:UUID> sys:mergedBack tx:<t>)`, so the fork lists as merged.
+Tags and transaction metadata of the child are not merged. For every inserted or retracted statement the parent writes `merge_source(eid, fork, child_eid, child_t, child_instant, author, reason)`, an append-only bookkeeping table written in the merge transaction, with the child transaction's `sys:author` and `sys:reason` copied as text. The merge transaction itself gets `(<urn:tiramemsu:fork:UUID> sys:mergedBack tx:<t>)`, so the fork lists as merged. A statement the child holds through a rebase already has a `merge_source` row in the child; merge-back copies that row's original fork, transaction, instant, author and reason, so provenance names the first writer (`add-memory-rebase` R7).
 
 ### B7. Preview and policy (D71)
 

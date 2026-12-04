@@ -73,4 +73,4 @@ SQLite: format N creates `lineage` with the `self` row. redb: layout 2 creates t
 ## Open Questions
 
 - Should `discard_fork(delete_file)` refuse a fork that has unmerged transactions unless `force` is set?
-- Should a child be able to pull the parent's newer transactions (rebase) before merge-back, or is "fork again" enough until sync exists?
+- Rebase (bringing the parent's newer state into a fork) is settled in `add-memory-rebase`: re-fork and replay, not an in-place pull.

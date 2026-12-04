@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Branches for agent memory: fork, review, merge back (design for review): tiramemsu</title>
-<meta name="description" content="A public review of tiramemsu's proposed branch and merge design before it is built: forks as copy-on-write files with identity and lineage, squash merge-back that needs no origin number, peer sync over origin bits, the rules for conflicts, late arrivals, tags, derivations and erasure, and the questions still open.">
+<meta name="description" content="A public review of tiramemsu's proposed branch and merge design before it is built: forks as copy-on-write files with identity and lineage, squash merge-back that needs no origin number, rebase by re-fork and replay, peer sync over origin bits, the rules for conflicts, late arrivals, tags, derivations and erasure, and the questions still open.">
 <link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../style.css">
 </head>
@@ -18,7 +18,9 @@
 <h1>Branches for agent memory: fork, review, merge back</h1>
 <p class="meta">Tiramemsu articles · 4 December 2026 · design for review</p>
 
-<div class="note"><strong>Not built yet.</strong> This page describes a design we have written down but not implemented, so that it can be criticised while changing it is still cheap. Nothing here is available in a release. The specifications are three OpenSpec changes in the repository, and the decisions are D61–D74 in <a href="https://github.com/Volland/tiramemsu/blob/main/lat.md/branching.md"><code>lat.md/branching.md</code></a>. If you see a hole, please <a href="https://github.com/Volland/tiramemsu/issues">open an issue</a>. The last section lists the questions we most want answered.</div>
+<div class="note"><strong>Not built yet.</strong> This page describes a design we have written down but not implemented, so that it can be criticised while changing it is still cheap. Nothing here is available in a release. The specifications are four OpenSpec changes in the repository, and the decisions are D61–D77 in <a href="https://github.com/Volland/tiramemsu/blob/main/lat.md/branching.md"><code>lat.md/branching.md</code></a>. If you see a hole, please <a href="https://github.com/Volland/tiramemsu/issues">open an issue</a>. The last section lists the questions we most want answered.</div>
+
+<div class="note"><strong>Updated after the first feedback.</strong> The first version had no rebase: a long-running fork could not catch up with its parent. <a href="#rebase">Section 7</a> adds it, as decisions D75–D77 and the change <code>add-memory-rebase</code>.</div>
 
 <p>Tiramemsu 0.13 can <a href="how-checkpoints-work.html">tag a moment, diff two moments and revert</a>. That gives an agent a way back. It does not give it a way <em>sideways</em>: try something next to the real memory, let the real memory keep working, and later decide what to keep. That is a branch.</p>
 <p>This article explains why agent memory needs branches, why we put them in separate files instead of inside one, and how a branch comes back. That last step, the merge, is the part most products skip, and the part we most want reviewed.</p>
@@ -30,6 +32,7 @@
   <li><a href="#fork">Forking a memory</a></li>
   <li><a href="#mergeback">Merge-back: bringing a fork home</a></li>
   <li><a href="#example">A worked example</a></li>
+  <li><a href="#rebase">Rebase: catching up with the parent</a></li>
   <li><a href="#gate">Who is allowed to merge</a></li>
   <li><a href="#sync">Sync: peers that keep exchanging</a></li>
   <li><a href="#erasure">Erasure across forks</a></li>
@@ -72,7 +75,7 @@
   </tbody>
 </table>
 <p>The split comes from a number. In 2026 we reserved 12 bits in every allocated id for an <em>origin</em>, so that a statement could keep one id across merged files (<a href="https://github.com/Volland/tiramemsu/blob/main/lat.md/data-model.md">Origin Bits</a>). Twelve bits give 4 095 origins. Our first merge design gave every file that merges an origin, permanently. With agents that fork once per task, a busy deployment would run out, and numbers cannot be recycled, because ids carrying them may already exist elsewhere. Most forks are sandboxes. A sandbox only ever talks to its parent, so it does not need a global name at all.</p>
-<p>The work is three changes, built in order: <code>add-memory-fork</code>, <code>add-memory-merge-back</code>, then <code>add-memory-merge</code> (sync).</p>
+<p>The work is four changes, built in order: <code>add-memory-fork</code>, <code>add-memory-merge-back</code>, <code>add-memory-rebase</code>, then <code>add-memory-merge</code> (sync).</p>
 
 <h2 id="fork">4. Forking a memory</h2>
 <h3>Identity</h3>
@@ -149,7 +152,36 @@ db.merge_back(child, on_conflict="prefer_child")
 <span class="c"># tags merge-back/fix-ages/1, retracts 32, inserts 31, keeps the note in history</span></code></pre>
 <p>The preview runs the real merge inside a transaction that is rolled back, the same way revert and bundle previews work. What it reports is exactly what the apply does, provided nothing commits in between.</p>
 
-<h2 id="gate">7. Who is allowed to merge</h2>
+<h2 id="rebase">7. Rebase: catching up with the parent</h2>
+<p>A fork that lives for days drifts. The parent keeps learning while the fork reasons over an older picture of the world. Without rebase, every disagreement waits until merge-back and lands in the parent, where a reviewer has to settle conflicts that the agent never saw while it worked. The only alternative is to fork again and lose the work.</p>
+<p>Rebase replays the fork's work onto the parent's present state, as <code>git rebase</code> does. The way it does this follows from the id scheme.</p>
+
+<h3>Re-fork and replay, not an in-place pull</h3>
+<p>The obvious design pulls the parent's new statements into the existing fork. It breaks the one rule everything else relies on. After the fork, the parent's new statements got ids above the fork's high-water marks, and so did the fork's own new statements. Pulling the parent's statements in would need fresh ids for them, plus a map back to their parent ids, plus a way for every later merge-back to tell "pulled from the parent" apart from "created here". A second pull would add a second map.</p>
+<p>Rebase sidesteps all of that:</p>
+<ol>
+  <li>Fork the parent <em>now</em>. The new fork's high-water marks are the parent's present ones, so everything the parent knows is inherited.</li>
+  <li>Replay the old fork's net change into the new fork, using exactly the merge-back rules: inherited ids by id, the fork's own statements re-minted and mapped, net change only, late arrivals cascaded, derivations reused. Merge-back and rebase are one replay function with two targets: the parent, or a fresh fork of it.</li>
+  <li>Record <code>(&lt;new fork&gt; sys:rebasedFrom &lt;old fork&gt;)</code> in the parent. The old fork is listed as <code>rebased</code>, and merging it back fails with <code>ForkRebased</code>, so the same work cannot be merged twice.</li>
+</ol>
+<pre><code><span class="c"># proposed API, not released</span>
+report = db.preview_rebase(child)              <span class="c"># replays into a temporary fork, writes nothing</span>
+info   = db.rebase(child, "forks/fix-ages-2.tm")
+child2 = Db.open(info.path)                    <span class="c"># the old file is untouched</span></code></pre>
+
+<h3>Conflicts land in the branch</h3>
+<p>In the Alice example, rebasing the fork gives a new fork in which 31 (the fork's value) and 32 (the parent's newer value) are both live, and the rebase report lists the conflict. The parent is unchanged. The agent, or a reviewer, settles it in the branch with an ordinary write. A later merge-back then carries one answer instead of a conflict. Because a rebase writes no belief into the parent, only lineage, an agent may rebase with the same permission it needs to fork. If the resolution retracts a parent fact, merge-back still sends it to review.</p>
+
+<h3>What a rebase changes</h3>
+<ul>
+  <li><strong>Inherited ids never change.</strong> A note on inherited statement 12 still points at 12.</li>
+  <li><strong>Ids the fork created do change</strong>, the way a git rebase gives commits new hashes. The new fork keeps a <code>rebase_map</code>, and <code>resolve_rebased</code> translates an old citation such as <code>urn:tiramemsu:stmt:105</code> to its new statement. Keeping the old ids would mean holes in the counters and a second high-water mark, which is the in-place complexity again.</li>
+  <li><strong>Provenance names the first writer.</strong> Every replayed statement records the transaction, instant, author and reason that first wrote it. A later merge-back carries that record into the parent, so after any number of rebases the parent still knows that <code>v:agent7</code> wrote the statement on Tuesday.</li>
+  <li><strong>Tags do not move.</strong> They name transactions of the old file. The report lists them, and the old fork keeps them until it is discarded.</li>
+  <li><strong>Undo is cheap.</strong> The old fork file is never written. Discard the new fork and the old one is <code>active</code> again.</li>
+</ul>
+
+<h2 id="gate">8. Who is allowed to merge</h2>
 <p>Agents should be able to explore freely and should not be able to rewrite shared memory on their own. So merging is gated by policy:</p>
 <ul>
   <li>Any agent may fork and preview.</li>
@@ -159,7 +191,7 @@ db.merge_back(child, on_conflict="prefer_child")
 </ul>
 <p>"No retraction of a parent statement" is strict on purpose: a sandbox that deletes the parent's facts always needs a human or a policy to sign off. Whether that is too strict is one of the open questions below.</p>
 
-<h2 id="sync">8. Sync: peers that keep exchanging</h2>
+<h2 id="sync">9. Sync: peers that keep exchanging</h2>
 <p>Some memories are not sandboxes. An agent on a laptop and the same agent on a server, or a team of agents, keep learning separately and keep exchanging. For them, re-minting ids is wrong. A statement cited as <code>stmt:42</code> in one file must mean the same statement in the other, and changes must be able to pass through a third peer.</p>
 <p>Sync uses the origin bits. A peer's local ids stay origin 0 on disk, and foreign statements are stored with their origin, rendered as <code>urn:tiramemsu:stmt:2.7</code>. Every IRI already cited keeps working. The data model is already a CRDT: content never changes, ids are never reused, and a retraction is set once. A sync merge is therefore the union of statements plus the earliest retraction of each, and the result does not depend on the order or number of merges.</p>
 <p>This revision changes three things in the earlier sync design:</p>
@@ -170,7 +202,7 @@ db.merge_back(child, on_conflict="prefer_child")
 </ul>
 <p>Across origins, values that are meant to be single are a read policy, not a merge-time decision: picking a winner during the merge would make the order matter. Conflicts are listed with each value's origin, and a view can rank origins (<code>origin_precedence</code>) to show one value. Tags, transaction metadata and lineage are not exchanged. Equal derivations made independently by two peers both stay, because choosing which one survives would depend on what each peer had seen.</p>
 
-<h2 id="erasure">9. Erasure across forks</h2>
+<h2 id="erasure">10. Erasure across forks</h2>
 <p>Erasure (crypto-shredding, planned) destroys a per-subject key so that a subject's sensitive values become unreadable while every row stays. A fork copies the parent's keys. Destroying the key in the parent therefore leaves a readable copy in every fork made before the erasure. We cannot fix that inside one file, so the design makes it visible:</p>
 <ul>
   <li><code>erase_subject</code> reports every live fork that still holds the subject's key, so the operator can erase in each fork or discard it.</li>
@@ -178,27 +210,29 @@ db.merge_back(child, on_conflict="prefer_child")
   <li>Sealed values compare by their stored ciphertext. An erased copy and an intact copy of the same inherited statement are therefore the same content, not a conflict.</li>
 </ul>
 
-<h2 id="rejected">10. What we rejected</h2>
+<h2 id="rejected">11. What we rejected</h2>
 <ul>
   <li><strong>Branch heads inside one file.</strong> Every scan would need a branch filter, on both engines and in the query planner, and reads come first. A copy-on-write file gives the same isolation at almost no cost.</li>
   <li><strong>Thin branches</strong> (a view of the parent at time <em>t</em> plus a small delta file). Every read would have to combine two stores. That is branches-inside-a-file with extra steps.</li>
   <li><strong>An origin number for every fork.</strong> It runs out, and every child id would cost an 8-byte varint in the parent instead of a short one.</li>
   <li><strong>Last writer wins.</strong> Wrong for memory: the losing value is a belief someone held, and should be visible as a disagreement, not quietly lost.</li>
   <li><strong>Treating speculation as a branch.</strong> <code>db.with(…)</code> runs a change and throws it away. Turning that into a reviewable proposal against the parent is planned as its own phase, built on the merge-back preview.</li>
+  <li><strong>Rebase as an in-place pull</strong> of the parent's changes into the fork file. Each pull would add an id map, and merge-back would have to tell pulled statements from the fork's own. Re-forking keeps the rule that ids at or below a fork's marks are the parent's.</li>
   <li><strong>Adopting an unmanaged copy as a fork.</strong> We would have to guess where the two files diverged. They are refused instead.</li>
 </ul>
 
-<h2 id="open">11. Open questions</h2>
+<h2 id="open">12. Open questions</h2>
 <p>These are the decisions we would most like outside opinions on before writing code:</p>
 <ol>
   <li><strong>How strict is "clean"?</strong> Today, any retraction of a parent statement sends a merge to review. That includes an agent correcting a value it was explicitly asked to correct. Should a policy allow a bounded number of such retractions, or only for certain predicates?</li>
   <li><strong>Child tags.</strong> Drop them (current design), or bring them back with a prefix such as <code>plan-a/baseline</code>?</li>
-  <li><strong>Rebase.</strong> Should a long-running fork be able to pull in the parent's newer changes before merging back, or is "fork again" enough until sync exists?</li>
+  <li><strong>Tags across a rebase.</strong> Should rebase re-create the old fork's live tags in the new fork with a prefix (<code>rebased/&lt;name&gt;</code>), so a fork keeps its named moments, or is the old file enough?</li>
+  <li><strong>Old forks after rebase.</strong> Delete the old fork automatically once the rebased fork is merged back, or always leave that to an explicit discard?</li>
   <li><strong>Conflicts as records.</strong> Should <code>KeepBoth</code> conflicts also be written as review statements, so a later reviewer finds them without the merge report?</li>
   <li><strong>Discarding forks with unmerged work.</strong> Should deleting such a fork require <code>force</code>?</li>
   <li><strong>Sync reads.</strong> Should <code>origin_precedence</code> also resolve unique values, by hiding lower-ranked subjects that hold the same value?</li>
 </ol>
-<p>The specifications are in the repository: <a href="https://github.com/Volland/tiramemsu/tree/main/openspec/changes/add-memory-fork"><code>add-memory-fork</code></a>, <a href="https://github.com/Volland/tiramemsu/tree/main/openspec/changes/add-memory-merge-back"><code>add-memory-merge-back</code></a> and <a href="https://github.com/Volland/tiramemsu/tree/main/openspec/changes/add-memory-merge"><code>add-memory-merge</code></a>, each with a proposal, a design, requirements with scenarios, and tasks. The decisions and their reasons are D61–D74 in <a href="https://github.com/Volland/tiramemsu/blob/main/lat.md/branching.md"><code>lat.md/branching.md</code></a>. Comments are welcome as <a href="https://github.com/Volland/tiramemsu/issues">GitHub issues</a>, or on Bluesky and Mastodon below.</p>
+<p>The specifications are in the repository: <a href="https://github.com/Volland/tiramemsu/tree/main/openspec/changes/add-memory-fork"><code>add-memory-fork</code></a>, <a href="https://github.com/Volland/tiramemsu/tree/main/openspec/changes/add-memory-merge-back"><code>add-memory-merge-back</code></a>, <a href="https://github.com/Volland/tiramemsu/tree/main/openspec/changes/add-memory-rebase"><code>add-memory-rebase</code></a> and <a href="https://github.com/Volland/tiramemsu/tree/main/openspec/changes/add-memory-merge"><code>add-memory-merge</code></a>, each with a proposal, a design, requirements with scenarios, and tasks. The decisions and their reasons are D61–D77 in <a href="https://github.com/Volland/tiramemsu/blob/main/lat.md/branching.md"><code>lat.md/branching.md</code></a>. Comments are welcome as <a href="https://github.com/Volland/tiramemsu/issues">GitHub issues</a>, or on Bluesky and Mastodon below.</p>
 
 <p><a href="how-checkpoints-work.html">Background: how checkpoints work →</a></p>
 </article>

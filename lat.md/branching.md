@@ -1,12 +1,12 @@
 ---
 type: Decision
-openspec: [memory-fork, memory-merge-back, memory-merge]
+openspec: [memory-fork, memory-merge-back, memory-rebase, memory-merge]
 ---
 # Branching
 
-Decisions D61–D74 of the branch-and-merge review of 2026-12-03: forks of files, squash merge-back into the parent, and sync between peers later. All are proposed; none is built.
+Decisions D61–D77 of the branch-and-merge review of 2026-12-03 and its public review of 2026-12-04: forks of files, squash merge-back into the parent, rebase onto the parent's present, and sync between peers later. All are proposed; none is built.
 
-They restructure phase 2 of git-like memory into three OpenSpec changes, built in order: `add-memory-fork`, `add-memory-merge-back` and `add-memory-merge` (now sync only). Phase 1 is [[checkpoints]].
+They restructure phase 2 of git-like memory into four OpenSpec changes, built in order: `add-memory-fork`, `add-memory-merge-back`, `add-memory-rebase` and `add-memory-merge` (now sync only). Phase 1 is [[checkpoints]].
 
 ## A Branch Is A Forked File
 
@@ -125,6 +125,31 @@ D73 (proposed): a sync peer takes its origin number from the file it forked from
 - motivated_by:: [[data-model#ObjectId#Origin Bits]] {weight: primary, since: "2026-12-03"}
 
 A copied file would otherwise claim every pre-fork id as its own origin and duplicate the shared history at the first merge.
+
+## Rebase Re-Forks And Replays
+
+D75 (proposed): rebase forks the parent at its present state and replays the old fork's net change into the new fork with the merge-back rules; it never pulls parent changes into the existing fork file.
+
+- motivated_by:: [[branching#Squash Keeps Inherited Ids And Maps New Ones]] {weight: primary, since: "2026-12-04"}
+- motivated_by:: [[branching#Merge-Back Applies The Net Change]] {weight: secondary, note: "one replay, two targets"}
+
+Raised in the public review of 2026-12-04: a long-running fork drifts from its parent, and without rebase every disagreement surfaces at merge-back, in the parent. Re-forking keeps the one invariant the id scheme needs, that ids at or below a fork's marks are the parent's. An in-place pull would leave three kinds of ids above the marks and a map per pull. The old fork is untouched and listed as `rebased`; merging it back fails with `ForkRebased`.
+
+## Rebase Settles Conflicts In The Branch
+
+D76 (proposed): rebase applies the merge-back conflict policy to the new fork, so with `KeepBoth` both values stay live in the branch, where the agent or a reviewer resolves them with ordinary writes before merging back.
+
+- motivated_by:: [[branching#Concurrent Cardinality Is Not Resolved Silently]] {weight: primary, since: "2026-12-04"}
+
+Rebase writes no belief into the parent, only lineage, so agents may rebase with the permission they need to fork. Resolutions that retract parent facts still go to review at merge-back ([[branching#Merge-Back Is Policy-Gated]]).
+
+## Rebase Renames What The Fork Created
+
+D77 (proposed): statements, nodes and blank nodes the old fork created get new ids in the new fork, recorded in `rebase_map` and resolvable with `View::resolve_rebased`; inherited ids never change, and provenance keeps naming the first writer.
+
+- motivated_by:: [[branching#Rebase Re-Forks And Replays]] {weight: primary, since: "2026-12-04"}
+
+Like commit hashes in a git rebase, the fork's own ids are not stable across rebase. Keeping them would need holes in the counters and a second mark per kind.
 
 ## Erasure Crosses Forks
 
