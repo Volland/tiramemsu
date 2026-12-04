@@ -36,6 +36,7 @@
 // @lat: [[api#Bindings]]
 
 mod checkpoint;
+mod fork;
 #[cfg(feature = "datalog")]
 pub mod datalog;
 #[cfg(feature = "elpi")]
@@ -165,6 +166,12 @@ impl BindError {
                 Error::ElpiRun { .. } => "ElpiRun",
                 Error::ElpiOutOfFuel { .. } => "ElpiOutOfFuel",
                 Error::ProgramCycle { .. } => "ProgramCycle",
+                Error::SameIdentity { .. } => "SameIdentity",
+                Error::ForkFailed { .. } => "ForkFailed",
+                Error::InvalidArgument(_) => "InvalidArgument",
+                Error::UnknownFork { .. } => "UnknownFork",
+                Error::LabelInUse { .. } => "LabelInUse",
+                Error::ForkHasUnmergedWork { .. } => "ForkHasUnmergedWork",
                 Error::TagExists { .. } => "TagExists",
                 Error::TagNotFound { .. } => "TagNotFound",
                 Error::InvalidTag { .. } => "InvalidTag",
@@ -469,7 +476,9 @@ impl Database {
     /// `optimize` and `info`. Checkpoints are the reads `tags` (`view`), `resolve` (`ref`),
     /// `diff` (`from`, `to`, `byContent`, `includeTransient`, `includeBookkeeping`, `limit`) and
     /// `previewRevert` (`target`, `tagBefore`), and the transaction ops `tag`, `untag` and
-    /// `revertTo`. `previewBundle` (`bundle`, `budget`) runs a bundle
+    /// `revertTo`. Forks are the reads `identity`, `forks` and `forkStatus` (`path` of
+    /// the child) and the operations `fork` (`path`, `label`, `expiresInMs`, `at`, `copy`,
+    /// `timeoutMs`) and `discardFork` (`uuid`, `deleteFile`, `path`, `force`). `previewBundle` (`bundle`, `budget`) runs a bundle
     /// import as a dry run and reports what it would do. Reads, `transact` and `cypherWrite` take an optional
     /// `budget`, and `cancel` (`key`) stops the call running with that `cancelKey`.
     /// Bulk imports are `importBegin`, `importChunk` (`session`, `ops`, `options`,
@@ -587,6 +596,9 @@ impl Database {
                         .map_err(BindError::from),
                     None => checkpoint::run(&self.db, op, args),
                 }
+            }
+            "identity" | "forks" | "forkStatus" | "fork" | "discardFork" => {
+                fork::run(&self.db, op, args)
             }
             "with" => tx::with(&self.db, args),
             "optimize" => {

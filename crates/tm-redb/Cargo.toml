@@ -16,6 +16,8 @@ rust-version.workspace = true
 tm-core = { workspace = true }
 tm-store = { workspace = true }
 redb = "5"
+# the UUID of a new file (already in the dependency graph through redb's tooling)
+getrandom = "0.3"
 
 [dev-dependencies]
 proptest = "1"

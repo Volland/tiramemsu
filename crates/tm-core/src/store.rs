@@ -11,7 +11,7 @@
 //! transaction; the only change to a statement is its single retraction.
 
 use crate::term::TermKey;
-use crate::{Error, Result, RetKind};
+use crate::{Error, LineageRow, Result, RetKind, Role};
 
 /// One statement row: the content of the `triple` table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -258,6 +258,10 @@ pub trait ReadStore {
     /// Every embedding, ascending by `(model, eid)`.
     fn embeddings_all(&self) -> Result<Vec<EmbeddingRow>>;
 
+    /// The lineage record of `role`: the file's identity or, in a fork, its
+    /// parent record ([`crate::lineage`]).
+    fn lineage(&self, role: Role) -> Result<Option<LineageRow>>;
+
     /// Every embedding of `model`, in eid order.
     fn embeddings(&self, model: i64)
         -> Result<Box<dyn Iterator<Item = Result<EmbeddingRow>> + '_>>;
@@ -305,6 +309,11 @@ pub trait WriteStore: ReadStore {
 
     /// Inserts an embedding. Fails when `(model, eid)` exists.
     fn insert_embedding(&mut self, row: &EmbeddingRow) -> Result<()>;
+
+    /// Writes the lineage record of `role`, replacing the previous one. Used by
+    /// `convert` (which keeps a file's identity) and by `fork` (which rewrites the
+    /// clone's identity once).
+    fn put_lineage(&mut self, role: Role, row: &LineageRow) -> Result<()>;
 
     /// Indexes string value `value` with its tokens and their positions. Returns
     /// false (and changes nothing) when the value is already indexed.

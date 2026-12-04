@@ -70,7 +70,7 @@ impl std::error::Error for ToolError {}
 
 /// Argument names that would select another file. A request carrying one is
 /// refused with `PathNotAllowed`: the configured database is the only target.
-const PATH_KEYS: &[&str] = &[
+pub(crate) const PATH_KEYS: &[&str] = &[
     "path",
     "db",
     "dbPath",
@@ -1029,6 +1029,11 @@ fn check_args<'a>(t: &Tool, args: &'a J) -> Result<&'a Map<String, J>, ToolError
 /// `ReadOnly` for a write tool in read-only mode, `PathNotAllowed` for an
 /// argument naming a file, `InvalidArgument` for a malformed call, and the
 /// bridge's codes for what the database refuses. `None` for an unknown tool.
+/// True when `name` is a memory tool this configuration offers.
+pub(crate) fn exists(config: &Config, name: &str) -> bool {
+    tool(name).is_some_and(|t| t.name != "revert" || config.allow_revert)
+}
+
 pub fn call(db: &Database, config: &Config, name: &str, args: &J) -> Option<Result<J, ToolError>> {
     let t = tool(name)?;
     // not offered without --allow-revert: an unknown tool, as tools/list says

@@ -6,6 +6,7 @@
 //! name (`Parse: …`) on stderr and exit 1; usage errors exit 2.
 
 mod checkpoint;
+mod fork;
 #[cfg(feature = "datalog")]
 mod datalog;
 #[cfg(feature = "elpi")]
@@ -150,6 +151,17 @@ enum Cmd {
     Diff(checkpoint::DiffArgs),
     /// Return the live statements to an earlier moment, keeping all history.
     Revert(checkpoint::RevertArgs),
+    /// Copy the database into a new file with its own identity (a branch).
+    Fork(fork::ForkArgs),
+    /// List the forks of a database with their state.
+    Forks {
+        file: PathBuf,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Record that a fork was thrown away; optionally delete its file.
+    DiscardFork(fork::DiscardArgs),
     /// Run N3 rules over memory and print what follows (writes nothing).
     #[cfg(feature = "n3")]
     Reason(n3::ReasonArgs),
@@ -491,6 +503,9 @@ fn run(cmd: Cmd) -> Result<()> {
         Cmd::Tags { file, json } => checkpoint::tags(|| open(&file), &file, json),
         Cmd::Diff(a) => checkpoint::diff(|| open(&a.file), &a),
         Cmd::Revert(a) => checkpoint::revert(|| open(&a.file), &a),
+        Cmd::Fork(a) => fork::fork(&open(&a.file)?, &a),
+        Cmd::Forks { file, json } => fork::forks(&open(&file)?, json),
+        Cmd::DiscardFork(a) => fork::discard(&open(&a.file)?, &a),
         Cmd::Compact { file } => {
             let db = open(&file)?;
             let before = db.summary()?.file_size;

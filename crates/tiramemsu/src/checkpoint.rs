@@ -118,6 +118,13 @@ impl View<'_> {
             tag: self.sys_raw(vocab::SYS_TAG)?,
             restored_from: self.sys_raw(vocab::SYS_RESTORED_FROM)?,
             supersedes: self.sys_raw(vocab::SYS_SUPERSEDES)?,
+            lineage: {
+                let mut out = [None; 6];
+                for (slot, iri) in out.iter_mut().zip(vocab::SYS_LINEAGE) {
+                    *slot = self.sys_raw(iri)?;
+                }
+                out
+            },
         })
     }
 

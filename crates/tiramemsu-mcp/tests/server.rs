@@ -123,6 +123,8 @@ fn read_only_refuses_writes_before_a_transaction() {
     if cfg!(feature = "elpi") {
         expected.extend(["elpi_query", "elpi_check"]);
     }
+    // the fork listing is a read (OpenSpec change `add-memory-fork`)
+    expected.push("forks");
     assert_eq!(names, expected);
     for name in ["save_answer", "check_answers", "refresh_answer"] {
         assert_eq!(tool_error(&rpc_call(&mut ro, name, json!({}))), "ReadOnly");
@@ -531,8 +533,9 @@ fn protocol_handshake_and_errors() {
     let elpi_tools = if cfg!(feature = "elpi") { 5 } else { 0 };
     assert_eq!(
         r["result"]["tools"].as_array().unwrap().len(),
-        // + checkpoint, checkpoints and diff (`revert` needs --allow-revert)
-        23 + n3_tools + datalog_tools + elpi_tools
+        // + checkpoint, checkpoints and diff (`revert` needs --allow-revert),
+        // + forks, fork and discard_fork
+        26 + n3_tools + datalog_tools + elpi_tools
     );
     // protocol errors
     let code = |r: Option<J>| r.unwrap()["error"]["code"].as_i64().unwrap();
@@ -1509,4 +1512,178 @@ fn agent_rolls_back() {
         .call_tool("diff", &json!({ "from": "start", "byContent": true }))
         .unwrap();
     assert!(d["added"].as_array().unwrap().is_empty());
+}
+
+// ---------------------------------------------------------------- branches
+
+fn count_alice(server: &Server, branch: Option<&str>) -> usize {
+    let mut args = json!({ "language": "sparql", "provenance": false,
+                           "text": "SELECT ?o WHERE { v:alice v:knows ?o }" });
+    if let Some(b) = branch {
+        args["branch"] = json!(b);
+    }
+    server.call_tool("query", &args).unwrap()["result"]["rows"]
+        .as_array()
+        .unwrap()
+        .len()
+}
+
+fn assert_knows(server: &Server, who: &str, branch: Option<&str>) -> J {
+    let mut args = json!({ "s": v("alice"), "p": v("knows"), "o": v(who) });
+    if let Some(b) = branch {
+        args["branch"] = json!(b);
+    }
+    server.call_tool("assert", &args).unwrap()
+}
+
+fn forked(server: &Server, label: &str) -> J {
+    server.call_tool("fork", &json!({ "label": label })).unwrap()
+}
+
+// @tg: verifies:: [[openspec:memory-fork#Agents work in a branch through the server#Write in the branch, not in the parent]] {level: integration}
+// @tg: verifies:: [[openspec:mcp-memory-adapter#Explicit local configuration#Branch selects a fork]] {level: integration}
+#[test]
+fn a_write_in_a_branch_stays_in_the_branch() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = open(&dir);
+    assert_knows(&server, "bob", None);
+    forked(&server, "plan-a");
+    let r = assert_knows(&server, "carol", Some("plan-a"));
+    assert_eq!(r["branch"], "plan-a");
+    assert_eq!(count_alice(&server, Some("plan-a")), 2);
+    assert_eq!(count_alice(&server, None), 1);
+}
+
+// @tg: verifies:: [[openspec:memory-fork#Agents work in a branch through the server#Two branches side by side]] {level: integration}
+#[test]
+fn two_branches_hold_only_their_own_statements() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = open(&dir);
+    forked(&server, "plan-a");
+    forked(&server, "plan-b");
+    assert_knows(&server, "bob", Some("plan-a"));
+    assert_knows(&server, "carol", Some("plan-b"));
+    assert_knows(&server, "dave", Some("plan-b"));
+    assert_eq!(count_alice(&server, Some("plan-a")), 1);
+    assert_eq!(count_alice(&server, Some("plan-b")), 2);
+}
+
+// @tg: verifies:: [[openspec:memory-fork#Agents work in a branch through the server#Branch is not a path]] {level: integration}
+// @tg: verifies:: [[openspec:mcp-memory-adapter#Explicit local configuration#Branch outside the fork directory]] {level: integration}
+#[test]
+fn a_branch_is_never_a_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = open(&dir);
+    forked(&server, "plan-a");
+    let other = dir.path().join("other.tm");
+    for b in [other.to_str().unwrap(), "../memory.db", "nope", ""] {
+        let e = server
+            .call_tool("query", &json!({ "language": "sparql", "text": "SELECT * WHERE { ?s ?p ?o }", "branch": b }))
+            .unwrap_err();
+        assert_eq!(e.code, "UnknownFork", "{b:?}");
+    }
+    assert!(!other.exists());
+    let e = server.call_tool("fork", &json!({ "label": "x", "path": "/tmp/x.tm" })).unwrap_err();
+    assert_eq!(e.code, "PathNotAllowed");
+}
+
+// @tg: verifies:: [[openspec:memory-fork#Agents fork only into the fork directory#Read-only server]] {level: integration}
+#[test]
+fn a_read_only_server_refuses_fork_and_branch_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let server = open(&dir);
+        forked(&server, "plan-a");
+    }
+    let mut c = config(&dir);
+    c.read_only = true;
+    let server = Server::open(c).unwrap();
+    let e = server.call_tool("fork", &json!({ "label": "b" })).unwrap_err();
+    assert_eq!(e.code, "ReadOnly");
+    let e = server
+        .call_tool("assert", &json!({ "s": v("a"), "p": v("p"), "o": v("b"), "branch": "plan-a" }))
+        .unwrap_err();
+    assert_eq!(e.code, "ReadOnly");
+    assert!(server.call_tool("forks", &J::Null).is_ok());
+    assert!(!dir.path().join("forks").read_dir().unwrap().any(|f| f.unwrap().file_name().to_string_lossy().starts_with('.')));
+}
+
+// @tg: verifies:: [[openspec:memory-fork#Agent forks are bounded and reclaimed#Limit reached]] {level: integration}
+#[test]
+fn the_fork_limit_refuses_one_more_and_creates_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = config(&dir);
+    c.max_forks = 2;
+    let server = Server::open(c).unwrap();
+    forked(&server, "a");
+    forked(&server, "b");
+    let before = dir.path().join("forks").read_dir().unwrap().count();
+    let e = server.call_tool("fork", &json!({ "label": "c" })).unwrap_err();
+    assert_eq!(e.code, "ForkLimit");
+    assert_eq!(dir.path().join("forks").read_dir().unwrap().count(), before);
+}
+
+// @tg: verifies:: [[openspec:memory-fork#Agent forks are bounded and reclaimed#Agent throws a sandbox away]] {level: integration}
+#[test]
+fn a_discarded_fork_frees_a_slot_and_keeps_its_file_for_the_grace_period() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = config(&dir);
+    c.max_forks = 1;
+    let server = Server::open(c).unwrap();
+    forked(&server, "a");
+    server.call_tool("discard_fork", &json!({ "branch": "a" })).unwrap();
+    let list = server.call_tool("forks", &J::Null).unwrap();
+    assert_eq!(list["forks"][0]["state"], "discarded");
+    forked(&server, "b");
+    let files = dir.path().join("forks").read_dir().unwrap().count();
+    assert_eq!(files, 2, "the discarded fork's file is still there");
+    let e = server
+        .call_tool("query", &json!({ "language": "sparql", "text": "SELECT * WHERE { ?s ?p ?o }", "branch": "a" }))
+        .unwrap_err();
+    assert_eq!(e.code, "UnknownFork", "a discarded fork is not live");
+}
+
+// @tg: verifies:: [[openspec:memory-fork#Agent forks are bounded and reclaimed#Expiry cannot be extended by the agent]] {level: integration}
+#[test]
+fn an_agent_cannot_ask_for_a_longer_life_than_the_server_allows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = config(&dir);
+    c.fork_ttl_secs = 7 * 86_400;
+    let server = Server::open(c).unwrap();
+    let r = server
+        .call_tool("fork", &json!({ "label": "long", "expiresInSeconds": 30 * 86_400 }))
+        .unwrap();
+    assert_eq!(r["ttlSeconds"], 7 * 86_400);
+    let r = server.call_tool("fork", &json!({ "label": "short", "expiresInSeconds": 60 })).unwrap();
+    assert_eq!(r["ttlSeconds"], 60);
+}
+
+// Pruning deletes the files of this parent's discarded forks after the grace period, and no other file.
+// @tg: verifies:: [[openspec:memory-fork#Agent forks are bounded and reclaimed#Agent throws a sandbox away]] {level: integration}
+#[test]
+fn pruning_deletes_only_this_parents_expired_fork_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = config(&dir);
+    c.fork_grace_secs = 0;
+    {
+        let server = Server::open(c.clone()).unwrap();
+        forked(&server, "gone");
+        forked(&server, "kept");
+        server.call_tool("discard_fork", &json!({ "branch": "gone" })).unwrap();
+    }
+    let stranger = dir.path().join("forks").join("stranger-00000000.tm");
+    std::fs::write(&stranger, b"not ours").unwrap();
+    // opening the server prunes
+    let server = Server::open(c).unwrap();
+    let names: Vec<String> = dir
+        .path()
+        .join("forks")
+        .read_dir()
+        .unwrap()
+        .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(!names.iter().any(|n| n.starts_with("gone-")), "{names:?}");
+    assert!(names.iter().any(|n| n.starts_with("kept-")), "{names:?}");
+    assert!(stranger.exists());
+    assert_eq!(server.call_tool("forks", &J::Null).unwrap()["forks"].as_array().unwrap().len(), 2);
 }

@@ -1,8 +1,8 @@
-//! The redb tables of layout 1 and the permutations over them.
+//! The redb tables of layout 2 and the permutations over them.
 
 use redb::TableDefinition;
 
-/// Engine marker and layout version (`engine = "tiramemsu"`, `layout = "1"`).
+/// Engine marker and layout version (`engine = "tiramemsu"`, `layout = "2"`).
 pub const INFO: TableDefinition<&str, &str> = TableDefinition::new("info");
 /// The engine counters and format keys of the `meta` table.
 pub const META: TableDefinition<&str, i64> = TableDefinition::new("meta");
@@ -28,6 +28,9 @@ pub const PRED_STATS: TableDefinition<i64, &'static [u8; 24]> = TableDefinition:
 pub const VOLATILE: TableDefinition<&[u8], &'static [u8; 16]> = TableDefinition::new("volatile");
 /// `(model, eid)` → `t`, sign bits and packed vector.
 pub const EMBEDDING: TableDefinition<&[u8], &[u8]> = TableDefinition::new("embedding");
+/// Role (`self`, `parent`) → encoded [`tm_core::LineageRow`]: the file's UUID and,
+/// in a fork, the parent record. Layout 2.
+pub const LINEAGE: TableDefinition<&str, &[u8]> = TableDefinition::new("lineage");
 /// Indexed string value → token count and language.
 pub const TEXT_DOC: TableDefinition<i64, &[u8]> = TableDefinition::new("text_doc");
 /// Token → number of indexed values holding it.

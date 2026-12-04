@@ -4,11 +4,12 @@
 //! transaction its row, the statements it added and the retractions it made, so
 //! that a destination which checks transaction dates (the SQLite triggers of
 //! format 4) accepts every write. Counters, burned ids included, come last. The
-//! destination's derived indexes are rebuilt by the caller.
+//! destination's derived indexes are rebuilt by the caller. The file's identity
+//! and fork record are copied unchanged.
 
 use std::collections::BTreeMap;
 
-use tm_core::{Error, Result, RetKind};
+use tm_core::{Error, Result, RetKind, Role};
 
 use crate::engine::load_counters;
 use crate::store::{ReadStore, StmtRow, WriteStore};
@@ -79,6 +80,14 @@ pub fn copy(src: &dyn ReadStore, dst: &mut dyn WriteStore) -> Result<CopyReport>
     }
     for e in src.embeddings_all()? {
         dst.insert_embedding(&e)?;
+    }
+    // the file keeps its identity and fork record: a converted copy is the same file
+    // on another backend, not a fork (the destination's own fresh `self` row is
+    // replaced)
+    for role in [Role::SelfRow, Role::Parent] {
+        if let Some(row) = src.lineage(role)? {
+            dst.put_lineage(role, &row)?;
+        }
     }
     for (k, v) in [
         ("next_term", c.next_term),

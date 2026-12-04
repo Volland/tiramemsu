@@ -1,6 +1,7 @@
 #![doc = include_str!("../README.md")]
 // @lat: [[api#MCP Tools]]
 
+mod branches;
 mod config;
 pub mod tools;
 
@@ -50,6 +51,7 @@ pub struct Server {
     config: Config,
     /// The negotiated protocol revision; the newest until a client initializes.
     protocol: String,
+    branches: branches::Branches,
 }
 
 impl Server {
@@ -65,11 +67,15 @@ impl Server {
             .to_str()
             .ok_or_else(|| ToolError::new("InvalidArgument", "the database path is not UTF-8"))?;
         let db = Database::open(path, &json!({ "textIndex": config.text_index }))?;
-        Ok(Server {
+        let server = Server {
             db,
             config,
             protocol: PROTOCOL_VERSION.to_string(),
-        })
+            branches: branches::Branches::default(),
+        };
+        // reclaim the files of forks discarded or expired long ago
+        let _ = server.branches.prune(&server.db, &server.config);
+        Ok(server)
     }
 
     /// The configuration the server runs with.
@@ -79,7 +85,47 @@ impl Server {
 
     /// The MCP definitions of the tools this server offers (`tools/list`).
     pub fn tools(&self) -> Vec<J> {
-        tools::definitions(&self.config)
+        let mut defs = tools::definitions(&self.config);
+        for d in &mut defs {
+            if let Some(props) = d["inputSchema"]["properties"].as_object_mut() {
+                props.insert("branch".into(), branches::branch_schema());
+            }
+        }
+        defs.extend(branches::definitions(&self.config));
+        defs
+    }
+
+    /// One tool call: the fork tools, or a memory tool on the main database or,
+    /// with `branch`, on that fork (the response then names it).
+    fn dispatch(&self, name: &str, args: &J) -> Option<Result<J, ToolError>> {
+        if let Some(r) = branches::call(&self.branches, &self.db, &self.config, name, args) {
+            return Some(r);
+        }
+        let (branch, rest) = match branches::split_branch(args) {
+            Ok(v) => v,
+            Err(e) => return Some(Err(e)),
+        };
+        let Some(branch) = branch else {
+            return tools::call(&self.db, &self.config, name, &rest);
+        };
+        // an unknown tool stays unknown, with or without a branch
+        if !tools::exists(&self.config, name) {
+            return None;
+        }
+        Some(
+            self.branches
+                .with(&self.db, &self.config, &branch, |child, label| {
+                    tools::call(child, &self.config, name, &rest).map(|r| {
+                        r.map(|mut out| {
+                            if let J::Object(m) = &mut out {
+                                m.insert("branch".into(), json!(label));
+                            }
+                            out
+                        })
+                    })
+                })
+                .and_then(|r| r.unwrap_or_else(|| Err(ToolError::new("UnknownTool", name)))),
+        )
     }
 
     /// Runs one tool and returns its structured result.
@@ -88,7 +134,7 @@ impl Server {
     ///
     /// The tool's [`ToolError`]; an unknown tool is `UnknownTool`.
     pub fn call_tool(&self, name: &str, args: &J) -> Result<J, ToolError> {
-        tools::call(&self.db, &self.config, name, args)
+        self.dispatch(name, args)
             .unwrap_or_else(|| Err(ToolError::new("UnknownTool", format!("no tool {name:?}"))))
     }
 
@@ -193,7 +239,7 @@ impl Server {
                     .and_then(J::as_str)
                     .ok_or((INVALID_PARAMS, "tools/call needs a tool name".to_string()))?;
                 let args = params.get("arguments").unwrap_or(&J::Null);
-                match tools::call(&self.db, &self.config, name, args) {
+                match self.dispatch(name, args) {
                     None => Err((INVALID_PARAMS, format!("unknown tool {name:?}"))),
                     Some(r) => Ok(self.tool_result(r)),
                 }

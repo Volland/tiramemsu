@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tm_core::term::TermKey;
-use tm_core::{Error, Result, RetKind};
+use tm_core::{Error, LineageRow, Result, RetKind, Role};
 
 use crate::store::{
     duplicate, Backend, EmbeddingRow, Pattern, ReadStore, RowIter, Scope, StmtRow, TermRow,
@@ -82,6 +82,7 @@ struct State {
     pred_multi: BTreeSet<i64>,
     volatile: BTreeMap<(i64, i64), VolatileRow>,
     embeddings: BTreeMap<(i64, i64), EmbeddingRow>,
+    lineage: BTreeMap<&'static str, LineageRow>,
     text_docs: BTreeMap<i64, TextDoc>,
     postings: BTreeMap<(String, i64), Vec<u32>>,
     text_total: u64,
@@ -210,6 +211,10 @@ macro_rules! read_impl {
 
             fn embeddings_all(&self) -> Result<Vec<EmbeddingRow>> {
                 Ok(self.$state().embeddings.values().cloned().collect())
+            }
+
+            fn lineage(&self, role: Role) -> Result<Option<LineageRow>> {
+                Ok(self.$state().lineage.get(role.as_str()).cloned())
             }
 
             fn embeddings(
@@ -378,6 +383,11 @@ impl WriteStore for MemWriter {
             return Err(duplicate("embedding", format!("{k:?}")));
         }
         self.state.embeddings.insert(k, row.clone());
+        Ok(())
+    }
+
+    fn put_lineage(&mut self, role: Role, row: &LineageRow) -> Result<()> {
+        self.state.lineage.insert(role.as_str(), row.clone());
         Ok(())
     }
 

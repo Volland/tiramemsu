@@ -14,6 +14,7 @@ pub mod event;
 pub mod exec;
 pub mod handle;
 pub mod id;
+pub mod lineage;
 pub mod mapping;
 pub mod rdf;
 pub mod read;
@@ -43,6 +44,7 @@ pub use exec::{
 };
 pub use handle::{IntoObj, Obj, TxHandle, TxOps};
 pub use id::{Eid, ObjectId, Tag, TxId};
+pub use lineage::{LineageRow, Role};
 pub use mapping::Vocab;
 pub use recall::{RecallHit, RecallQuery};
 pub use report::{

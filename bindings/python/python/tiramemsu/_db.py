@@ -1733,6 +1733,68 @@ class Database:
         preview: Dict[str, Any] = json.loads(_call(self._native, "previewRevert", json.dumps(args)))
         return preview
 
+    # ------------------------------------------------------------------- forks
+
+    def identity(self) -> Dict[str, Any]:
+        """The file's identity: ``{"uuid", "createdInstant", "parent"}``; *parent*
+        is ``None`` unless the file is a fork."""
+        ident: Dict[str, Any] = json.loads(_call(self._native, "identity", "{}"))
+        return ident
+
+    def fork(
+        self,
+        path: str,
+        *,
+        label: Optional[str] = None,
+        expires_in_ms: Optional[int] = None,
+        at: Any = None,
+        copy: str = "auto",
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Fork this database into the new file *path*: a copy with its own
+        identity. Returns ``{"uuid", "path", "forkT", "baseT", "recordedIn",
+        "copyMethod"}``. *at* starts the fork from a tag or transaction."""
+        args: Dict[str, Any] = {"path": path, "copy": copy}
+        if label is not None:
+            args["label"] = label
+        if expires_in_ms is not None:
+            args["expiresInMs"] = expires_in_ms
+        if at is not None:
+            args["at"] = at
+        if timeout_ms is not None:
+            args["timeoutMs"] = timeout_ms
+        info: Dict[str, Any] = json.loads(_call(self._native, "fork", json.dumps(args)))
+        return info
+
+    def forks(self) -> List[Dict[str, Any]]:
+        """The forks of this database: ``[{"uuid", "label", "recordedIn", "at",
+        "expires", "mergedBack", "state"}]``."""
+        out: List[Dict[str, Any]] = json.loads(_call(self._native, "forks", "{}"))
+        return out
+
+    def fork_status(self, path: str) -> Dict[str, Any]:
+        """How far the fork at *path* and this database have moved apart:
+        ``{"ahead", "behind"}``."""
+        st: Dict[str, Any] = json.loads(
+            _call(self._native, "forkStatus", json.dumps({"path": path}))
+        )
+        return st
+
+    def discard_fork(
+        self,
+        uuid: str,
+        *,
+        delete_file: bool = False,
+        path: Optional[str] = None,
+        force: bool = False,
+    ) -> None:
+        """Record that a fork was thrown away; with *delete_file* (and its *path*)
+        also delete its file. Refuses unmerged work unless *force*."""
+        args: Dict[str, Any] = {"uuid": uuid, "deleteFile": delete_file, "force": force}
+        if path is not None:
+            args["path"] = path
+        _call(self._native, "discardFork", json.dumps(args))
+
     def preview_bundle(
         self, bundle: Dict[str, Any], *, budget: Optional[QueryBudget] = None
     ) -> BundlePreview:

@@ -1785,3 +1785,56 @@ fn checkpoints_round_trip() {
     let e = db.call("diff", &json!({ "from": "nope" })).unwrap_err();
     assert_eq!(e.code(), "TagNotFound");
 }
+
+// The fork errors reach a wrapper under their own names.
+// @tg: verifies:: [[openspec:memory-fork#Same identity is refused]] {level: unit}
+#[test]
+fn fork_errors_have_bridge_codes() {
+    use tiramemsu::Error;
+    use tiramemsu_json::BindError;
+    let cases = [
+        (Error::SameIdentity { uuid: "u".into() }, "SameIdentity"),
+        (Error::ForkFailed { reason: "r".into() }, "ForkFailed"),
+        (Error::UnknownFork { what: "w".into() }, "UnknownFork"),
+        (Error::LabelInUse { label: "l".into() }, "LabelInUse"),
+        (
+            Error::ForkHasUnmergedWork { uuid: "u".into(), ahead: 2 },
+            "ForkHasUnmergedWork",
+        ),
+    ];
+    for (e, code) in cases {
+        let j = BindError::Db(e).to_json();
+        assert_eq!(j["code"], code);
+        assert!(!j["message"].as_str().unwrap().is_empty());
+    }
+}
+
+// Forks through the bridge: identity, fork, listing, status and discard.
+#[test]
+fn forks_round_trip_through_the_bridge() {
+    let (dir, db) = open();
+    db.call("transact", &json!({ "ops": [
+        { "op": "assert", "s": v("a"), "p": v("p"), "o": v("b") }
+    ]}))
+    .unwrap();
+    let me = db.call("identity", &J::Null).unwrap();
+    assert!(me["parent"].is_null());
+    let dst = dir.path().join("plan-a.db");
+    let info = db
+        .call("fork", &json!({ "path": dst.to_str().unwrap(), "label": "plan-a" }))
+        .unwrap();
+    assert_eq!(info["forkT"], 1);
+    let listed = db.call("forks", &J::Null).unwrap();
+    assert_eq!(listed[0]["label"], "plan-a");
+    assert_eq!(listed[0]["state"], "active");
+    let st = db
+        .call("forkStatus", &json!({ "path": dst.to_str().unwrap() }))
+        .unwrap();
+    assert_eq!((st["ahead"].as_u64(), st["behind"].as_u64()), (Some(0), Some(0)));
+    let bad = db
+        .call("fork", &json!({ "path": dir.path().join("x.db").to_str().unwrap(), "label": "../x" }))
+        .unwrap_err();
+    assert_eq!(bad.to_json()["code"], "InvalidArgument");
+    db.call("discardFork", &json!({ "uuid": info["uuid"] })).unwrap();
+    assert_eq!(db.call("forks", &J::Null).unwrap()[0]["state"], "discarded");
+}

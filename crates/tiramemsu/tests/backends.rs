@@ -674,3 +674,62 @@ fn sync_makes_commits_durable() {
     let db = redb(&d.path().join("m.redb"));
     assert_eq!(db.now().triples(None, None, None).unwrap().len(), 5);
 }
+
+/// `(role, uuid, fork_t, base_t, hw_stmt)` of one lineage row.
+type LineageTuple = (String, String, Option<i64>, Option<i64>, Option<i64>);
+
+/// The lineage rows of a SQLite file, read without the engine.
+fn sqlite_lineage(p: &Path) -> Vec<LineageTuple> {
+    let c = rusqlite::Connection::open(p).unwrap();
+    let mut st = c
+        .prepare("SELECT role, uuid, fork_t, base_t, hw_stmt FROM lineage ORDER BY role")
+        .unwrap();
+    let rows = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+        .unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+/// The same rows from a redb file.
+fn redb_lineage(p: &Path) -> Vec<LineageTuple> {
+    let s = tm_redb::RedbStore::open(p, tm_redb::RedbOptions::default()).unwrap();
+    [tm_core::Role::Parent, tm_core::Role::SelfRow]
+        .into_iter()
+        .filter_map(|role| {
+            s.lineage(role).unwrap().map(|r| {
+                (role.as_str().to_string(), r.uuid, r.fork_t, r.base_t, r.hw_stmt)
+            })
+        })
+        .collect()
+}
+
+// A converted file keeps its identity and fork record on every hop and backend.
+// @tg: verifies:: [[openspec:memory-fork#Every file has an identity#Conversion keeps identity]] {level: integration}
+#[test]
+fn conversion_keeps_identity_and_fork_record() {
+    let (d, a) = tmp("a.db");
+    let db = Db::open(&a, OpenOptions::default()).unwrap();
+    history(&db);
+    drop(db);
+    // make the SQLite file a fork: add a parent record
+    {
+        let c = rusqlite::Connection::open(&a).unwrap();
+        c.execute(
+            "INSERT INTO lineage VALUES ('parent', '11111111-2222-4333-8444-555555555555', \
+             40, 40, 123, 7, 3, 0)",
+            [],
+        )
+        .unwrap();
+    }
+    let original = sqlite_lineage(&a);
+    assert_eq!(original.len(), 2);
+    let b = d.path().join("b.redb");
+    let c = d.path().join("c.db");
+    convert(&a, &b, Backend::Redb).unwrap();
+    assert_eq!(redb_lineage(&b).len(), 2);
+    let mut from_redb = redb_lineage(&b);
+    from_redb.sort();
+    assert_eq!(from_redb, original);
+    convert(&b, &c, Backend::Sqlite).unwrap();
+    assert_eq!(sqlite_lineage(&c), original);
+}

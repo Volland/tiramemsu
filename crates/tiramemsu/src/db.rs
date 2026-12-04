@@ -219,10 +219,10 @@ thread_local! {
 }
 
 /// Marks the writer of one database as held by this thread.
-struct HeldGuard(u64);
+pub(crate) struct HeldGuard(u64);
 
 impl HeldGuard {
-    fn acquire(id: u64) -> Result<HeldGuard> {
+    pub(crate) fn acquire(id: u64) -> Result<HeldGuard> {
         HELD.with(|h| {
             let mut h = h.borrow_mut();
             if h.contains(&id) {
@@ -330,7 +330,7 @@ pub(crate) struct Kv {
 /// An open database: one writer connection behind a mutex and, when the host
 /// declares `reader_pool`, a pool of read-only connections on the same WAL file.
 pub struct Db {
-    id: u64,
+    pub(crate) id: u64,
     /// Declared before `writer` so the readers close first: the last connection
     /// to close checkpoints the WAL into the file and removes it only when it can
     /// write, so a closed database is one self-contained file (which the WASM
@@ -577,6 +577,18 @@ impl Db {
         }
     }
 
+    /// The instant (epoch milliseconds) at which transaction `t` committed.
+    ///
+    /// # Errors
+    ///
+    /// A storage error.
+    pub fn tx_instant(&self, t: u64) -> Result<Option<i64>> {
+        match &self.kv {
+            Some(k) => tm_store::read::tx_instant(&*k.store.read()?, t),
+            None => self.read_committed(|e| tm_core::read::tx_instant(e, t)),
+        }
+    }
+
     /// What the file holds: backend, format version, statement, term and
     /// transaction counts and its size on disk (`tm info`).
     ///
@@ -742,6 +754,10 @@ impl Db {
 
     /// The database clock (`NOW()` in SPARQL).
     #[cfg_attr(not(all(feature = "sparql", feature = "cypher")), allow(dead_code))]
+    pub(crate) fn clock_arc(&self) -> Arc<dyn Clock> {
+        self.clock.clone()
+    }
+
     pub(crate) fn now_ms(&self) -> i64 {
         self.clock.now_ms()
     }
@@ -773,7 +789,7 @@ impl Db {
         Ok(self.lock()?.optimize_runs())
     }
 
-    fn lock(&self) -> Result<WriterGuard<'_>> {
+    pub(crate) fn lock(&self) -> Result<WriterGuard<'_>> {
         let g = self.writer.lock().unwrap_or_else(|p| p.into_inner());
         Ok(WriterGuard::new(g, &self.released))
     }

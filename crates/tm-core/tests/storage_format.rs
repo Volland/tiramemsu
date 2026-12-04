@@ -37,6 +37,8 @@ host_test! {
                 "saved_answer", "saved_answer_dep",
                 // format 5: embeddings
                 "embedding",
+                // format 6: file identity and fork lineage
+                "lineage",
             ])
         );
         assert_eq!(
@@ -101,7 +103,7 @@ fn interrupted_creation_leaves_no_half_initialised_file() {
             &[],
         )
         .unwrap();
-    assert_eq!(n, Some(9));
+    assert_eq!(n, Some(10));
 }
 
 host_test! {
@@ -135,12 +137,13 @@ host_test! {
             .map(Result::unwrap)
             .collect();
         // format 1, plus the tables format 3 adds, the triggers of format 4 and the
-        // embedding table of format 5 (format 2 adds only meta rows)
+        // embedding table of format 5, lineage table of format 6 (format 2 adds only meta rows)
         let expected: BTreeSet<String> = storage::split_statements(storage::DDL_V1)
             .into_iter()
             .chain(storage::split_statements(storage::DDL_SAVED_ANSWERS))
             .chain(storage::split_statements(storage::DDL_DATE_GUARDS))
             .chain(storage::split_statements(storage::DDL_EMBEDDING))
+            .chain(storage::split_statements(storage::DDL_LINEAGE))
             .map(|s| s.trim_end_matches(';').trim().to_string())
             .collect();
         assert_eq!(stored, expected);
@@ -515,7 +518,7 @@ fn foreign_and_empty_files() {
     let mut s = Store::open(&MinimalHost::new(), &no_tables, StoreOptions::default()).unwrap();
     assert_eq!(
         s.executor().query_i64("SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'", &[]).unwrap(),
-        Some(9)
+        Some(10)
     );
 }
 
@@ -710,5 +713,52 @@ host_test! {
         let likes = db.id(&iri("likes"));
         assert!(pred_multi(db).contains(&likes.raw()));
         assert_eq!(db.meta("multi_version"), v0 + 3);
+    }
+}
+
+// A format-5 file gains a `self` identity and keeps every graph row.
+// @tg: verifies:: [[openspec:memory-fork#Every file has an identity]] {level: integration}
+host_test! {
+    fn migration_creates_an_identity(db) {
+        db.tx(|tx| {
+            tx.assert(iri("a"), iri("p"), lit("a long enough string"), Valid::ALWAYS)?;
+            Ok(())
+        });
+        db.close();
+        // make the file look like format 5: no lineage table
+        {
+            let raw = db.raw();
+            raw.execute_batch(
+                "DROP TABLE lineage;
+                 UPDATE meta SET value = 5 WHERE key = 'format_version';",
+            )
+            .unwrap();
+        }
+        let before = contents(&db.raw());
+        db.reopen();
+        let raw = db.raw();
+        let (role, uuid): (String, String) = raw
+            .query_row("SELECT role, uuid FROM lineage", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(role, "self");
+        let parts: Vec<&str> = uuid.split('-').collect();
+        assert_eq!(parts.iter().map(|p| p.len()).collect::<Vec<_>>(), [8, 4, 4, 4, 12]);
+        assert!(parts[2].starts_with('4'), "version nibble: {uuid}");
+        assert!("89ab".contains(parts[3].chars().next().unwrap()), "variant: {uuid}");
+        assert_eq!(contents(&raw), before);
+        let n: i64 = raw.query_row("SELECT count(*) FROM lineage", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+    }
+}
+
+// Two new files do not share an identity.
+host_test! {
+    fn new_files_get_distinct_identities(db) {
+        db.close();
+        let a: String = db.raw().query_row("SELECT uuid FROM lineage", [], |r| r.get(0)).unwrap();
+        let mut other = TestDb::new(HostKind::Rusqlite);
+        other.close();
+        let b: String = other.raw().query_row("SELECT uuid FROM lineage", [], |r| r.get(0)).unwrap();
+        assert_ne!(a, b);
     }
 }

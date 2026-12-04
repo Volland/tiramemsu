@@ -27,6 +27,14 @@ fn info(file: &Path) -> serde_json::Value {
     serde_json::from_str(&ok(&["info", file.to_str().unwrap(), "--json"])).unwrap()
 }
 
+/// `info` without the file size. A command that writes nothing leaves every count
+/// unchanged, but redb trims and reuses pages when a file is opened after a write,
+/// so the size alone does not say whether anything was written.
+fn logical(mut info: serde_json::Value) -> serde_json::Value {
+    info.as_object_mut().expect("an object").remove("fileSize");
+    info
+}
+
 const DATA: &str = "<urn:a> <urn:knows> <urn:b> .\n\
 <urn:b> <urn:knows> <urn:c> .\n\
 <urn:a> <urn:name> \"Alice\"@en .\n\
@@ -228,7 +236,7 @@ fn cli_reasoning() {
             "{backend}"
         );
         // writes nothing
-        assert_eq!(info(Path::new(&f)), before);
+        assert_eq!(logical(info(Path::new(&f))), logical(before.clone()));
         let proof = ok(&["reason", &f, "--rules", &rules, "--proof"]);
         assert!(proof.contains("by rule 0 from stmt 1"), "{proof}");
         let j: serde_json::Value =
@@ -373,7 +381,7 @@ fn cli_materialize_program_dry_run() {
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.contains("would derive 3"), "{err}");
     assert!(err.contains("dry run: nothing written"), "{err}");
-    assert_eq!(info(Path::new(&f)), before);
+    assert_eq!(logical(info(Path::new(&f))), logical(before.clone()));
     let done = tm(&["materialize-program", &f, iri, "--require-complete"]);
     assert!(String::from_utf8_lossy(&done.stderr).contains("derived 3"));
     let again = tm(&["materialize-program", &f, iri]);
@@ -408,7 +416,7 @@ fn cli_goal_query() {
             "{backend}"
         );
         // writes nothing
-        assert_eq!(info(Path::new(&f)), before);
+        assert_eq!(logical(info(Path::new(&f))), logical(before.clone()));
         let proof = ok(&["datalog", &f, &program, "reports(v:alice, X)", "--proof"]);
         assert!(proof.contains("by rule 0 from stmt 1"), "{proof}");
         let j: serde_json::Value = serde_json::from_str(&ok(&[
@@ -644,5 +652,31 @@ fn checkpoints_tag_diff_and_dry_run() {
         assert!(d["added"].as_array().unwrap().is_empty());
         ok(&["untag", &f, "v1"]);
         assert!(ok(&["tags", &f]).contains("no tags"));
+    }
+}
+
+#[test]
+fn fork_list_and_discard() {
+    for backend in ["sqlite", "redb"] {
+        let dir = tempfile::tempdir().unwrap();
+        let f = p(dir.path(), "mem.db");
+        let c = p(dir.path(), "plan-a.db");
+        ok(&["create", &f, "--backend", backend]);
+        let made: serde_json::Value =
+            serde_json::from_str(&ok(&["fork", &f, &c, "--label", "plan-a", "--json"])).unwrap();
+        let uuid = made["uuid"].as_str().unwrap().to_string();
+        let listed: serde_json::Value = serde_json::from_str(&ok(&["forks", &f, "--json"])).unwrap();
+        assert_eq!(listed[0]["label"], "plan-a", "{backend}");
+        assert_eq!(listed[0]["state"], "active");
+        assert!(ok(&["forks", &f]).contains("plan-a"));
+        // a path in the label is refused and leaves nothing
+        let bad = tm(&["fork", &f, &p(dir.path(), "x.db"), "--label", "../x"]);
+        assert_eq!(bad.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&bad.stderr).starts_with("InvalidArgument:"));
+        assert!(!dir.path().join("x.db").exists());
+        ok(&["discard-fork", &f, &uuid, "--delete", &c]);
+        assert!(!dir.path().join("plan-a.db").exists());
+        let after: serde_json::Value = serde_json::from_str(&ok(&["forks", &f, "--json"])).unwrap();
+        assert_eq!(after[0]["state"], "discarded");
     }
 }

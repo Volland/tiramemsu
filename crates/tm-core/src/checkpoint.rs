@@ -97,6 +97,15 @@ pub struct CheckpointIds {
     pub restored_from: Option<i64>,
     /// `sys:supersedes`.
     pub supersedes: Option<i64>,
+    /// The lineage predicates ([`vocab::SYS_LINEAGE`]), in that order.
+    pub lineage: [Option<i64>; 6],
+}
+
+impl CheckpointIds {
+    /// True when `p` is a lineage predicate (bookkeeping).
+    pub fn is_lineage(&self, p: i64) -> bool {
+        self.lineage.contains(&Some(p))
+    }
 }
 
 /// Options of a diff.
@@ -153,7 +162,9 @@ fn is_bookkeeping(
         return Ok(b);
     }
     let mut b =
-        ObjectId::from_raw(r.s).tag().ok() == Some(Tag::Tx) || Some(r.p) == ids.restored_from;
+        ObjectId::from_raw(r.s).tag().ok() == Some(Tag::Tx)
+            || Some(r.p) == ids.restored_from
+            || ids.is_lineage(r.p);
     if !b {
         for id in [r.s, r.o] {
             if ObjectId::from_raw(id).tag().ok() != Some(Tag::Stmt) {
@@ -354,11 +365,20 @@ impl TxHandle<'_> {
         Ok(self.lookup(&Value::iri(iri))?.map(ObjectId::raw))
     }
 
+    fn lineage_ids(&mut self) -> Result<[Option<i64>; 6]> {
+        let mut out = [None; 6];
+        for (slot, iri) in out.iter_mut().zip(vocab::SYS_LINEAGE) {
+            *slot = self.sys_id(iri)?;
+        }
+        Ok(out)
+    }
+
     fn checkpoint_ids(&mut self) -> Result<CheckpointIds> {
         Ok(CheckpointIds {
             tag: self.sys_id(vocab::SYS_TAG)?,
             restored_from: self.sys_id(vocab::SYS_RESTORED_FROM)?,
             supersedes: self.sys_id(vocab::SYS_SUPERSEDES)?,
+            lineage: self.lineage_ids()?,
         })
     }
 

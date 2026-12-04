@@ -475,6 +475,42 @@ pub enum Error {
         /// The include chain, ending where it started.
         chain: Vec<String>,
     },
+    /// Two files that combine (merge-back, rebase, sync) have the same identity,
+    /// as after a plain file copy (OpenSpec change `add-memory-fork`).
+    #[error("both files have the identity {uuid}: a copy is not a fork")]
+    SameIdentity {
+        /// The shared UUID.
+        uuid: String,
+    },
+    /// A fork could not be made; nothing was left behind.
+    #[error("fork failed: {reason}")]
+    ForkFailed {
+        /// Why.
+        reason: String,
+    },
+    /// A file or reference that is not a live fork of this database.
+    #[error("not a fork of this database: {what}")]
+    UnknownFork {
+        /// The label, UUID or path that was offered.
+        what: String,
+    },
+    /// A fork label that a fork of this database already holds.
+    #[error("fork label {label} is in use")]
+    LabelInUse {
+        /// The label.
+        label: String,
+    },
+    /// An argument that is not allowed, such as a fork label with a path in it.
+    #[error("invalid argument: {0}")]
+    InvalidArgument(String),
+    /// Deleting a fork that has transactions nobody merged back.
+    #[error("fork {uuid} has {ahead} unmerged transactions (pass force to delete it)")]
+    ForkHasUnmergedWork {
+        /// The fork's UUID.
+        uuid: String,
+        /// Transactions after the base or the last merge-back.
+        ahead: u64,
+    },
     /// A tag name that is already live (OpenSpec change `add-memory-checkpoints`).
     #[error("tag {name} already exists")]
     TagExists {

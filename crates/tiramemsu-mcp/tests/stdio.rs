@@ -97,6 +97,7 @@ fn stdio_session_end_to_end() {
             "materialize_elpi",
         ]);
     }
+    expected.extend(["forks", "fork", "discard_fork"]);
     assert_eq!(names, expected);
     let call = |id: u64, name: &str, args: J| {
         json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",

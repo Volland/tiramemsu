@@ -32,6 +32,7 @@ mod datalog_enforce;
 #[cfg(feature = "datalog")]
 mod datalog_materialize;
 mod db;
+mod fork;
 #[cfg(feature = "elpi")]
 mod elpi;
 #[cfg(all(feature = "elpi", feature = "exec"))]
@@ -68,6 +69,10 @@ pub use datalog_call::{watch_datalog_calls, watched_datalog_calls};
 #[cfg(feature = "datalog")]
 pub use datalog_materialize::{MaterializeProgramOptions, MaterializeProgramReport};
 pub use db::{Db, OpenOptions, Summary};
+pub use fork::{
+    check_label, CopyMethod, CopyMode, DiscardOptions, ForkEntry, ForkInfo, ForkOptions, ForkState,
+    ForkStatus, Identity, ParentRecord,
+};
 #[cfg(feature = "elpi")]
 pub use elpi::{ElpiProgram, TxElpi};
 #[cfg(feature = "elpi")]

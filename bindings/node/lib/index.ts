@@ -742,6 +742,71 @@ export interface TagInfo {
   eid: number;
 }
 
+/** Who a file is: its UUID and, in a fork, the record of its parent. */
+export interface Identity {
+  uuid: string;
+  createdInstant: number;
+  parent: null | {
+    uuid: string;
+    forkT: number;
+    baseT: number;
+    hwStmt: number;
+    hwNode: number;
+    hwBnode: number;
+  };
+}
+
+/** The state of a fork as its parent knows it. */
+export type ForkState = "active" | "merged" | "expired" | "discarded";
+
+/** One fork in `Database.forks()`. */
+export interface ForkEntry {
+  uuid: string;
+  label: string | null;
+  recordedIn: number;
+  at: number | null;
+  expires: number | null;
+  mergedBack: number | null;
+  state: ForkState;
+}
+
+/** Options of `Database.fork`. */
+export interface ForkOptions {
+  /** 1-64 of letters, digits, `.`, `_`, `-`; not starting with a dot. */
+  label?: string;
+  /** Milliseconds until the fork is listed as expired. */
+  expiresInMs?: number;
+  /** Start from this tag or transaction. */
+  at?: TxRefInput;
+  /** `"clone"` fails instead of copying in full. */
+  copy?: "auto" | "clone" | "full";
+  timeoutMs?: number;
+}
+
+/** What `Database.fork` made. */
+export interface ForkInfo {
+  uuid: string;
+  path: string;
+  forkT: number;
+  baseT: number;
+  recordedIn: number;
+  copyMethod: "clone" | "full";
+}
+
+/** How far a fork and its parent have moved apart. */
+export interface ForkStatus {
+  ahead: number;
+  behind: number;
+}
+
+/** Options of `Database.discardFork`. */
+export interface DiscardForkOptions {
+  deleteFile?: boolean;
+  /** Where the fork's file is; required with `deleteFile`. */
+  path?: string;
+  force?: boolean;
+}
+
 /** One statement of a `DiffReport`. */
 export interface DiffEntry {
   eid: number;
@@ -2197,6 +2262,31 @@ export class Database {
   /** Previews a revert to `target` as a dry run; failures are reported, not thrown. */
   previewRevert(target: TxRefInput, opts?: { tagBefore?: string }): RevertPreview {
     return callNative(this._db, "previewRevert", { target, ...opts }) as RevertPreview;
+  }
+
+  /** The file's UUID and, in a fork, the record of its parent. */
+  identity(): Identity {
+    return callNative(this._db, "identity", {}) as Identity;
+  }
+
+  /** Forks this database into the new file `path`: a copy with its own identity. */
+  fork(path: string, opts?: ForkOptions): ForkInfo {
+    return callNative(this._db, "fork", { path, ...opts }) as ForkInfo;
+  }
+
+  /** The forks of this database with their state. */
+  forks(): ForkEntry[] {
+    return callNative(this._db, "forks", {}) as ForkEntry[];
+  }
+
+  /** How far the fork at `path` and this database have moved apart. */
+  forkStatus(path: string): ForkStatus {
+    return callNative(this._db, "forkStatus", { path }) as ForkStatus;
+  }
+
+  /** Records that a fork was thrown away; with `deleteFile`, deletes its file. */
+  discardFork(uuid: string, opts?: DiscardForkOptions): void {
+    callNative(this._db, "discardFork", { uuid, ...opts });
   }
 
   /** `View.reason` on the live database (`now()`). */

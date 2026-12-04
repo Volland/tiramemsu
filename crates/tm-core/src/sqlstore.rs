@@ -10,6 +10,7 @@ use std::cell::RefCell;
 
 use crate::error::{Error, Result};
 use crate::exec::{Executor, SqlValue};
+use crate::lineage::{LineageRow, Role};
 use crate::report::RetKind;
 use crate::store::{
     EmbeddingRow, Pattern, ReadStore, RowIter, Scope, StmtRow, TermRow, TextDoc, VolatileRow,
@@ -306,6 +307,23 @@ impl ReadStore for SqlStore<'_> {
             .collect())
     }
 
+    fn lineage(&self, role: Role) -> Result<Option<LineageRow>> {
+        let rows = self.rows(
+            "SELECT uuid, created_instant, fork_t, base_t, hw_stmt, hw_node, hw_bnode \
+             FROM lineage WHERE role = ?1",
+            &[SqlValue::from(role.as_str())],
+        )?;
+        Ok(rows.first().map(|r| LineageRow {
+            uuid: r[0].as_str().unwrap_or_default().to_string(),
+            created_instant: r[1].as_i64().unwrap_or(0),
+            fork_t: r[2].as_i64(),
+            base_t: r[3].as_i64(),
+            hw_stmt: r[4].as_i64(),
+            hw_node: r[5].as_i64(),
+            hw_bnode: r[6].as_i64(),
+        }))
+    }
+
     fn text_doc(&self, _value: i64) -> Result<Option<TextDoc>> {
         Ok(None)
     }
@@ -433,6 +451,24 @@ impl WriteStore for SqlStore<'_> {
                 SqlValue::Integer(row.t),
                 SqlValue::Blob(row.bits.clone()),
                 SqlValue::Blob(row.vec.clone()),
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn put_lineage(&mut self, role: Role, row: &LineageRow) -> Result<()> {
+        let opt = |v: Option<i64>| v.map_or(SqlValue::Null, SqlValue::Integer);
+        self.execute(
+            "INSERT OR REPLACE INTO lineage VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            &[
+                SqlValue::from(role.as_str()),
+                SqlValue::from(row.uuid.as_str()),
+                opt(row.fork_t),
+                opt(row.base_t),
+                opt(row.hw_stmt),
+                opt(row.hw_node),
+                opt(row.hw_bnode),
+                SqlValue::Integer(row.created_instant),
             ],
         )?;
         Ok(())

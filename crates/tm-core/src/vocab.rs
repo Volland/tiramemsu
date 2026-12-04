@@ -115,6 +115,31 @@ pub const SYS_TAG: &str = "urn:tiramemsu:sys:tag";
 pub const SYS_RESTORED_FROM: &str = "urn:tiramemsu:sys:restoredFrom";
 /// `(tx sys:revertedTo tx)`: the transaction a revert returned to (engine-owned).
 pub const SYS_REVERTED_TO: &str = "urn:tiramemsu:sys:revertedTo";
+/// `(tx sys:forkedTo fork)`: the transaction recorded a fork, named by its
+/// `urn:tiramemsu:fork:<uuid>` IRI (engine-owned, OpenSpec change `add-memory-fork`).
+pub const SYS_FORKED_TO: &str = "urn:tiramemsu:sys:forkedTo";
+/// `(fork sys:forkLabel "label")`: the fork's label (engine-owned).
+pub const SYS_FORK_LABEL: &str = "urn:tiramemsu:sys:forkLabel";
+/// `(fork sys:forkExpires dateTime)`: when the fork expires (engine-owned).
+pub const SYS_FORK_EXPIRES: &str = "urn:tiramemsu:sys:forkExpires";
+/// `(fork sys:forkedAt tx)`: the checkpoint a fork started from (engine-owned).
+pub const SYS_FORKED_AT: &str = "urn:tiramemsu:sys:forkedAt";
+/// `(fork sys:mergedBack tx)`: a merge-back of the fork (engine-owned).
+pub const SYS_MERGED_BACK: &str = "urn:tiramemsu:sys:mergedBack";
+/// `(fork sys:discarded true)`: the fork was thrown away (engine-owned).
+pub const SYS_DISCARDED: &str = "urn:tiramemsu:sys:discarded";
+/// Every lineage predicate. Statements with one of these are bookkeeping: a
+/// revert neither retracts nor restores them and a diff leaves them out.
+pub const SYS_LINEAGE: [&str; 6] = [
+    SYS_FORKED_TO,
+    SYS_FORK_LABEL,
+    SYS_FORK_EXPIRES,
+    SYS_FORKED_AT,
+    SYS_MERGED_BACK,
+    SYS_DISCARDED,
+];
+/// The IRI prefix of a fork: `urn:tiramemsu:fork:<uuid>`.
+pub const FORK_IRI_PREFIX: &str = "urn:tiramemsu:fork:";
 /// `sys:derivedFrom`: the support link `(D sys:derivedFrom e)` of a derived belief
 /// `D` (engine-owned; written only by `Tx::derive`).
 pub const SYS_DERIVED_FROM: &str = "urn:tiramemsu:sys:derivedFrom";

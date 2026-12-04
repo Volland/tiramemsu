@@ -12,7 +12,8 @@ use redb::{
     ReadableTableMetadata, Table, WriteTransaction,
 };
 use tm_core::term::TermKey;
-use tm_core::{Error, Result, RetKind};
+use tm_core::storage::FORMAT_VERSION;
+use tm_core::{Clock, Error, LineageRow, Result, RetKind, Role, SystemClock};
 use tm_store::{
     store::duplicate, Backend, EmbeddingRow, Pattern, ReadStore, RowIter, Scope, StmtRow, TermRow,
     TextDoc, VolatileRow, WriteStore, WriteTxn,
@@ -23,7 +24,12 @@ use crate::rows::*;
 use crate::tables::*;
 
 /// The layout version this build writes and reads.
-pub const LAYOUT: &str = "1";
+pub const LAYOUT: &str = "2";
+
+/// The layout of files written before file identity existed. They are upgraded in
+/// place on open: the `lineage` table is added with the file's `self` row and the
+/// logical format in `meta` moves from 5 to 6. No graph row is read or written.
+const LAYOUT_1: &str = "1";
 
 /// When commits become durable (`OpenOptions::durability` in the facade).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -107,6 +113,7 @@ fn create_tables(w: &WriteTransaction) -> Result<()> {
     w.open_table(PRED_STATS).map_err(st)?;
     w.open_table(VOLATILE).map_err(st)?;
     w.open_table(EMBEDDING).map_err(st)?;
+    w.open_table(LINEAGE).map_err(st)?;
     w.open_table(TEXT_DOC).map_err(st)?;
     w.open_table(TEXT_TOKEN).map_err(st)?;
     w.open_table(TEXT_POST).map_err(st)?;
@@ -117,6 +124,42 @@ fn create_tables(w: &WriteTransaction) -> Result<()> {
         w.open_table(t).map_err(st)?;
     }
     Ok(())
+}
+
+/// Writes the `self` row of a file that has none: a fresh version-4 UUID.
+fn insert_identity(w: &WriteTransaction) -> Result<()> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| Error::storage(format!("no random bytes: {e}")))?;
+    let now = SystemClock.now_ms();
+    let row = LineageRow::identity(tm_core::lineage::uuid_v4(bytes), now);
+    let mut t = w.open_table(LINEAGE).map_err(st)?;
+    if t.get(Role::SelfRow.as_str()).map_err(st)?.is_none() {
+        t.insert(Role::SelfRow.as_str(), row.encode().as_slice())
+            .map_err(st)?;
+    }
+    Ok(())
+}
+
+/// Layout 1 to 2, in one write transaction: the `lineage` table with the file's
+/// identity, the logical format in `meta` from 5 to 6 (the trait engine refuses any
+/// other value), and the layout marker. A crash leaves the file in layout 1.
+// @tg: implements:: [[openspec:memory-fork#Every file has an identity]]
+fn upgrade_layout_1(db: &Database) -> Result<()> {
+    let w = db.begin_write().map_err(st)?;
+    w.open_table(LINEAGE).map_err(st)?;
+    insert_identity(&w)?;
+    {
+        let mut meta = w.open_table(META).map_err(st)?;
+        let found = meta.get("format_version").map_err(st)?.map(|v| v.value());
+        if found == Some(FORMAT_VERSION - 1) {
+            meta.insert("format_version", FORMAT_VERSION).map_err(st)?;
+        }
+    }
+    {
+        let mut info = w.open_table(INFO).map_err(st)?;
+        info.insert("layout", LAYOUT).map_err(st)?;
+    }
+    w.commit().map_err(st)
 }
 
 impl RedbStore {
@@ -136,6 +179,7 @@ impl RedbStore {
             info.insert("engine", "tiramemsu").map_err(st)?;
             info.insert("layout", LAYOUT).map_err(st)?;
         }
+        insert_identity(&w)?;
         w.commit().map_err(st)?;
         Ok(RedbStore::start(db, path, opts))
     }
@@ -151,7 +195,7 @@ impl RedbStore {
             .set_cache_size(opts.cache_size)
             .open(path)
             .map_err(st)?;
-        {
+        let layout = {
             let r = db.begin_read().map_err(st)?;
             let info = r
                 .open_table(INFO)
@@ -167,11 +211,16 @@ impl RedbStore {
                 .get("layout")
                 .map_err(st)?
                 .map(|v| v.value().to_string());
-            if layout.as_deref() != Some(LAYOUT) {
+            layout
+        };
+        match layout.as_deref() {
+            Some(LAYOUT) => {}
+            Some(LAYOUT_1) => upgrade_layout_1(&db)?,
+            other => {
                 return Err(Error::FormatVersion {
-                    found: layout.and_then(|l| l.parse().ok()).unwrap_or(-1),
-                    supported: 1,
-                });
+                    found: other.and_then(|l| l.parse().ok()).unwrap_or(-1),
+                    supported: LAYOUT.parse().unwrap_or(2),
+                })
             }
         }
         Ok(RedbStore::start(db, path, opts))
@@ -196,6 +245,21 @@ impl RedbStore {
                 .expect("spawn the redb flusher")
         });
         RedbStore { inner, flusher }
+    }
+
+    /// The lineage record of `role`: the file's own identity or, in a fork, the
+    /// parent record.
+    pub fn lineage(&self, role: Role) -> Result<Option<LineageRow>> {
+        let r = self
+            .inner
+            .db
+            .read()
+            .expect("redb database lock")
+            .begin_read()
+            .map_err(st)?;
+        let t = r.open_table(LINEAGE).map_err(st)?;
+        let v = t.get(role.as_str()).map_err(st)?;
+        v.map(|v| LineageRow::decode(v.value())).transpose()
     }
 
     /// The database file.
@@ -395,6 +459,7 @@ pub struct RedbRead {
     pred_stats: ReadOnlyTable<i64, &'static [u8; 24]>,
     volatile: ReadOnlyTable<&'static [u8], &'static [u8; 16]>,
     embedding: ReadOnlyTable<&'static [u8], &'static [u8]>,
+    lineage: ReadOnlyTable<&'static str, &'static [u8]>,
     text_doc: ReadOnlyTable<i64, &'static [u8]>,
     text_token: ReadOnlyTable<&'static str, u64>,
     text_post: ReadOnlyTable<&'static [u8], &'static [u8]>,
@@ -425,6 +490,7 @@ impl RedbRead {
             pred_stats: txn.open_table(PRED_STATS).map_err(st)?,
             volatile: txn.open_table(VOLATILE).map_err(st)?,
             embedding: txn.open_table(EMBEDDING).map_err(st)?,
+            lineage: txn.open_table(LINEAGE).map_err(st)?,
             text_doc: txn.open_table(TEXT_DOC).map_err(st)?,
             text_token: txn.open_table(TEXT_TOKEN).map_err(st)?,
             text_post: txn.open_table(TEXT_POST).map_err(st)?,
@@ -660,6 +726,11 @@ impl ReadStore for RedbRead {
         embedding_rows(&self.embedding)
     }
 
+    fn lineage(&self, role: Role) -> Result<Option<LineageRow>> {
+        let v = self.lineage.get(role.as_str()).map_err(st)?;
+        v.map(|v| LineageRow::decode(v.value())).transpose()
+    }
+
     fn embedding(&self, model: i64, eid: i64) -> Result<Option<EmbeddingRow>> {
         Ok(self
             .embedding
@@ -884,6 +955,12 @@ impl ReadStore for RedbWrite {
         embedding_rows(&self.table(EMBEDDING)?)
     }
 
+    fn lineage(&self, role: Role) -> Result<Option<LineageRow>> {
+        let t = self.table(LINEAGE)?;
+        let v = t.get(role.as_str()).map_err(st)?;
+        v.map(|v| LineageRow::decode(v.value())).transpose()
+    }
+
     fn embedding(&self, model: i64, eid: i64) -> Result<Option<EmbeddingRow>> {
         let t = self.table(EMBEDDING)?;
         let v = t
@@ -1084,6 +1161,13 @@ impl WriteStore for RedbWrite {
             ));
         }
         t.insert(k.as_slice(), embedding_value(row).as_slice())
+            .map_err(st)?;
+        Ok(())
+    }
+
+    fn put_lineage(&mut self, role: Role, row: &LineageRow) -> Result<()> {
+        let mut t = self.table(LINEAGE)?;
+        t.insert(role.as_str(), row.encode().as_slice())
             .map_err(st)?;
         Ok(())
     }

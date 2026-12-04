@@ -27,7 +27,7 @@ impl std::fmt::Debug for Migration {
 
 /// The migrations of this build: format 1 to 2 adds the text-index bookkeeping,
 /// format 2 to 3 the saved-answer tables, format 3 to 4 the transaction-date guards,
-/// format 4 to 5 the embedding table.
+/// format 4 to 5 the embedding table, format 5 to 6 the lineage table.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         from: 1,
@@ -45,7 +45,23 @@ pub const MIGRATIONS: &[Migration] = &[
         from: 4,
         apply: v4_to_v5,
     },
+    Migration {
+        from: 5,
+        apply: v5_to_v6,
+    },
 ];
+
+/// Format 5 to 6: the `lineage` table (OpenSpec change `add-memory-fork`) and the
+/// file's own identity, a v4 UUID. No graph row is read or written. The UUID is
+/// a column default built from `randomblob`, so every host can run the step.
+// @tg: implements:: [[openspec:memory-fork#Every file has an identity]]
+fn v5_to_v6(exec: &mut dyn Executor) -> Result<()> {
+    for stmt in super::split_statements(super::DDL_LINEAGE) {
+        exec.execute_batch(&stmt)?;
+    }
+    exec.execute_batch("INSERT INTO lineage DEFAULT VALUES")?;
+    Ok(())
+}
 
 /// Format 4 to 5: the empty `embedding` table of vector recall (OpenSpec change
 /// `add-vector-recall`) with its no-update and no-delete triggers. No graph row is

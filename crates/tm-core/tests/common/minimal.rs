@@ -215,6 +215,7 @@ const ALLOWED_CALLS: &[&str] = &[
     "meta",
     "volatile",
     "pred_multi",
+    "lineage",
 ];
 const ALLOWED_FROM: &[&str] = &[
     "sqlite_stat4",
@@ -225,6 +226,7 @@ const ALLOWED_FROM: &[&str] = &[
     "volatile",
     "pred_multi",
     "event",
+    "lineage",
     "sqlite_schema",
 ];
 

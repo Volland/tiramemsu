@@ -28,7 +28,26 @@ pub struct Config {
     /// `add-memory-checkpoints`); without it agents can checkpoint and diff but
     /// not revert. Read-only mode refuses `revert` even with it.
     pub allow_revert: bool,
+    /// Where forks made through the `fork` tool live (default: a `forks`
+    /// directory beside the database). Agents never name a path.
+    pub fork_dir: Option<PathBuf>,
+    /// The most forks that are neither discarded nor merged; one more is refused
+    /// with `ForkLimit` (default 16).
+    pub max_forks: usize,
+    /// Seconds after which a fork made through MCP expires (default 7 days). An
+    /// agent may ask for less, never for more.
+    pub fork_ttl_secs: u64,
+    /// Seconds a discarded or expired fork's file is kept before the server
+    /// deletes it (default 24 hours).
+    pub fork_grace_secs: u64,
 }
+
+/// The default fork limit.
+pub const DEFAULT_MAX_FORKS: usize = 16;
+/// The default fork lifetime: 7 days, in seconds.
+pub const DEFAULT_FORK_TTL_SECS: u64 = 7 * 86_400;
+/// The default grace period before a fork's file is deleted: 24 hours, in seconds.
+pub const DEFAULT_FORK_GRACE_SECS: u64 = 86_400;
 
 impl Config {
     /// A configuration for `db` with the default budget, read-write and without
@@ -40,6 +59,10 @@ impl Config {
             budget: Budget::default(),
             text_index: false,
             allow_revert: false,
+            fork_dir: None,
+            max_forks: DEFAULT_MAX_FORKS,
+            fork_ttl_secs: DEFAULT_FORK_TTL_SECS,
+            fork_grace_secs: DEFAULT_FORK_GRACE_SECS,
         }
     }
 }
@@ -118,6 +141,10 @@ OPTIONS:
     --max-rows <n>            Rows one call may decode (default 10000; 0: none).
     --max-bytes <n>           Decoded bytes one call may produce (default 8388608; 0: none).
     --text-index              Build the text index at open, for text_search.
+    --fork-dir <path>         Where the fork tool puts forks (default: forks/ beside the database).
+    --max-forks <n>           Forks neither discarded nor merged (default 16).
+    --fork-ttl <seconds>      Lifetime of a fork made through MCP (default 604800).
+    --fork-grace <seconds>    Keep discarded and expired fork files this long (default 86400).
     -h, --help                Print this text.
     -V, --version             Print the version.
 
@@ -173,6 +200,10 @@ where
                 .map_err(|_| format!("{name} must be a non-negative integer, not {v:?}"))?;
             Ok((n > 0).then_some(n))
         };
+        let count = |name: &str, v: String| -> Result<u64, String> {
+            v.parse()
+                .map_err(|_| format!("{name} must be a non-negative integer, not {v:?}"))
+        };
         match flag {
             "-h" | "--help" => return Ok(Command::Help),
             "-V" | "--version" => return Ok(Command::Version),
@@ -193,6 +224,10 @@ where
             "--reader-timeout-ms" => config.budget.reader_timeout_ms = number(flag, value(flag)?)?,
             "--max-rows" => config.budget.max_rows = number(flag, value(flag)?)?,
             "--max-bytes" => config.budget.max_bytes = number(flag, value(flag)?)?,
+            "--fork-dir" => config.fork_dir = Some(PathBuf::from(value(flag)?)),
+            "--max-forks" => config.max_forks = count(flag, value(flag)?)? as usize,
+            "--fork-ttl" => config.fork_ttl_secs = count(flag, value(flag)?)?,
+            "--fork-grace" => config.fork_grace_secs = count(flag, value(flag)?)?,
             other => return Err(format!("unknown argument {other:?}")),
         }
         if inline.is_some() && matches!(flag, "--read-only" | "--text-index" | "--allow-revert") {
