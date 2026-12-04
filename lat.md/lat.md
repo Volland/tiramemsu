@@ -25,3 +25,4 @@ This directory defines the high-level concepts, business logic, and architecture
 - [[changes]] — Changes that moved intent and code together, cited by `changed_by` edges
 - [[derived-beliefs]] — Decisions D45–D52: derived beliefs with `sys:derivedFrom` support links, the support cascade, supersede, bundles and derived upsert
 - [[checkpoints]] — Decisions D54–D60: tags on transactions, the net diff, revert as a compensating transaction, revert preview, and opt-in agent revert
+- [[branching]] — Decisions D61–D74 (proposed): forks as copy-on-write files with lineage, squash merge-back into the parent, peer sync with parent-assigned origins

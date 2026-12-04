@@ -1,18 +1,28 @@
 ## ADDED Requirements
 
-### Requirement: Origin registry and fleet number
-In files of the merge storage format, the table `origin(n, uuid, label, registered_t)` SHALL record every known origin, including the file's own UUID, and `meta.origin` SHALL hold the file's fleet number, 0 until set. `Db::set_origin(n)` SHALL accept 1 ≤ n ≤ 4 095, SHALL succeed only while `meta.origin` is 0 or equal to n and no change set has been exported, and SHALL otherwise fail with `Unsupported`. Merging a change set from an unknown UUID SHALL register it under the change set's origin number; a number already registered to another UUID SHALL fail the merge with `OriginConflict` and leave no trace.
+### Requirement: Origin registry
+In files of the sync storage format, the table `origin(n, uuid, label, registered_t)` SHALL record every known origin by lineage UUID, and `meta.origin` SHALL hold the file's origin number, 0 until set. Merging a change set from an unknown UUID SHALL register it; a number already registered to another UUID SHALL fail the merge with `OriginConflict` and leave no trace. Origin numbers SHALL never be reused.
 
-#### Scenario: Joining a fleet
-- **WHEN** a migrated file with `meta.origin = 0` calls `set_origin(2)`
-- **THEN** `meta.origin` is 2 and the file's own registry row has number 2
-
-#### Scenario: Duplicate fleet number
-- **WHEN** files A and B both use fleet number 2, and A merges a change set exported by B
+#### Scenario: Duplicate number
+- **WHEN** files A and B both use origin number 2 with different UUIDs, and A merges a change set exported by B
 - **THEN** the merge fails with `OriginConflict` naming number 2 and both UUIDs, and nothing is written
 
+### Requirement: Peers take origin numbers from their parent
+`Db::make_peer(&child)` SHALL assign the parent's fork the next free origin number, record the assignment in the parent as lineage history, and write in the child its number, the registry and its inherited ranges, so that local ids at or below the fork's high-water marks are canonically the parent's (or, through the parent's ranges, an ancestor's). `Db::set_origin(n)` (1 ≤ n ≤ 4 095) SHALL number a file without lineage once, before its first export.
+
+#### Scenario: Shared history keeps one name
+- **WHEN** parent P (origin 1) forks C after allocating statements 1–100, makes C a peer (origin 2), and C asserts statement 101
+- **THEN** C exports statement 50 as `(1, 50)` and statement 101 as `(2, 101)`, and P merging C's change set inserts only `(2, 101)`
+
+### Requirement: Peer assignment refusals
+`make_peer` SHALL fail, writing nothing, with `UnknownFork` for a file that is not the parent's fork, `Unsupported` for a fork already merged back, `OriginUnset` when the parent is a fork without a number, and `OriginsExhausted` when no number is free.
+
+#### Scenario: Merged-back fork cannot become a peer
+- **WHEN** a fork was merged back into its parent and `make_peer` is called for it
+- **THEN** it fails with `Unsupported` and nothing is written
+
 ### Requirement: Canonical ids and foreign identity
-Ids allocated by a file SHALL keep origin 0 on disk. Outside the file, an id with origin 0 SHALL have the canonical form `(meta.origin, counter)`, and exporting requires `meta.origin` ≠ 0 (else `OriginUnset`). On merge, an id whose origin equals the target's `meta.origin` SHALL map to origin 0, and every other origin SHALL be stored unchanged, so a statement, node or blank node SHALL have one canonical id in every file that holds it. A non-zero origin that is not registered, or equal to the file's own number, SHALL be rejected on input.
+Ids allocated by a file SHALL keep origin 0 on disk. Outside the file, a local id SHALL have the canonical form `(origin, counter)` of the inherited range covering it, else `(meta.origin, counter)`; exporting without a number fails with `OriginUnset`. On merge, an id whose canonical origin is the target's own SHALL map to origin 0 and every other origin SHALL be stored unchanged, so each statement, node or blank node has one canonical id everywhere. Unregistered origins SHALL be rejected on input.
 
 #### Scenario: Statement keeps its id across files
 - **WHEN** file A (origin 1) asserts statement 5 and file B (origin 2) merges A's change set, then file C (origin 3) merges B's change set
@@ -34,7 +44,7 @@ A foreign id SHALL render and parse as `urn:tiramemsu:stmt:<origin>.<n>`, `urn:t
 - **THEN** it is rendered as `urn:tiramemsu:stmt:2.7`
 
 ### Requirement: Merge is union with earliest retraction
-`Tx::merge(&ChangeSet)` SHALL insert every statement whose canonical id is unknown, with its content and valid time, resolving references within the change set before insertion so that reference cycles merge; SHALL leave a known statement with equal content unchanged; SHALL fail with `MergeConflict` and write nothing when a known id arrives with different content; SHALL retract, with the reported kind, every locally live statement the change set reports retracted, cascading local dependents with kind `cascade`; and SHALL leave a locally retracted statement retracted. A merge SHALL NOT apply `sys:one` replacement or `sys:unique` checks against statements of other origins. Merged statements SHALL get the merge transaction as `t_add`, and their original origin transaction and instant SHALL be recorded in `merged_from`. Transaction ids of other origins SHALL occur only as values.
+`Tx::merge(&ChangeSet)` SHALL insert every statement whose canonical id is unknown, with its content and valid time, resolving references within the change set first so that cycles merge; SHALL leave a known statement with equal stored content unchanged; and SHALL fail with `MergeConflict`, writing nothing, when a known id arrives with different content. It SHALL retract every locally live statement reported retracted, with the reported kind, cascading local dependents, and leave a locally retracted statement retracted.
 
 #### Scenario: Order does not matter
 - **WHEN** three files exchange change sets in two different orders until each has merged the others
@@ -48,23 +58,41 @@ A foreign id SHALL render and parse as `urn:tiramemsu:stmt:<origin>.<n>`, `urn:t
 - **WHEN** a change set contains id `(2, 5)` with a different object than the local copy
 - **THEN** the merge fails with `MergeConflict` naming the id and nothing is written
 
+### Requirement: Merge keeps memory grounded and origins apart
+A merged statement whose referent is retracted locally SHALL be inserted and retracted with kind `cascade` in the merge transaction. A merge SHALL NOT apply `sys:one` replacement or `sys:unique` checks against other origins' statements. Merged statements SHALL get the merge transaction as `t_add`, with origin transaction and instant in `merged_from`; foreign transaction ids SHALL occur only as values.
+
+#### Scenario: Late arrival on a retracted base
+- **WHEN** C first merges B's retraction of `(2, 5)` and then A's layer `(stmt:2.5 v:note "x")`, while D merges them in the other order
+- **THEN** C and D both hold the layer, retracted with kind `cascade`
+
 #### Scenario: Origin time kept
 - **WHEN** B's statement `(2, 5)` was asserted in B's transaction 41 at instant T and A merges it in its transaction 90
 - **THEN** in A its `t_add` is 90 and `merged_from` records origin 2, origin transaction 41 and instant T
 
-### Requirement: Incremental change sets and preview
-`Db::export_changes(since_t)` SHALL return a change set with the source's UUID and origin, the local range `(since_t, last_t]`, and, references first, every statement of any origin asserted in that range with its canonical id, content, valid time and origin time, and every retraction in that range with its kind; its JSON form SHALL be `tiramemsu-changeset/1`. `sync_peer` SHALL record per peer UUID the last received and last sent local transaction. `Db::preview_merge(&ChangeSet)` SHALL run the merge as a dry run and report proposed inserts, retractions, local cascades, schema failures, origins that would be registered and burned ids, committing nothing; applying SHALL be a separate ordinary transaction that revalidates.
+### Requirement: Incremental change sets
+`Db::export_changes(since_t, filter)` SHALL return a `tiramemsu-changeset/1` change set with the source's UUID and origin, the local range `(since_t, last_t]`, and, references first, every non-bookkeeping statement of any origin asserted in that range with canonical id, content, valid time and origin time, and every retraction with its kind. A filter SHALL drop only whole closures. `sync_peer` SHALL record per peer the last received and sent local transaction.
 
 #### Scenario: Only new changes are sent
 - **WHEN** A exported to B up to its transaction 50 and then commits transactions 51 and 52
 - **THEN** `export_changes(50)` contains exactly the events of transactions 51 and 52
 
+#### Scenario: Filter keeps closures
+- **WHEN** a change set is exported with a graph filter and a selected statement references one outside the graph
+- **THEN** the referenced statement is included too
+
+### Requirement: Merge preview
+`Db::preview_merge(&ChangeSet)` SHALL run the merge as a dry run and report inserts, retractions, local cascades, late arrivals, check failures, origins that would be registered and burned ids, committing nothing. Applying SHALL be a separate transaction that revalidates, and a commit-time check failure SHALL fail the whole merge without advancing the cursor.
+
 #### Scenario: Preview matches apply
 - **WHEN** `preview_merge(cs)` is called and then `merge(cs)` is applied with no write in between
 - **THEN** the merge inserts and retracts exactly what the preview reported, and the preview committed no row
 
+#### Scenario: Constraint refuses a merge
+- **WHEN** A has a Datalog `error` constraint that B's change set violates
+- **THEN** `preview_merge` reports the failure, `merge` fails with it, nothing is written and A's received cursor for B does not move
+
 ### Requirement: Cross-origin cardinality as read policies
-Local writes SHALL enforce `sys:one` and `sys:unique` against the live statements of all origins. Violations created by merges SHALL be reported by `View::conflicts`, which SHALL accept a `cross_origin` filter and SHALL include each statement's origin in its evidence. A view option `origin_precedence` (an ordered list of origins) SHALL, for `sys:one` predicates, hide every value whose origin ranks below the origin of another value of the same subject with overlapping valid time, through the same visibility predicates as every other view filter.
+Local writes SHALL enforce `sys:one` and `sys:unique` against live statements of all origins. Violations created by merges SHALL be reported by `View::conflicts` with a `cross_origin` filter and each statement's origin. A view option `origin_precedence` SHALL, for `sys:one` predicates, hide every value whose origin ranks below another overlapping value's origin for the same subject, on every query surface.
 
 #### Scenario: Conflict after merge
 - **WHEN** `v:age` is `sys:one`, A holds `(v:alice v:age 30)` and merges B's `(v:alice v:age 31)` with overlapping valid time
@@ -77,3 +105,14 @@ Local writes SHALL enforce `sys:one` and `sys:unique` against the live statement
 #### Scenario: Local write resolves and syncs
 - **WHEN** A then asserts `(v:alice v:age 32)` locally and B later merges A's change set
 - **THEN** both earlier values are retracted in A by cardinality replacement, and in B after the merge
+
+### Requirement: Bookkeeping and derivations in sync
+Change sets SHALL NOT carry tags, transaction metadata or lineage statements. Equal derivations made independently by two origins SHALL both be kept, each falling with its own support.
+
+#### Scenario: Tags stay local
+- **WHEN** peers A and B both hold a live tag `baseline` and exchange change sets
+- **THEN** both merges succeed and each peer's `baseline` is unchanged
+
+#### Scenario: Independent derivations
+- **WHEN** A and B each derive `(v:alice v:risk "high")` from the same supports, then sync
+- **THEN** both peers hold two derived statements, and retracting one support retracts both

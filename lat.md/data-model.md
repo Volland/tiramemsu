@@ -255,7 +255,7 @@ Doubles and decimals are not inline. Their range queries go through the indexed 
 
 The payload of the allocated tags `NODE`, `BNODE`, `STMT` and `TX` is `(origin << 48) | counter`: a 12-bit origin above a 48-bit counter. Format 1 writes only origin 0.
 
-The origin is reserved for merging agent files later without rewriting ids: a statement would keep one id, and one skolem IRI, in every file that holds it. Reserving it now is free, while adding it after files exist would need the eid rewrite that [[time-model#Never Forget]] forbids. Merging itself is not specified.
+The origin is reserved for merging agent files later without rewriting ids: a statement would keep one id, and one skolem IRI, in every file that holds it. Reserving it now is free, while adding it after files exist would need the eid rewrite that [[time-model#Never Forget]] forbids. Merging is proposed in [[branching]]: squash merge-back needs no origin, and only sync peers take one, assigned by the parent they forked from.
 
 - **Same ids today:** an origin 0 id equals the id of the layout without origins, so it has the same value, the same varint size and the same skolem IRI.
 - **Accessors:** [[crates/tm-core/src/id.rs#ObjectId#origin]] and [[crates/tm-core/src/id.rs#ObjectId#counter]] split the payload, and return `None` for the other tags.

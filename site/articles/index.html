@@ -36,6 +36,7 @@
 <h2>Agents and use cases</h2>
 <p>Putting the memory to work.</p>
 <ul class="list-articles">
+  <li class="card"><h3><a href="branches-and-merge.html">Branches for agent memory: fork, review, merge back</a></h3><p>A design for public review, not built yet: forks as copy-on-write files with lineage, a merge-back that never replaces a value silently, peer sync over origin bits, erasure across forks, and the questions still open.</p></li>
   <li class="card"><h3><a href="whats-new-0-13.html">Tiramemsu 0.13: memory you can undo</a></h3><p>The release notes: tag a moment, diff any two moments and revert to a tag without deleting anything, in every package and over MCP, plus redb 5.</p></li>
   <li class="card"><h3><a href="how-checkpoints-work.html">How checkpoints work</a></h3><p>Tags as statements, a diff read from the event log, revert as retract-then-restore with fresh ids, the bookkeeping rule a property test found, previews that burn ids, and one implementation for SQLite and redb.</p></li>
   <li class="card"><h3><a href="memory-checkpoints.html">Checkpoints for agent memory: tag, diff, revert</a></h3><p>Name a moment, see exactly what changed since, and go back to it without deleting anything, from Python, the command line and MCP.</p></li>

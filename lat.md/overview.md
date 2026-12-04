@@ -36,7 +36,7 @@ These are explicitly out of scope, so the design can stay small and exact.
 
 - Server-grade analytics at 10⁹+ triples, where custom storage (MillenniumDB, Kùzu) wins.
 - Physical deletion or excision of facts. See [[time-model#Never Forget]]. Legal erasure is served by crypto-shredding instead, which deletes no row. See [[time-model#Erasure]].
-- Persistent git-style branches inside one file. Short speculative transactions exist, and named checkpoints with diff and revert ([[time-model#Checkpoints]]). A branch is a forked file, to be merged by `add-memory-merge`. See [[time-model#Speculative Transactions]].
+- Persistent git-style branches inside one file. Short speculative transactions exist, and named checkpoints with diff and revert ([[time-model#Checkpoints]]). A branch is a forked file, merged back into its parent or synced with peers ([[branching]], proposed). See [[time-model#Speculative Transactions]].
 - Multi-writer replication in v1. The event log is kept ready for it. See [[time-model#Event Log]].
 - Datalog as a query language in v1. Reversed by DL1 ([[datalog#One Language Three Uses]]) on 2026-10-28: goal queries, reasoning and constraint checks ship in `add-datalog-engine`.
 
@@ -113,6 +113,20 @@ D35 was added on 2026-10-01: it reserves origin bits so that agent files can lat
 | D58 | Erased content is not restored | [[checkpoints#Erased Content Stays Erased]] |
 | D59 | Revert preview is a dry run reporting failures | [[checkpoints#Preview Is A Dry Run]] |
 | D60 | MCP `revert` only with `--allow-revert`; branches are forked files | [[checkpoints#Agents Revert Only By Opt-In]] |
+| D61 | A branch is a forked file; no heads inside one file (proposed) | [[branching#A Branch Is A Forked File]] |
+| D62 | Two merge modes: squash merge-back without an origin, sync with one (proposed) | [[branching#Two Merge Modes]] |
+| D63 | Every file has a UUID in `lineage`; forks are lineage statements in the parent (proposed) | [[branching#Files Have An Identity And A Lineage]] |
+| D64 | Fork is a copy-on-write clone under the writer lock, full-copy fallback (proposed) | [[branching#Fork Is A Copy-On-Write Clone]] |
+| D65 | Merge-back keeps inherited ids and maps child-new ids (proposed) | [[branching#Squash Keeps Inherited Ids And Maps New Ones]] |
+| D66 | Merge-back applies the child's net change, reverts cancel (proposed) | [[branching#Merge-Back Applies The Net Change]] |
+| D67 | Concurrent `sys:one` values are kept both or resolved by explicit preference (proposed) | [[branching#Concurrent Cardinality Is Not Resolved Silently]] |
+| D68 | A statement arriving on a retracted base is inserted and cascaded (proposed) | [[branching#Late Arrivals Cascade]] |
+| D69 | Tags and transaction metadata are not merged; `merge_source` keeps provenance (proposed) | [[branching#Bookkeeping Stays Home]] |
+| D70 | Merge-back deduplicates derivations through `derive`; sync keeps both (proposed) | [[branching#Derivations Are Deduplicated On Merge-Back]] |
+| D71 | Merge-back auto-applies only clean previews; MCP apply needs `--allow-merge` (proposed) | [[branching#Merge-Back Is Policy-Gated]] |
+| D72 | Merge-back tags the parent first so it can be reverted (proposed) | [[branching#Merge-Back Tags The Parent First]] |
+| D73 | Sync origins come from the parent, with inherited id ranges (proposed) | [[branching#Sync Origins Come From The Parent]] |
+| D74 | Erasure reports forks holding keys and crosses merge-back (proposed) | [[branching#Erasure Crosses Forks]] |
 
 ## Open Inputs
 

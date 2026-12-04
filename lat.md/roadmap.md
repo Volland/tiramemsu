@@ -49,7 +49,9 @@ Six more (2026-10-27) add the redb backend and its native runner ([[backends]]).
 | 0.8 | `add-signed-bundles` | Ed25519-signed bundles with a trust policy |
 | 0.13 | `add-memory-checkpoints` (released in 0.13.0; erasure scenarios wait for `add-crypto-shredding`) | Tags on transactions, net diff, revert as a compensating transaction, preview; every surface, MCP `revert` opt-in ([[time-model#Checkpoints]]) |
 | 0.13 | `upgrade-redb` (released in 0.13.0) | redb 4.4 → 5.0 with no layout change, a redb 4.4 fixture test, MSRV 1.90 ([[storage#redb Layout]]) |
-| 0.9 | `add-memory-merge` | Merge across origins over the reserved origin bits ([[data-model#ObjectId#Origin Bits]]) |
+| 0.14 | `add-memory-fork` | Copy-on-write forks with file identity, lineage statements, `forks` listing, expiry and discard ([[branching#Fork Is A Copy-On-Write Clone]]) |
+| 0.14 | `add-memory-merge-back` | Squash merge-back of a fork into its parent: preview, id map, conflict policies, policy-gated MCP apply ([[branching#Two Merge Modes]]) |
+| 0.15 | `add-memory-merge` (revised 2026-12-03: sync only) | Peer sync over the reserved origin bits, origins assigned by the parent ([[branching#Sync Origins Come From The Parent]], [[data-model#ObjectId#Origin Bits]]) |
 | 0.8 | `add-store-trait` | Typed storage trait, the shared transaction engine over it, an in-memory reference store, the SQLite engine as oracle ([[backends#Typed Storage Trait]]) |
 | 0.8 | `add-redb-backend` | redb storage with six live permutations, exact statistics, FTS5-compatible text index, detection, `Db::create`, `durability`, lossless `convert` ([[backends#Same Logical Database]]) |
 | 0.8 | `add-native-runner` | `tm-native`: the whole IR over the storage trait with hybrid and worst-case-optimal joins ([[backends#Hybrid Join Engine]]) |

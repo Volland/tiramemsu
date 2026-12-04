@@ -81,7 +81,7 @@ D59 (design C5): `Db::preview_revert` runs the revert in a dry-run transaction w
 
 ## Agents Revert Only By Opt-In
 
-D60 (design C6, C7): the MCP tools `checkpoint` and `diff` are on by default; `revert` is listed only under `--allow-revert`. A branch will be a forked file merged by `add-memory-merge`, not a head in one file.
+D60 (design C6, C7): the MCP tools `checkpoint` and `diff` are on by default; `revert` is listed only under `--allow-revert`. A branch will be a forked file, not a head in one file; [[branching]] describes forks, merge-back and sync.
 
 - motivated_by:: [[api#MCP Tools]] {weight: primary, since: "2026-12-01"}
 - motivated_by:: [[time-model#Speculative Transactions]] {weight: secondary, note: "D18: no persistent branches inside a file"}

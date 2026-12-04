@@ -274,4 +274,4 @@ The decisions are D54–D60 in [[checkpoints]]. The OpenSpec capability is `memo
 - **Surfaces:** the JSON bridge (`tags`, `resolve`, `diff`, `previewRevert`, and the ops `tag`, `untag`, `revertTo`), Node and Python, `tm tag|untag|tags|diff|revert`, and the MCP tools `checkpoint`, `checkpoints`, `diff` and `revert`, the last behind `--allow-revert`.
 - **Both backends:** diff and revert are written once, over `ReadStore` and the backend-neutral write handle, so SQLite and redb give equal results.
 
-Speculation tries a change from now and discards it, while a checkpoint names a moment to compare with or return to. Neither is a branch: two lines of work are two files, which `add-memory-merge` will reconcile.
+Speculation tries a change from now and discards it, while a checkpoint names a moment to compare with or return to. Neither is a branch: two lines of work are two files, forked and merged back or synced as [[branching]] proposes.
