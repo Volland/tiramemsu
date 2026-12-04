@@ -4,13 +4,15 @@ openspec: [memory-fork, memory-merge-back, memory-rebase, memory-merge]
 ---
 # Branching
 
-Decisions D61–D77 of the branch-and-merge review of 2026-12-03 and its public review of 2026-12-04: forks of files, squash merge-back into the parent, rebase onto the parent's present, and sync between peers later. All are proposed; none is built.
+Decisions D61–D88 of the branch-and-merge reviews of 2026-12-03/04: forks of files, merge-back, rebase, later sync. D61, D63, D64, D81 and D82 are built (fork, listing, discard, checkpoint forks, MCP branches); the rest are proposed.
 
 They restructure phase 2 of git-like memory into four OpenSpec changes, built in order: `add-memory-fork`, `add-memory-merge-back`, `add-memory-rebase` and `add-memory-merge` (now sync only). Phase 1 is [[checkpoints]].
 
+D61–D74 come from the design review of 2026-12-03, D75–D77 from the public review of 2026-12-04, and D78–D88 from the architecture review for agent use of the same day, which also revised D64, D67, D69, D71 and D72 in place.
+
 ## A Branch Is A Forked File
 
-D61 (proposed): a branch is a separate file forked from its parent. There are no heads inside one file, and D18 (no persistent branches inside a file) stays.
+D61 (accepted): a branch is a separate file forked from its parent. There are no heads inside one file, and D18 (no persistent branches inside a file) stays.
 
 - motivated_by:: [[checkpoints#Agents Revert Only By Opt-In]] {weight: primary, since: "2026-12-03"}
 - motivated_by:: [[constraints#Read Performance First]] {weight: secondary, note: "heads inside a file would add a visibility predicate to every scan"}
@@ -30,7 +32,7 @@ Rejected: sync for every fork (exhausts origins, and every child id then costs a
 
 ## Files Have An Identity And A Lineage
 
-D63 (proposed): every file gets a UUID at migration, kept in a new `lineage` table; a fork gets a fresh UUID and records its parent's UUID, the parent's last transaction and the id high-water marks at the fork.
+D63 (accepted): every file gets a UUID at migration, kept in a new `lineage` table; a fork gets a fresh UUID and records its parent's UUID, the parent's last transaction and the id high-water marks at the fork.
 
 - motivated_by:: [[constraints#Same Logical Database]] {weight: primary, since: "2026-12-03", note: "the table exists in SQLite and redb alike"}
 
@@ -40,12 +42,14 @@ A plain file copy keeps its source's UUID. Merge-back and sync refuse two files 
 
 ## Fork Is A Copy-On-Write Clone
 
-D64 (proposed): `Db::fork` takes the writer lock, makes the file durable, clones it with `clonefile` (macOS) or `FICLONE` reflink (Linux), falls back to a full copy, then rewrites the clone's identity and commits the parent's lineage statement.
+D64 (accepted, revised 2026-12-04): `Db::fork` makes the file durable, takes the writer lock, clones the file (`clonefile`, `FICLONE` reflink, or a full copy), gives the clone its identity, and commits the parent's lineage statement.
 
 - motivated_by:: [[constraints#Single Writer]] {weight: primary, since: "2026-12-03"}
 - motivated_by:: [[constraints#Crash Consistency]] {weight: secondary}
 
-SQLite checkpoints its WAL (`TRUNCATE`) before the clone; redb syncs pending non-durable commits. A crash before the lineage commit leaves an orphan file that has no parent record, so it cannot be merged back.
+SQLite checkpoints its WAL (`TRUNCATE`) before taking the lock, because it refuses a checkpoint inside a transaction, then checks under the lock that the WAL is empty and starts again if a commit slipped in. redb makes pending commits durable. The clone gets its new identity under a temporary name and is renamed into place, so no file with the parent's UUID ever appears at the destination. A crash before the lineage commit leaves an orphan file that has no parent record, so it cannot be merged back.
+
+Built in `crates/tiramemsu/src/fork.rs`: the writer mutex is held while the file is cloned; on SQLite the executor runs the `TRUNCATE` checkpoint outside a transaction, then `BEGIN IMMEDIATE`, and retries within `ForkOptions.timeout` until the `-wal` file is empty. A fork whose lineage commit fails removes its file again. `Db::forks`, `Db::fork_status` and `Db::discard_fork` read and write only the lineage statements; `discard_fork` with `delete_file` needs the file's path because the parent never records it.
 
 Rejected:
 
@@ -72,11 +76,13 @@ Statements both created and retracted in the child are left out. Retractions kee
 
 ## Concurrent Cardinality Is Not Resolved Silently
 
-D67 (proposed): merge-back never lets `sys:one` replacement retract a parent statement asserted after the fork. By default both values stay live and are reported as conflicts; `prefer_parent` or `prefer_child` resolves them explicitly.
+D67 (proposed, revised 2026-12-04): merge-back inserts without `sys:one` replacement, so it retracts only what the child retracted. Overlapping values stay live and are reported as conflicts unless `prefer_parent` or `prefer_child` is set.
 
 - motivated_by:: [[constraints#Never Forget]] {weight: primary, since: "2026-12-03"}
 
 Without the rule the last merge would win without anyone seeing the other value. `sys:unique` cannot keep both, so a unique clash fails the apply unless a preference is given.
+
+The first wording let an inserted value replace parent values the child had inherited. A child that replaced an inherited value has that retraction in its diff already, so the rule added nothing there. It did harm in one case: a rebase that kept both values ([[branching#Rebase Settles Conflicts In The Branch]]) and was merged back unresolved would have retracted the parent's value. Under `KeepBoth`, sibling forks now merge back to the same live content in any order.
 
 ## Late Arrivals Cascade
 
@@ -88,11 +94,11 @@ Refusing it would make sync diverge between peers that merged in different order
 
 ## Bookkeeping Stays Home
 
-D69 (proposed): tags and transaction metadata are not merged. The parent keeps, per merged statement, the child's UUID, transaction, instant and authoring metadata in the append-only `merge_source` table.
+D69 (proposed, revised 2026-12-04): tags are not merged, and child metadata is never written onto parent transactions. The parent keeps, per merged statement, the child's UUID, transaction and instant in the append-only `merge_source` table.
 
 - motivated_by:: [[checkpoints#Bookkeeping Is Left Alone]] {weight: primary, since: "2026-12-03"}
 
-Tag names are unique among live tags, so a child tag would collide with a parent tag of the same name. Child transaction ids mean nothing in the parent. Provenance stays answerable without a second transaction clock.
+Tag names are unique among live tags, so a child tag would collide with a parent tag of the same name. Child transaction ids mean nothing in the parent. Provenance stays answerable without a second transaction clock. How the metadata itself is kept and queried is [[branching#Provenance Is Queryable]].
 
 ## Derivations Are Deduplicated On Merge-Back
 
@@ -104,19 +110,19 @@ Sync cannot do this, because which copy survives would depend on merge order; th
 
 ## Merge-Back Is Policy-Gated
 
-D71 (proposed): agents may fork and preview; a merge-back applies automatically only when its preview is clean, and otherwise waits for a reviewer. The MCP tool that applies merges needs the server flag `--allow-merge`.
+D71 (proposed, revised 2026-12-04): agents may fork, preview and request; a merge-back applies automatically only when its preview is clean under the parent's policy, else it waits for a reviewer. The MCP apply tool needs `--allow-merge`.
 
 - motivated_by:: [[checkpoints#Agents Revert Only By Opt-In]] {weight: primary, since: "2026-12-03"}
 
-A preview is clean when it has no conflicts, no failed checks, no cascade into parent statements and no retraction of a parent statement. An agent sandbox that deletes the parent's facts always needs review.
+A preview is clean when it has no conflicts, no failed checks, no cascade into parent statements, no parent layer lost and no retraction of a parent statement beyond the corrections the policy allows ([[branching#The Policy Is The Parent's]]). An agent sandbox that deletes the parent's facts always needs review. A merge that needs review is recorded ([[branching#A Merge Request Is Lineage]]) and approved by digest ([[branching#Approval Is Bound To A Digest]]).
 
 ## Merge-Back Tags The Parent First
 
-D72 (proposed): every merge-back tags the parent's previous transaction (default `merge-back/<label>/<n>`), so `revert_to` can undo it.
+D72 (proposed, revised 2026-12-04): every merge-back tags the parent's previous transaction (default `merge-back/<label>/<t>`, with the merge transaction's number), so `revert_to` can undo it.
 
 - motivated_by:: [[checkpoints#A Tag Is A Statement On A Transaction]] {weight: primary, since: "2026-12-03"}
 
-A reverted merge-back stays reverted: the next merge-back of the same child finds the mapped statements retracted and does not restore them.
+A reverted merge-back stays reverted: the next merge-back of the same child finds the mapped statements retracted and does not restore them. The transaction number keeps the tag name unique when a label is used again after a discard; a counter per fork did not. `revert_to` also undoes everything after the merge, so taking out one merge among several is [[branching#One Merge-Back Can Be Undone]].
 
 ## Sync Origins Come From The Parent
 
@@ -151,10 +157,117 @@ D77 (proposed): statements, nodes and blank nodes the old fork created get new i
 
 Like commit hashes in a git rebase, the fork's own ids are not stable across rebase. Keeping them would need holes in the counters and a second mark per kind.
 
+## Approval Is Bound To A Digest
+
+D78 (proposed): a merge-back preview carries a SHA-256 digest of the child range read and of every effect; an apply with `expect` fails with `PreviewStale` when what it would commit differs, so a reviewer approves exactly what they saw.
+
+- motivated_by:: [[branching#Merge-Back Is Policy-Gated]] {weight: primary, since: "2026-12-04"}
+- motivated_by:: [[checkpoints#Preview Is A Dry Run]] {weight: secondary, note: "a dry run is true only for the state it ran on"}
+
+"Preview equals apply if nothing was written in between" is not a review guarantee: the agent can commit to the child after the reviewer looked, or another merge can change what this one cascades. The digest covers effects by child id and content, never minted parent ids, so a parent write that changes no effect leaves the approval valid and a busy parent does not make every approval stale. Merge-back reads the child in one snapshot and names the transaction it read.
+
+Rejected: binding the approval to the parent's last transaction (every unrelated write would void it) and freezing the child at the request (an agent could not go on working).
+
+## The Policy Is The Parent's
+
+D79 (proposed): `MergePolicy` is a value of the host or the MCP server, never an agent's argument. It bounds what applies without review: a scope, a size, how far the parent moved, and a number of corrections.
+
+- motivated_by:: [[branching#Merge-Back Is Policy-Gated]] {weight: primary, since: "2026-12-04"}
+- motivated_by:: [[constraints#Never Forget]] {weight: secondary, note: "explicit retractions of parent facts always go to a reviewer"}
+
+A correction is an inherited statement the child retracted by supersede or cardinality whose replacement arrives in the same merge. `max_corrections` (default 0) lets a consolidation agent correct a bounded number of facts unreviewed; any other retraction of a parent statement always needs review. The report lists every review reason with a count (`Conflict`, `RetractsParent`, `LayersLost`, `OutOfScope`, `TooLarge`, `Stale` and others), so an agent can act on it: merge in parts, or rebase. Through MCP the conflict policy is always `KeepBoth`.
+
+`max_behind` is a proxy for staleness. The store does not record what a fork read, so it cannot prove that a fork reasoned over facts the parent has since dropped, unless they are support links.
+
+## A Merge Request Is Lineage
+
+D80 (proposed): a merge-back that needs review is recorded in the parent as lineage (`sys:mergeRequested` with the digest, the child transaction, a note and the reasons), and a refusal as `sys:mergeDeclined` with its reason.
+
+- motivated_by:: [[branching#Files Have An Identity And A Lineage]] {weight: primary, since: "2026-12-04"}
+- motivated_by:: [[branching#Approval Is Bound To A Digest]] {weight: secondary}
+
+A report is a return value, and the agent that got it is gone when the reviewer arrives. With the request in the parent, `forks()` lists the fork as `pending`, the reviewer applies with the request's digest, and a refusal reaches the agent through `fork_status`. Conflicts need no record of their own: with `KeepBoth` both values are live, so [[query#Conflict Inspection]] finds them at any time.
+
+## Agents Address Branches By Label
+
+D81 (accepted): every MCP memory tool takes `branch`, a fork label or UUID, and then runs on that fork in the server's fork directory. Forks made through MCP are limited in number, expire, and are reclaimed after a grace period.
+
+- motivated_by:: [[api#MCP Tools]] {weight: primary, since: "2026-12-04", note: "the server opened one file and refused every path"}
+- motivated_by:: [[branching#A Branch Is A Forked File]] {weight: secondary}
+
+The first design gave an agent a `fork` tool and no way to read or write the fork. A label is 1–64 characters of `[A-Za-z0-9._-]`, unique among live forks; it goes into a file name and a tag name, so the character set is a security rule. An agent may discard its fork (most sandboxes end that way), which deletes nothing; the server deletes discarded and expired files after `--fork-grace`.
+
+Rejected: a session-wide current branch (two identical calls would write to different memories) and one server per branch (an agent cannot start servers).
+
+## A Fork Can Start From A Checkpoint
+
+D82 (accepted): `fork` with `at` clones the present and reverts the clone to the checkpoint in its first transaction, the fork's base `base_t`. Merge-back and rebase read the fork's work from the base, so the rewind is never merged.
+
+- motivated_by:: [[checkpoints#Revert Retracts Then Restores]] {weight: primary, since: "2026-12-04"}
+- motivated_by:: [[branching#Squash Keeps Inherited Ids And Maps New Ones]] {weight: secondary, note: "marks stay those of the present"}
+
+"Go back to before the plan went wrong and try again" is the branch agents ask for most. The earlier advice, fork and then `revert_to` in the child, made the revert part of the child's change: its merge-back would have retracted everything the parent learned since the tag. What the parent learned after the checkpoint is, for such a fork, concurrent.
+
+Lineage statements are bookkeeping for `revert_to`, so a revert in the parent never forgets its forks.
+
+## Shared Content Arrives Once
+
+D83 (proposed): a child-new statement whose content is live in the parent is not inserted; its id is mapped to the parent's statement, it is reported as `existing`, and it still gets a provenance row.
+
+- motivated_by:: [[time-model#Operations#Assert]] {weight: primary, since: "2026-12-04", note: "assert is idempotent over content and overlapping valid time"}
+
+Several agents sent to learn about one thing find the same facts. The parent holds each once and records every source that found it.
+
+## Provenance Is Queryable
+
+D84 (proposed): the metadata of each child transaction that contributed to a merge is kept as statements on a source transaction IRI, and the virtual predicate `tm:mergedFrom` relates a merged statement to it.
+
+- motivated_by:: [[branching#Bookkeeping Stays Home]] {weight: primary, since: "2026-12-04"}
+- motivated_by:: [[query#Views and Scans#Virtual Predicates]] {weight: secondary, note: "read from a table at no join cost, like tm:txAdded"}
+
+Two text columns for author and reason dropped everything else an agent puts on a transaction (session, model, tool call), and a table no query language reads cannot be used in a trust rule. Evidence in [[query#Conflict Inspection]] and recall lists the source authors; otherwise every merged fact would seem written by whoever ran the merge. `View::merge_source` follows supersede and restore links, so correcting a merged fact keeps its origin. Subjects under `urn:tiramemsu:fork:` are engine-owned.
+
+Rejected: a layer statement per merged statement (doubles the rows of every merge).
+
+## One Merge-Back Can Be Undone
+
+D85 (proposed): `undo_merge_back` is the inverse of one merge transaction: it retracts what that merge inserted, with dependents, and restores what it retracted, as revert restores.
+
+- motivated_by:: [[branching#Merge-Back Tags The Parent First]] {weight: primary, since: "2026-12-04"}
+- motivated_by:: [[constraints#Grounded Memory]] {weight: secondary, note: "later work built on the undone statements falls with them"}
+
+With several agents merging into one parent, `revert_to` the tag before the second of five merges would undo the last three too. Undoing every merge of one fork removes that fork's contribution, which is the response to an agent that was wrong or was fed poisoned input. The id map stays, so undone statements are not merged again.
+
+## Merge-Back Can Be Partial
+
+D86 (proposed): a merge-back with a graph or predicate filter applies whole closures only and leaves the cursor, so a later merge-back applies the rest and skips what is mapped.
+
+- motivated_by:: [[branching#Merge-Back Applies The Net Change]] {weight: primary, since: "2026-12-04"}
+
+A reviewer can accept the plain facts and leave the corrections for a second look, and an agent can split a merge the policy calls too large.
+
+## Rebase Strands Nothing
+
+D87 (proposed): on rebase the label moves to the new fork, the id map carries earlier rebases forward, a fork with unmerged forks of its own is refused, and late writes to the old fork are reported as stranded.
+
+- motivated_by:: [[branching#Rebase Re-Forks And Replays]] {weight: primary, since: "2026-12-04"}
+- motivated_by:: [[branching#Rebase Renames What The Fork Created]] {weight: secondary}
+
+The new fork is a clone of the parent, so it inherits nothing of the old fork's own: `rebase_map` gets a fork column and is composed at each rebase, and a grandchild that names the old fork as parent cannot follow (`ForkHasForks`). A pending merge request of the old fork is cleared.
+
+## Authorship Survives Sync
+
+D88 (proposed): a change set carries the metadata statements of the origin transactions behind its statements, with the foreign transaction as subject, and a sync preview lists apart the retractions of statements the receiver originated.
+
+- motivated_by:: [[branching#Provenance Is Queryable]] {weight: primary, since: "2026-12-04"}
+- motivated_by:: [[branching#Bookkeeping Stays Home]] {weight: secondary, note: "tags and lineage still stay home"}
+
+A foreign transaction is only a value, so no second clock appears, and `tm:mergedFrom` reads the same after a sync as after a merge-back. A 2P-set spreads a retraction to every peer and cannot take it back, so one confused peer can erase a fleet's facts; `max_retracts_local` refuses such a merge before it is applied. A fork made at a checkpoint cannot become a peer, because it would export its rewind.
+
 ## Erasure Crosses Forks
 
 D74 (proposed): once `add-crypto-shredding` lands, a fork holds copies of its parent's keys, so `erase_subject` lists the live forks that still hold the subject's key, and merge-back carries erasures in both directions.
 
 - motivated_by:: [[time-model#Erasure]] {weight: primary, since: "2026-12-03"}
 
-Sealed values compare by stored ciphertext, so an erased copy and an intact copy of the same statement are equal content, not a conflict. Merge-back re-seals child values under the parent's key.
+Sealed values compare by stored ciphertext, so an erased copy and an intact copy of the same statement are equal content, not a conflict. Merge-back re-seals child values under the parent's key. A host that knows the fork directory (the MCP server, `tm erase --with-forks`) erases in every fork it can open and reports the rest.

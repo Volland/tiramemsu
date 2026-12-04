@@ -15,10 +15,14 @@ In files of the sync storage format, the table `origin(n, uuid, label, registere
 - **THEN** C exports statement 50 as `(1, 50)` and statement 101 as `(2, 101)`, and P merging C's change set inserts only `(2, 101)`
 
 ### Requirement: Peer assignment refusals
-`make_peer` SHALL fail, writing nothing, with `UnknownFork` for a file that is not the parent's fork, `Unsupported` for a fork already merged back, `OriginUnset` when the parent is a fork without a number, and `OriginsExhausted` when no number is free.
+`make_peer` SHALL fail, writing nothing, with `UnknownFork` for a file that is not the parent's fork, `Unsupported` for a fork already merged back or made at a checkpoint, `ForkRebased` for a rebased fork, `OriginUnset` when the parent is a fork without a number, and `OriginsExhausted` when no number is free.
 
 #### Scenario: Merged-back fork cannot become a peer
 - **WHEN** a fork was merged back into its parent and `make_peer` is called for it
+- **THEN** it fails with `Unsupported` and nothing is written
+
+#### Scenario: Fork made at a checkpoint cannot become a peer
+- **WHEN** a fork made with `at` an earlier tag is offered to `make_peer`
 - **THEN** it fails with `Unsupported` and nothing is written
 
 ### Requirement: Canonical ids and foreign identity
@@ -70,7 +74,7 @@ A merged statement whose referent is retracted locally SHALL be inserted and ret
 - **THEN** in A its `t_add` is 90 and `merged_from` records origin 2, origin transaction 41 and instant T
 
 ### Requirement: Incremental change sets
-`Db::export_changes(since_t, filter)` SHALL return a `tiramemsu-changeset/1` change set with the source's UUID and origin, the local range `(since_t, last_t]`, and, references first, every non-bookkeeping statement of any origin asserted in that range with canonical id, content, valid time and origin time, and every retraction with its kind. A filter SHALL drop only whole closures. `sync_peer` SHALL record per peer the last received and sent local transaction.
+`Db::export_changes(since_t, filter)` SHALL return a `tiramemsu-changeset/1` change set with the source's UUID and origin, the local range `(since_t, last_t]`, and, references first, every statement of any origin asserted in that range, except tags and lineage statements, with canonical id, content, valid time and origin time, and every retraction with its kind. A filter SHALL drop only whole closures. `sync_peer` SHALL record per peer the last received and sent local transaction.
 
 #### Scenario: Only new changes are sent
 - **WHEN** A exported to B up to its transaction 50 and then commits transactions 51 and 52
@@ -79,6 +83,13 @@ A merged statement whose referent is retracted locally SHALL be inserted and ret
 #### Scenario: Filter keeps closures
 - **WHEN** a change set is exported with a graph filter and a selected statement references one outside the graph
 - **THEN** the referenced statement is included too
+
+### Requirement: A peer is not sent its own assertions
+With a peer named, a change set SHALL leave out assertions whose canonical origin is that peer and SHALL keep retractions of that peer's statements.
+
+#### Scenario: A peer is not sent its own statements
+- **WHEN** A holds statement `(2, 5)` merged from B, retracts it, and exports changes for peer B
+- **THEN** the change set holds the retraction of `(2, 5)` and no assertion of it
 
 ### Requirement: Merge preview
 `Db::preview_merge(&ChangeSet)` SHALL run the merge as a dry run and report inserts, retractions, local cascades, late arrivals, check failures, origins that would be registered and burned ids, committing nothing. Applying SHALL be a separate transaction that revalidates, and a commit-time check failure SHALL fail the whole merge without advancing the cursor.
@@ -90,6 +101,13 @@ A merged statement whose referent is retracted locally SHALL be inserted and ret
 #### Scenario: Constraint refuses a merge
 - **WHEN** A has a Datalog `error` constraint that B's change set violates
 - **THEN** `preview_merge` reports the failure, `merge` fails with it, nothing is written and A's received cursor for B does not move
+
+### Requirement: Retractions of local statements are shown and bounded
+A merge preview SHALL list apart the retractions of statements this file originated, with their cascades. A merge with more of them than `max_retracts_local` SHALL fail with `MergeRefused`, writing nothing and leaving the cursor in place.
+
+#### Scenario: A peer retracts this file's statements
+- **WHEN** B's change set retracts three statements that A originated, and A merges it with `max_retracts_local = 0`
+- **THEN** the preview lists the three under `retracts_local`, the merge fails with `MergeRefused`, and nothing is written
 
 ### Requirement: Cross-origin cardinality as read policies
 Local writes SHALL enforce `sys:one` and `sys:unique` against live statements of all origins. Violations created by merges SHALL be reported by `View::conflicts` with a `cross_origin` filter and each statement's origin. A view option `origin_precedence` SHALL, for `sys:one` predicates, hide every value whose origin ranks below another overlapping value's origin for the same subject, on every query surface.
@@ -106,8 +124,19 @@ Local writes SHALL enforce `sys:one` and `sys:unique` against live statements of
 - **WHEN** A then asserts `(v:alice v:age 32)` locally and B later merges A's change set
 - **THEN** both earlier values are retracted in A by cardinality replacement, and in B after the merge
 
+### Requirement: Authorship survives sync
+A change set SHALL carry the metadata statements of every origin transaction that asserted or retracted a statement in it, unless exported with `metadata: false`. The receiver SHALL store them with the foreign transaction as subject and SHALL write no row in its `tx` table for it. `tm:mergedFrom` SHALL relate a merged statement to its origin transaction, and evidence listing a statement's authors and sources SHALL include its origin transaction's.
+
+#### Scenario: Which peer's agent wrote this
+- **WHEN** B's transaction 41, with `sys:author v:agent7`, asserted `(2, 5)`, and A merges B's change set
+- **THEN** in A the pattern `?r tm:mergedFrom ?t . ?t sys:author ?a` binds `urn:tiramemsu:tx:2.41` and `v:agent7` for that statement
+
+#### Scenario: Metadata withheld
+- **WHEN** B exports with `metadata: false` and A merges the change set
+- **THEN** A holds `(2, 5)` and no statement about `urn:tiramemsu:tx:2.41`
+
 ### Requirement: Bookkeeping and derivations in sync
-Change sets SHALL NOT carry tags, transaction metadata or lineage statements. Equal derivations made independently by two origins SHALL both be kept, each falling with its own support.
+Change sets SHALL NOT carry tags or lineage statements. Equal derivations made independently by two origins SHALL both be kept, each falling with its own support.
 
 #### Scenario: Tags stay local
 - **WHEN** peers A and B both hold a live tag `baseline` and exchange change sets

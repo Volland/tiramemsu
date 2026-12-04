@@ -1,7 +1,7 @@
 ## Dependencies
 
 - `reserve-replica-id` (archived, implemented).
-- `add-memory-fork` (lineage UUIDs, fork records, `SameIdentity`) and `add-memory-merge-back` (merge-back and sync must refuse each other's files).
+- `add-memory-fork` (lineage UUIDs, fork records, `SameIdentity`) and `add-memory-merge-back` (merge-back and sync must refuse each other's files; the insert path without cardinality replacement and the virtual predicate `tm:mergedFrom` are shared).
 - Optional: `add-signed-bundles` for signed change sets. If `add-crypto-shredding` is archived first, rebase the `object-encoding` delta of this change on its "ObjectId layout" text.
 
 ## 1. Format and registry
@@ -20,8 +20,11 @@
 - [ ] 3.1 `ChangeSet` and `export_changes(since_t, filter)` from the event log, references first, bookkeeping excluded, closure-preserving filters; JSON form `tiramemsu-changeset/1` (`ChangeSetFormat`). Annotate with `@tg: implements:: [[openspec:memory-merge#Incremental change sets]]`.
 - [ ] 3.2 `Tx::merge` in both engines (`crates/tm-core/src/engine/`, `crates/tm-store/src/engine/merge.rs`): union by canonical id, stored-content check (`MergeConflict`), earliest retraction with reported kind, local cascade, late arrivals inserted and cascaded, no cross-origin cardinality or uniqueness; `merged_from` rows; `sync_peer` cursor update; chunked application. Annotate with `@tg: implements:: [[openspec:memory-merge#Merge is union with earliest retraction]]`.
 - [ ] 3.3 `Db::preview_merge` as a dry run with a `MergePreview` report; commit-time check failures fail the merge without moving the cursor. Annotate with `@tg: implements:: [[openspec:memory-merge#Merge preview]]`.
-- [ ] 3.4 Exclude tags, transaction metadata and lineage statements; keep independent derivations. Annotate with `@tg: implements:: [[openspec:memory-merge#Bookkeeping and derivations in sync]]`.
+- [ ] 3.4 Exclude tags and lineage statements; keep independent derivations. Annotate with `@tg: implements:: [[openspec:memory-merge#Bookkeeping and derivations in sync]]`.
 - [ ] 3.5 Withhold sealed statements from change sets when sealing is present; compare stored ciphertext.
+- [ ] 3.6 Metadata statements of origin transactions in change sets, `metadata: false`; `tm:mergedFrom` over `merged_from`; origin authors and sources in evidence (design D10). Annotate with `@tg: implements:: [[openspec:memory-merge#Authorship survives sync]]`.
+- [ ] 3.7 `retracts_local` in the preview, `max_retracts_local`, `MergeRefused`, `tm sync apply --accept-retractions` (design D7). Annotate with `@tg: implements:: [[openspec:memory-merge#Retractions of local statements are shown and bounded]]`.
+- [ ] 3.8 Echo suppression for a named peer (design D6). Annotate with `@tg: implements:: [[openspec:memory-merge#A peer is not sent its own assertions]]`.
 
 ## 4. Cross-origin policies
 
@@ -37,7 +40,7 @@
 - [ ] 6.1 Property test over three peers (a parent and two peer forks, plus one unrelated numbered file) with random asserts, retractions, supersedes and merges in random orders: the final sets of (canonical id, content, retracted) are equal; merging twice changes nothing; late arrivals converge.
 - [ ] 6.2 Identity: a statement cited as `urn:tiramemsu:stmt:2.5` resolves to the same content in every peer; a local `stmt:<n>` IRI cited before becoming a peer still resolves after; pre-fork statements keep the parent's origin in the child.
 - [ ] 6.3 Retraction from another origin cascades local layers (kind `cascade`); a locally retracted statement stays retracted when the change set has it live.
-- [ ] 6.4 `MergeConflict`, `OriginConflict`, `SameIdentity`, `OriginsExhausted`; merge-back refuses a peer and `make_peer` refuses a merged-back fork.
+- [ ] 6.4 `MergeConflict`, `MergeRefused`, `OriginConflict`, `SameIdentity`, `OriginsExhausted`; merge-back refuses a peer and `make_peer` refuses a merged-back fork, a rebased fork and a fork made at a checkpoint.
 - [ ] 6.5 Cross-origin `sys:one` conflict, `origin_precedence`, local `sys:one` assert retracting a foreign value and the retraction syncing back.
 - [ ] 6.6 Reference cycles merge; `merged_from` gives the original transaction and instant; preview equals apply; a constraint refusal leaves the cursor in place.
 - [ ] 6.7 Storage size of a merged store, both backends, with the scale harness.
