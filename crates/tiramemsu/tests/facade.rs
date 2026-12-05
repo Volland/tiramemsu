@@ -41,7 +41,7 @@ fn rusqlite_host_declares_every_capability() {
     let db = open(&p);
     let c = db.capabilities();
     assert!(c.reader_pool && c.functions && c.vtab && c.stat4 && c.fts5);
-    assert_eq!(db.reader_count(), 4);
+    assert_eq!(db.reader_count(), OpenOptions::default().readers);
     let opts: Vec<String> = db
         .read_sql("PRAGMA compile_options")
         .unwrap()

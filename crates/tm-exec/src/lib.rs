@@ -21,7 +21,8 @@ pub mod udf_fn;
 pub mod vector;
 pub mod virtual_pred;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use tm_core::{Executor, Result};
@@ -80,6 +81,33 @@ impl CardCache {
     }
 }
 
+/// Cached `pred_multi` predicate set keyed by `meta.multi_version`.
+#[derive(Debug)]
+pub(crate) struct PredMultiCache {
+    version: i64,
+    set: HashSet<i64>,
+}
+
+impl Default for PredMultiCache {
+    fn default() -> Self {
+        PredMultiCache {
+            version: -1,
+            set: HashSet::new(),
+        }
+    }
+}
+
+impl PredMultiCache {
+    pub(crate) fn contains(&self, version: i64, p: i64) -> Option<bool> {
+        (self.version == version).then(|| self.set.contains(&p))
+    }
+
+    pub(crate) fn replace(&mut self, version: i64, set: HashSet<i64>) {
+        self.version = version;
+        self.set = set;
+    }
+}
+
 /// The query engine of one database: native operators, planner options and the
 /// shared term cache.
 ///
@@ -109,7 +137,10 @@ pub struct QueryEngine {
     registry: OperatorRegistry,
     options: PlannerOptions,
     cache: TermCache,
+    encode_cache: decode::EncodeCache,
+    pred_multi_cache: RwLock<PredMultiCache>,
     card_cache: RwLock<CardCache>,
+    has_hook: AtomicBool,
     hook: Mutex<Option<Hook>>,
     parallel_threshold: usize,
     datalog: Option<Arc<dyn datalog::DatalogProvider>>,
@@ -136,7 +167,10 @@ impl QueryEngine {
             registry,
             options,
             cache: TermCache::new(term_cache_capacity),
+            encode_cache: decode::EncodeCache::new(term_cache_capacity),
+            pred_multi_cache: RwLock::new(PredMultiCache::default()),
             card_cache: RwLock::new(CardCache::default()),
+            has_hook: AtomicBool::new(false),
             hook: Mutex::new(None),
             parallel_threshold: DEFAULT_PARALLEL_THRESHOLD,
             datalog: None,
@@ -242,6 +276,32 @@ impl QueryEngine {
         &self.cache
     }
 
+    /// Looks up a positive committed encoding in the sharded cache.
+    pub fn cached_encode(&self, key: &tm_core::term::TermKey) -> Option<tm_core::ObjectId> {
+        self.encode_cache.get(key)
+    }
+
+    /// Stores a positive committed encoding in the sharded cache.
+    pub fn put_cached_encode(&self, key: tm_core::term::TermKey, id: tm_core::ObjectId) {
+        self.encode_cache.put(key, id);
+    }
+
+    /// Looks up whether `p` is in `pred_multi` when the cached version matches `version`.
+    pub fn cached_pred_multi(&self, version: i64, p: i64) -> Option<bool> {
+        self.pred_multi_cache
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(version, p)
+    }
+
+    /// Replaces the cached `pred_multi` set for `version`.
+    pub fn put_cached_pred_multi(&self, version: i64, set: HashSet<i64>) {
+        self.pred_multi_cache
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(version, set);
+    }
+
     pub(crate) fn card_cache(&self) -> &RwLock<CardCache> {
         &self.card_cache
     }
@@ -264,12 +324,17 @@ impl QueryEngine {
     /// Test hook run after planning and before the SQL statement (snapshot tests).
     #[doc(hidden)]
     pub fn set_test_hook(&self, f: Option<Arc<dyn Fn() + Send + Sync>>) {
+        let present = f.is_some();
         *self.hook.lock().unwrap_or_else(|p| p.into_inner()) = f;
+        self.has_hook.store(present, Ordering::Release);
     }
 
     /// Runs the test hook, if one is set (also called by other runners).
     #[doc(hidden)]
     pub fn run_hook(&self) {
+        if !self.has_hook.load(Ordering::Acquire) {
+            return;
+        }
         let h = self.hook.lock().unwrap_or_else(|p| p.into_inner()).clone();
         if let Some(h) = h {
             h();

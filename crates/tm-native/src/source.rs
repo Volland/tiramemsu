@@ -27,6 +27,14 @@ impl PlanSource for StoreSource<'_> {
         self.0.pred_multi(p.raw())
     }
 
+    fn multi_version(&mut self) -> Result<Option<i64>> {
+        self.0.meta("multi_version")
+    }
+
+    fn pred_multi_all(&mut self) -> Result<Option<std::collections::HashSet<i64>>> {
+        Ok(Some(self.0.pred_multi_all()?.into_iter().collect()))
+    }
+
     fn has_any_volatile(&mut self) -> Result<bool> {
         Ok(!self.0.volatile_all()?.is_empty())
     }

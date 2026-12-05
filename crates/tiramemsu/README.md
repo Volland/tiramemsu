@@ -56,7 +56,7 @@ Every snippet below is a doctest that runs against a temporary database. Values 
 use tiramemsu::*;
 # let dir = tempfile::tempdir().unwrap();
 let db = Db::open(dir.path().join("memory.db"), OpenOptions::default())?;
-assert_eq!(db.reader_count(), 4);
+assert!(db.reader_count() >= 4);
 assert!(db.now().triples(None, None, None)?.is_empty());
 # Ok::<(), Error>(())
 ```

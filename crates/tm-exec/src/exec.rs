@@ -13,7 +13,7 @@ use crate::decode::{CacheMode, Decoder, ExecLoad};
 use crate::lftj::LftjPattern;
 use crate::plan::analyze::Dom;
 use crate::plan::normalize::Planner;
-use crate::plan::{Cell, Node, PTerm, PTriple, PValues};
+use crate::plan::{CachedPlanSource, Cell, ExecSource, Node, PTerm, PTriple, PValues, PlanSource};
 use crate::result::{Explain, QueryResult, RegionInfo, RegionKind, ResultValue};
 use crate::scan::{view_predicates, ResolvedTx};
 use crate::sqlgen::{Gen, ParamAlloc};
@@ -157,7 +157,12 @@ fn plan(
     cache_mode: CacheMode,
 ) -> Result<Planned> {
     let (node, synthetic) = {
-        let mut planner = Planner::new(&mut *exec, &p.query);
+        let src: Box<dyn PlanSource + '_> = if cache_mode == CacheMode::Shared {
+            Box::new(CachedPlanSource::new(engine, ExecSource(&mut *exec)))
+        } else {
+            Box::new(ExecSource(&mut *exec))
+        };
+        let mut planner = Planner::with_source(src, &p.query);
         let node = planner.plan(&p.query.root)?;
         (node, std::mem::take(&mut planner.synthetic))
     };

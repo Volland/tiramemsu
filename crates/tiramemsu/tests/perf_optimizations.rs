@@ -398,3 +398,74 @@ fn repeated_point_and_two_hop_queries_keep_bound_params_and_exact_results() {
         assert_eq!(res.solutions().unwrap().rows.len(), 1);
     }
 }
+
+// @tg: verifies:: [[openspec:sql-execution#Concurrent shared term and encoding caches#Positive encoding cache never serves stale misses]] {since: "2026-12-05", level: integration}
+#[test]
+fn positive_encoding_cache_never_serves_stale_misses() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path().join("pos_cache.db"), OpenOptions::default()).unwrap();
+    let q = format!("SELECT ?o WHERE {{ <{}> <{}> ?o }}", v("future"), v("rel"));
+
+    // First query sees a miss (IRI does not exist yet).
+    let r1 = db.now().sparql(&q).unwrap();
+    assert!(r1.solutions().unwrap().rows.is_empty());
+
+    // Now assert the IRI and re-run the exact same query.
+    db.transact(TxOptions::default(), |tx| {
+        tx.assert(
+            Value::iri(v("future")),
+            Value::iri(v("rel")),
+            Value::Int(42),
+            Valid::ALWAYS,
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let r2 = db.now().sparql(&q).unwrap();
+    assert_eq!(r2.solutions().unwrap().rows.len(), 1);
+}
+
+// @tg: verifies:: [[openspec:sql-execution#Concurrent shared term and encoding caches#Concurrent readers decode without single-mutex stall]] {since: "2026-12-05", level: integration}
+#[test]
+fn concurrent_readers_decode_consistently_across_8_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = std::sync::Arc::new(
+        Db::open(dir.path().join("conc.db"), OpenOptions::default()).unwrap(),
+    );
+    db.transact(TxOptions::default(), |tx| {
+        for i in 0..64i64 {
+            let u = Value::iri(v(&format!("u{i}")));
+            let m = Value::iri(v(&format!("m{i}")));
+            let o = Value::iri(v(&format!("o{i}")));
+            tx.assert(&u, Value::iri(v("follows")), &m, Valid::ALWAYS)?;
+            tx.assert(&m, Value::iri(v("likes")), &o, Valid::ALWAYS)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+
+    std::thread::scope(|sc| {
+        let mut handles = Vec::new();
+        for tid in 0..8usize {
+            let db = db.clone();
+            handles.push(sc.spawn(move || {
+                for step in 0..32i64 {
+                    let i = (tid as i64 * 7 + step) % 64;
+                    let q = format!(
+                        "SELECT ?o WHERE {{ <{}> <{}> ?m . ?m <{}> ?o }}",
+                        v(&format!("u{i}")),
+                        v("follows"),
+                        v("likes")
+                    );
+                    let s = db.now().sparql(&q).unwrap();
+                    let sol = s.solutions().unwrap();
+                    assert_eq!(sol.rows.len(), 1);
+                    assert_eq!(sol.rows[0][0], Some(Value::iri(v(&format!("o{i}")))));
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+    });
+}

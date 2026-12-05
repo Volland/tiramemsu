@@ -11,12 +11,17 @@ pub mod normalize;
 pub mod resolve;
 pub mod route;
 
+use std::collections::HashSet;
+
+use tm_core::codec::{self, Encoded};
+use tm_core::term::TermKey;
 use tm_core::{Executor, ObjectId, Result, SqlValue, TermReader, Value};
 use tm_ir::{AggFunc, ArithOp, CmpOp, Func, LookupMode, Var};
 
 use crate::result::RouteNote;
 use crate::scan::ResolvedView;
 use crate::virtual_pred::VirtualPred;
+use crate::QueryEngine;
 
 /// The data a planner reads: constant encoding, instant resolution,
 /// `pred_multi` and volatile presence. The SQL path reads them on the executing
@@ -29,6 +34,14 @@ pub trait PlanSource {
     fn instant_to_t(&mut self, ms: i64) -> Result<u64>;
     /// True when `p` is recorded in `pred_multi`.
     fn pred_multi(&mut self, p: ObjectId) -> Result<bool>;
+    /// The current `meta.multi_version` (when supported, enables shared `pred_multi` caching).
+    fn multi_version(&mut self) -> Result<Option<i64>> {
+        Ok(None)
+    }
+    /// All predicate raw ids in `pred_multi` (used to populate the versioned cache).
+    fn pred_multi_all(&mut self) -> Result<Option<HashSet<i64>>> {
+        Ok(None)
+    }
     /// True when the `volatile` table holds at least one row.
     fn has_any_volatile(&mut self) -> Result<bool> {
         Ok(true)
@@ -36,6 +49,84 @@ pub trait PlanSource {
     /// True when the `volatile` table holds at least one row for `key`.
     fn has_volatile(&mut self, _key: ObjectId) -> Result<bool> {
         Ok(true)
+    }
+}
+
+/// Wraps any [`PlanSource`] with `QueryEngine`'s positive-only committed encoding
+/// cache and `multi_version`-keyed `pred_multi` cache (for `CacheMode::Shared`).
+pub struct CachedPlanSource<'a, S> {
+    engine: &'a QueryEngine,
+    inner: S,
+    multi_ver: Option<Option<i64>>,
+}
+
+impl<'a, S: PlanSource> CachedPlanSource<'a, S> {
+    /// Wraps `inner` with shared committed caches from `engine`.
+    pub fn new(engine: &'a QueryEngine, inner: S) -> Self {
+        CachedPlanSource {
+            engine,
+            inner,
+            multi_ver: None,
+        }
+    }
+}
+
+impl<S: PlanSource> PlanSource for CachedPlanSource<'_, S> {
+    fn encode(&mut self, v: &Value) -> Result<Option<ObjectId>> {
+        match codec::encode(v) {
+            Encoded::Inline(id) => id.check_origin().map(|_| Some(id)),
+            Encoded::Term(spec) if spec.datatype.is_none() => {
+                let key = TermKey {
+                    tag: spec.tag as u8,
+                    lex: spec.lex,
+                    dt: None,
+                    lang: spec.lang,
+                };
+                if let Some(id) = self.engine.cached_encode(&key) {
+                    return Ok(Some(id));
+                }
+                let found = self.inner.encode(v)?;
+                if let Some(id) = found {
+                    self.engine.put_cached_encode(key, id);
+                }
+                Ok(found)
+            }
+            Encoded::Term(_) => self.inner.encode(v),
+        }
+    }
+
+    fn instant_to_t(&mut self, ms: i64) -> Result<u64> {
+        self.inner.instant_to_t(ms)
+    }
+
+    fn pred_multi(&mut self, p: ObjectId) -> Result<bool> {
+        let ver = match self.multi_ver {
+            Some(v) => v,
+            None => {
+                let v = self.inner.multi_version()?;
+                self.multi_ver = Some(v);
+                v
+            }
+        };
+        if let Some(ver) = ver {
+            if let Some(hit) = self.engine.cached_pred_multi(ver, p.raw()) {
+                return Ok(hit);
+            }
+            if let Some(all) = self.inner.pred_multi_all()? {
+                let contains = all.contains(&p.raw());
+                self.engine.put_cached_pred_multi(ver, all);
+                return Ok(contains);
+            }
+        }
+        self.inner.pred_multi(p)
+    }
+
+    fn has_any_volatile(&mut self) -> Result<bool> {
+        self.inner.has_any_volatile()
+    }
+
+    fn has_volatile(&mut self, key: ObjectId) -> Result<bool> {
+        self.inner.has_volatile(key)
     }
 }
 
@@ -66,6 +157,22 @@ impl PlanSource for ExecSource<'_> {
                 &[SqlValue::Integer(p.raw())],
             )?
             .is_some())
+    }
+
+    fn multi_version(&mut self) -> Result<Option<i64>> {
+        self.0
+            .query_i64("SELECT value FROM meta WHERE key = 'multi_version'", &[])
+    }
+
+    fn pred_multi_all(&mut self) -> Result<Option<HashSet<i64>>> {
+        let mut set = HashSet::new();
+        self.0.query("SELECT p FROM pred_multi", &[], &mut |r| {
+            if let Some(p) = r[0].as_i64() {
+                set.insert(p);
+            }
+            Ok(())
+        })?;
+        Ok(Some(set))
     }
 
     fn has_any_volatile(&mut self) -> Result<bool> {

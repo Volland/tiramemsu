@@ -13,7 +13,10 @@ use tm_core::{budget, Error, ObjectId, RecallQuery, Result, Value, VectorQuery};
 use tm_exec::decode::{CacheMode, Decoder};
 use tm_exec::plan::analyze::{Dom, VClass};
 use tm_exec::plan::normalize::Planner;
-use tm_exec::plan::{Cell, Node, PAgg, PExpr, PKey, PObj, PTerm, PTriple, PValues, PVirtual};
+use tm_exec::plan::{
+    CachedPlanSource, Cell, Node, PAgg, PExpr, PKey, PObj, PTerm, PTriple, PValues, PVirtual,
+    PlanSource,
+};
 use tm_exec::result::{Explain, QueryResult, RegionInfo, RegionKind, ResultValue, RouteNote};
 use tm_exec::scan::{ResolvedTx, ResolvedView};
 use tm_exec::{Prepared, QueryEngine};
@@ -80,7 +83,7 @@ pub fn execute(
     cache: CacheMode,
     p: &Prepared,
 ) -> Result<QueryResult> {
-    let (node, synthetic) = plan(store, p)?;
+    let (node, synthetic) = plan(engine, store, cache, p)?;
     engine.run_hook();
     let mut ex = Exec::new(store, p.query().semantics, synthetic);
     ex.parallel_threshold = engine.parallel_threshold();
@@ -120,7 +123,7 @@ pub fn execute(
 // @tg: implements:: [[openspec:native-query-execution#Native explain]] {since: "2026-10-27"}
 /// The native plan of a prepared query, run to collect the steps it takes.
 pub fn explain(engine: &QueryEngine, store: &dyn ReadStore, p: &Prepared) -> Result<Explain> {
-    let (node, synthetic) = plan(store, p)?;
+    let (node, synthetic) = plan(engine, store, CacheMode::Scoped, p)?;
     let mut ex = Exec::new(store, p.query().semantics, synthetic);
     ex.parallel_threshold = engine.parallel_threshold();
     ex.datalog = engine.goal_providers();
@@ -147,8 +150,18 @@ pub fn explain(engine: &QueryEngine, store: &dyn ReadStore, p: &Prepared) -> Res
     })
 }
 
-fn plan(store: &dyn ReadStore, p: &Prepared) -> Result<(Node, HashMap<i64, Value>)> {
-    let mut planner = Planner::with_source(Box::new(StoreSource(store)), p.query());
+fn plan(
+    engine: &QueryEngine,
+    store: &dyn ReadStore,
+    cache: CacheMode,
+    p: &Prepared,
+) -> Result<(Node, HashMap<i64, Value>)> {
+    let src: Box<dyn PlanSource + '_> = if cache == CacheMode::Shared {
+        Box::new(CachedPlanSource::new(engine, StoreSource(store)))
+    } else {
+        Box::new(StoreSource(store))
+    };
+    let mut planner = Planner::with_source(src, p.query());
     let node = planner.plan(&p.query().root)?;
     Ok((node, std::mem::take(&mut planner.synthetic)))
 }

@@ -5,11 +5,9 @@
 //! overlay, so ids from failed or speculative transactions never leak. The read
 //! side ([`TermCache`]) only looks up, with a shared LRU of committed terms.
 
-use std::collections::HashMap;
-use std::num::NonZeroUsize;
-use std::sync::Mutex;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, RwLock};
 
-use lru::LruCache;
 use tm_core::codec::{self, Encoded, TermSpec};
 use tm_core::term::{Term, TermKey};
 use tm_core::{Error, ObjectId, Position, Result, Tag, Value};
@@ -361,31 +359,94 @@ pub fn encode(store: &dyn ReadStore, v: &Value) -> Result<Option<ObjectId>> {
     }
 }
 
-/// Read-side term access with a shared LRU of committed terms.
+const CACHE_SHARDS: usize = 32;
+
+#[derive(Debug)]
+struct CacheShard {
+    map: HashMap<i64, Arc<Term>>,
+    order: VecDeque<i64>,
+    cap: usize,
+}
+
+impl CacheShard {
+    fn new(cap: usize) -> Self {
+        CacheShard {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+            cap,
+        }
+    }
+
+    fn put(&mut self, id: i64, t: Arc<Term>) {
+        if self.cap == 0 {
+            return;
+        }
+        if let Some(slot) = self.map.get_mut(&id) {
+            *slot = t;
+            return;
+        }
+        while self.map.len() >= self.cap {
+            if let Some(old) = self.order.pop_front() {
+                self.map.remove(&old);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(id);
+        self.map.insert(id, t);
+    }
+}
+
+#[inline]
+fn cache_shard_idx(id: i64, n: usize) -> usize {
+    if n <= 1 {
+        return 0;
+    }
+    (((id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as usize) & (n - 1)
+}
+
+/// Read-side term access with a sharded concurrent cache of committed terms.
 #[derive(Debug)]
 pub struct TermCache {
-    cache: Mutex<LruCache<i64, Term>>,
+    shards: Vec<RwLock<CacheShard>>,
 }
 
 impl TermCache {
-    /// A cache holding `capacity` terms.
+    /// A cache holding at most `capacity` terms.
     pub fn new(capacity: usize) -> TermCache {
-        TermCache {
-            cache: Mutex::new(LruCache::new(
-                NonZeroUsize::new(capacity.max(1)).expect("non-zero"),
-            )),
-        }
+        let capacity = capacity.max(1);
+        let n = if capacity >= CACHE_SHARDS {
+            CACHE_SHARDS
+        } else {
+            1
+        };
+        let base = capacity / n;
+        let rem = capacity % n;
+        let shards = (0..n)
+            .map(|i| RwLock::new(CacheShard::new(base + usize::from(i < rem))))
+            .collect();
+        TermCache { shards }
     }
 
     fn term(&self, store: &dyn ReadStore, id: i64, use_cache: bool) -> Result<Option<Term>> {
         if use_cache {
-            if let Some(t) = self.cache.lock().expect("term cache").get(&id) {
-                return Ok(Some(t.clone()));
+            let idx = cache_shard_idx(id, self.shards.len());
+            if let Some(t) = self.shards[idx]
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .map
+                .get(&id)
+            {
+                return Ok(Some((**t).clone()));
             }
         }
         let t = load_term(store, id)?;
         if let (true, Some(t)) = (use_cache, &t) {
-            self.cache.lock().expect("term cache").put(id, t.clone());
+            let idx = cache_shard_idx(id, self.shards.len());
+            self.shards[idx]
+                .write()
+                .unwrap_or_else(|p| p.into_inner())
+                .put(id, Arc::new(t.clone()));
         }
         Ok(t)
     }
@@ -411,6 +472,9 @@ impl TermCache {
 
     /// Number of cached terms.
     pub fn cached(&self) -> usize {
-        self.cache.lock().expect("term cache").len()
+        self.shards
+            .iter()
+            .map(|s| s.read().unwrap_or_else(|p| p.into_inner()).map.len())
+            .sum()
     }
 }

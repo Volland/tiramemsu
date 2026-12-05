@@ -80,8 +80,8 @@ pub struct Summary {
 /// ```
 #[derive(Clone)]
 pub struct OpenOptions {
-    /// Number of read-only connections (default 4). Ignored when the host has no
-    /// reader pool.
+    /// Number of read-only connections (default: `available_parallelism().clamp(4, 8)`).
+    /// Ignored when the host has no reader pool.
     pub readers: usize,
     /// Clock for transaction instants (default: the system clock).
     pub clock: Arc<dyn Clock>,
@@ -168,8 +168,10 @@ impl OpenOptions {
 
 impl Default for OpenOptions {
     fn default() -> Self {
+        let readers = std::thread::available_parallelism()
+            .map_or(4, |n| n.get().clamp(4, 8));
         OpenOptions {
-            readers: 4,
+            readers,
             clock: Arc::new(SystemClock),
             busy_timeout: Duration::from_secs(5),
             term_cache_capacity: 16_384,

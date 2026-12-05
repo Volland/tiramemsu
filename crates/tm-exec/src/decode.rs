@@ -1,12 +1,11 @@
 //! Decoding result cells into typed values through a bounded LRU term cache
 //! (design D13, `lat.md/storage#Term Dictionary`).
 
-use std::collections::HashMap;
-use std::num::NonZeroUsize;
-use std::sync::Mutex;
+use std::collections::{HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, RwLock};
 
-use lru::LruCache;
-use tm_core::term::load_term;
+use tm_core::term::{load_term, TermKey};
 use tm_core::{codec, Executor, ObjectId, Result, SqlValue, Value};
 
 use crate::error::invalid;
@@ -14,8 +13,67 @@ use crate::path::row::{virtual_pred_iri, Path};
 use crate::plan::analyze::{Dom, VClass};
 use crate::result::{ExecStats, ResultValue};
 
+const SHARDS: usize = 32;
+
+#[derive(Debug)]
+struct ShardMap<K, V> {
+    map: HashMap<K, V>,
+    order: VecDeque<K>,
+    cap: usize,
+}
+
+impl<K: Eq + Hash + Clone, V> ShardMap<K, V> {
+    fn new(cap: usize) -> Self {
+        ShardMap {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+            cap,
+        }
+    }
+
+    fn put(&mut self, k: K, v: V) {
+        if self.cap == 0 {
+            return;
+        }
+        if let Some(slot) = self.map.get_mut(&k) {
+            *slot = v;
+            return;
+        }
+        while self.map.len() >= self.cap {
+            if let Some(old) = self.order.pop_front() {
+                self.map.remove(&old);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(k.clone());
+        self.map.insert(k, v);
+    }
+}
+
+#[inline]
+fn shard_index_i64(id: i64, n: usize) -> usize {
+    if n <= 1 {
+        return 0;
+    }
+    // Mix bits (ObjectId low 4 bits are the tag) before masking.
+    let x = (id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    ((x >> 32) as usize) & (n - 1)
+}
+
+#[inline]
+fn shard_index_key(k: &TermKey, n: usize) -> usize {
+    if n <= 1 {
+        return 0;
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    k.hash(&mut h);
+    (h.finish() as usize) & (n - 1)
+}
+
 /// The shared `id → term` cache of one database, used by every reader. Terms are
-/// immutable and never deleted, so entries never go stale.
+/// immutable and never deleted, so entries never go stale. Sharded behind `RwLock`
+/// so concurrent reader threads never serialize on a single mutex.
 ///
 /// # Example
 ///
@@ -26,58 +84,118 @@ use crate::result::{ExecStats, ResultValue};
 /// assert!(cache.is_empty());
 /// assert_eq!(cache.capacity(), 8);
 /// ```
+// @tg: implements:: [[openspec:sql-execution#Concurrent shared term and encoding caches]] {since: "2026-12-05"}
 #[derive(Debug)]
 pub struct TermCache {
-    inner: Mutex<LruCache<i64, Value>>,
+    shards: Vec<RwLock<ShardMap<i64, Arc<Value>>>>,
+    capacity: usize,
 }
 
 impl TermCache {
     /// A cache holding at most `capacity` terms (at least 1).
     pub fn new(capacity: usize) -> TermCache {
-        TermCache {
-            inner: Mutex::new(LruCache::new(
-                NonZeroUsize::new(capacity.max(1)).expect("non-zero"),
-            )),
-        }
+        let capacity = capacity.max(1);
+        let n = if capacity >= SHARDS { SHARDS } else { 1 };
+        let base = capacity / n;
+        let rem = capacity % n;
+        let shards = (0..n)
+            .map(|i| RwLock::new(ShardMap::new(base + usize::from(i < rem))))
+            .collect();
+        TermCache { shards, capacity }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, LruCache<i64, Value>> {
-        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    fn shard(&self, raw: i64) -> &RwLock<ShardMap<i64, Arc<Value>>> {
+        &self.shards[shard_index_i64(raw, self.shards.len())]
     }
 
-    /// The cached term of `id` (marks it recently used).
+    /// The cached term of `id` (shared read lock only).
     pub fn get(&self, id: ObjectId) -> Option<Value> {
-        self.lock().get(&id.raw()).cloned()
+        let g = self
+            .shard(id.raw())
+            .read()
+            .unwrap_or_else(|p| p.into_inner());
+        g.map.get(&id.raw()).map(|v| (**v).clone())
     }
 
-    /// The cached term of `id` without touching the LRU order.
+    /// The cached term of `id` without touching eviction order.
     pub fn peek(&self, id: ObjectId) -> Option<Value> {
-        self.lock().peek(&id.raw()).cloned()
+        self.get(id)
     }
 
     /// Caches a committed term.
     pub fn put(&self, id: ObjectId, v: Value) {
-        self.lock().put(id.raw(), v);
+        let mut g = self
+            .shard(id.raw())
+            .write()
+            .unwrap_or_else(|p| p.into_inner());
+        g.put(id.raw(), Arc::new(v));
     }
 
     /// Number of cached terms.
     pub fn len(&self) -> usize {
-        self.lock().len()
+        self.shards
+            .iter()
+            .map(|s| s.read().unwrap_or_else(|p| p.into_inner()).map.len())
+            .sum()
     }
 
     /// True when empty.
     pub fn is_empty(&self) -> bool {
-        self.lock().is_empty()
+        self.shards
+            .iter()
+            .all(|s| s.read().unwrap_or_else(|p| p.into_inner()).map.is_empty())
     }
 
     /// True when `id` is cached.
     pub fn contains(&self, id: ObjectId) -> bool {
-        self.lock().contains(&id.raw())
+        self.shard(id.raw())
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .map
+            .contains_key(&id.raw())
     }
 
     /// The capacity.
     pub fn capacity(&self) -> usize {
-        self.lock().cap().get()
+        self.capacity
+    }
+}
+
+/// Sharded positive-only `TermKey → ObjectId` cache for committed reads.
+/// Never caches misses, because a concurrent writer may add new terms.
+#[derive(Debug)]
+pub(crate) struct EncodeCache {
+    shards: Vec<RwLock<ShardMap<TermKey, ObjectId>>>,
+}
+
+impl EncodeCache {
+    pub(crate) fn new(capacity: usize) -> EncodeCache {
+        let capacity = capacity.max(1);
+        let n = if capacity >= SHARDS { SHARDS } else { 1 };
+        let base = capacity / n;
+        let rem = capacity % n;
+        let shards = (0..n)
+            .map(|i| RwLock::new(ShardMap::new(base + usize::from(i < rem))))
+            .collect();
+        EncodeCache { shards }
+    }
+
+    pub(crate) fn get(&self, key: &TermKey) -> Option<ObjectId> {
+        let idx = shard_index_key(key, self.shards.len());
+        self.shards[idx]
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .map
+            .get(key)
+            .copied()
+    }
+
+    pub(crate) fn put(&self, key: TermKey, id: ObjectId) {
+        let idx = shard_index_key(&key, self.shards.len());
+        self.shards[idx]
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .put(key, id);
     }
 }
 

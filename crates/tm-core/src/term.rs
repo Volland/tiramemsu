@@ -5,11 +5,8 @@
 //! from failed or speculative transactions never leak. The read side
 //! ([`TermReader`]) only looks up, and caches `id -> term` in a shared LRU.
 
-use std::collections::HashMap;
-use std::num::NonZeroUsize;
-use std::sync::Mutex;
-
-use lru::LruCache;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, RwLock};
 
 use crate::codec::{self, Encoded, TermSpec};
 use crate::error::{Error, Position, Result};
@@ -398,21 +395,74 @@ fn unknown(id: ObjectId) -> Error {
     }
 }
 
-/// Read-side dictionary access: lookups only, with a shared `id -> term` LRU
-/// filled from committed rows.
+const READER_SHARDS: usize = 32;
+
+#[derive(Debug)]
+struct ReaderShard {
+    map: HashMap<i64, Arc<Term>>,
+    order: VecDeque<i64>,
+    cap: usize,
+}
+
+impl ReaderShard {
+    fn new(cap: usize) -> Self {
+        ReaderShard {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+            cap,
+        }
+    }
+
+    fn put(&mut self, id: i64, t: Arc<Term>) {
+        if self.cap == 0 {
+            return;
+        }
+        if let Some(slot) = self.map.get_mut(&id) {
+            *slot = t;
+            return;
+        }
+        while self.map.len() >= self.cap {
+            if let Some(old) = self.order.pop_front() {
+                self.map.remove(&old);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(id);
+        self.map.insert(id, t);
+    }
+}
+
+#[inline]
+fn reader_shard_idx(id: i64, n: usize) -> usize {
+    if n <= 1 {
+        return 0;
+    }
+    (((id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as usize) & (n - 1)
+}
+
+/// Read-side dictionary access: lookups only, with a sharded concurrent `id -> term`
+/// cache filled from committed rows.
 #[derive(Debug)]
 pub struct TermReader {
-    cache: Mutex<LruCache<i64, Term>>,
+    shards: Vec<RwLock<ReaderShard>>,
 }
 
 impl TermReader {
-    /// A reader whose LRU holds `capacity` terms.
+    /// A reader whose cache holds at most `capacity` terms.
     pub fn new(capacity: usize) -> TermReader {
-        TermReader {
-            cache: Mutex::new(LruCache::new(
-                NonZeroUsize::new(capacity.max(1)).expect("non-zero"),
-            )),
-        }
+        let capacity = capacity.max(1);
+        let n = if capacity >= READER_SHARDS {
+            READER_SHARDS
+        } else {
+            1
+        };
+        let base = capacity / n;
+        let rem = capacity % n;
+        let shards = (0..n)
+            .map(|i| RwLock::new(ReaderShard::new(base + usize::from(i < rem))))
+            .collect();
+        TermReader { shards }
     }
 
     /// Encodes a value for a read: lookup only, never inserts.
@@ -448,13 +498,23 @@ impl TermReader {
 
     fn term(&self, exec: &mut dyn Executor, id: i64, use_cache: bool) -> Result<Option<Term>> {
         if use_cache {
-            if let Some(t) = self.cache.lock().expect("term cache").get(&id) {
-                return Ok(Some(t.clone()));
+            let idx = reader_shard_idx(id, self.shards.len());
+            if let Some(t) = self.shards[idx]
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .map
+                .get(&id)
+            {
+                return Ok(Some((**t).clone()));
             }
         }
         let t = load_term(exec, id)?;
         if let (true, Some(t)) = (use_cache, &t) {
-            self.cache.lock().expect("term cache").put(id, t.clone());
+            let idx = reader_shard_idx(id, self.shards.len());
+            self.shards[idx]
+                .write()
+                .unwrap_or_else(|p| p.into_inner())
+                .put(id, Arc::new(t.clone()));
         }
         Ok(t)
     }
@@ -480,7 +540,10 @@ impl TermReader {
 
     /// Number of cached terms.
     pub fn cached(&self) -> usize {
-        self.cache.lock().expect("term cache").len()
+        self.shards
+            .iter()
+            .map(|s| s.read().unwrap_or_else(|p| p.into_inner()).map.len())
+            .sum()
     }
 }
 
