@@ -45,6 +45,8 @@ pub struct Planner<'e> {
     views: HashMap<View, Option<ResolvedView>>,
     consts: HashMap<String, Enc>,
     pred_multi: HashMap<i64, bool>,
+    any_volatile: Option<bool>,
+    volatile_keys: HashMap<i64, bool>,
     elide_all: bool,
     bound: VarSet,
     all_paths: Vec<PathPattern>,
@@ -108,6 +110,8 @@ impl<'e> Planner<'e> {
             views: HashMap::new(),
             consts: HashMap::new(),
             pred_multi: HashMap::new(),
+            any_volatile: None,
+            volatile_keys: HashMap::new(),
             elide_all: distinct_over_bgp(&q.root),
             bound: bound_by_non_paths(&q.root),
             all_paths: path_patterns(&q.root),
@@ -704,6 +708,27 @@ impl<'e> Planner<'e> {
             .collect()
     }
 
+    // @tg: implements:: [[openspec:sql-execution#Empty-volatile Cypher pattern simplification]] {since: "2026-12-05"}
+    fn has_volatile(&mut self, key: ObjectId) -> Result<bool> {
+        let any = match self.any_volatile {
+            Some(b) => b,
+            None => {
+                let b = self.src.has_any_volatile()?;
+                self.any_volatile = Some(b);
+                b
+            }
+        };
+        if !any {
+            return Ok(false);
+        }
+        if let Some(&b) = self.volatile_keys.get(&key.raw()) {
+            return Ok(b);
+        }
+        let b = self.src.has_volatile(key)?;
+        self.volatile_keys.insert(key.raw(), b);
+        Ok(b)
+    }
+
     fn triple(&mut self, t: &TriplePattern) -> Result<Option<Node>> {
         if let TermOrVar::Const(Value::Iri(iri)) = &t.p {
             if let Some(vp) = VirtualPred::from_iri(iri) {
@@ -728,7 +753,9 @@ impl<'e> Planner<'e> {
             && t.eid.is_none();
         if volatile {
             if let PTerm::Id(pid) = p {
-                return Ok(Some(Node::Volatile(PVolatile { s, p: pid, o })));
+                if self.has_volatile(pid)? {
+                    return Ok(Some(Node::Volatile(PVolatile { s, p: pid, o })));
+                }
             }
         }
         // a provenance eid is bound but keeps the set semantics of an unbound one

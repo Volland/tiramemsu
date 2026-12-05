@@ -21,7 +21,8 @@ pub mod udf_fn;
 pub mod vector;
 pub mod virtual_pred;
 
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, RwLock};
 
 use tm_core::{Executor, Result};
 use tm_ir::validate::{output_vars, validate};
@@ -40,6 +41,44 @@ type Hook = Arc<dyn Fn() + Send + Sync>;
 
 /// The default [`QueryEngine::parallel_threshold`]: input rows of a join step.
 pub const DEFAULT_PARALLEL_THRESHOLD: usize = 4096;
+
+/// Cached bounded cardinality probes for SQLite BGP ordering under `Now + Unfiltered`,
+/// invalidated whenever `meta.last_t` advances.
+#[derive(Debug, Default)]
+pub(crate) struct CardCache {
+    last_t: i64,
+    counts: HashMap<(Option<i64>, Option<i64>, Option<i64>), u64>,
+}
+
+impl CardCache {
+    pub(crate) fn get(
+        &self,
+        last_t: i64,
+        key: (Option<i64>, Option<i64>, Option<i64>),
+    ) -> Option<u64> {
+        if self.last_t == last_t {
+            self.counts.get(&key).copied()
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn put(
+        &mut self,
+        last_t: i64,
+        key: (Option<i64>, Option<i64>, Option<i64>),
+        val: u64,
+    ) {
+        if self.last_t != last_t {
+            self.counts.clear();
+            self.last_t = last_t;
+        }
+        if self.counts.len() >= 4096 {
+            self.counts.clear();
+        }
+        self.counts.insert(key, val);
+    }
+}
 
 /// The query engine of one database: native operators, planner options and the
 /// shared term cache.
@@ -70,6 +109,7 @@ pub struct QueryEngine {
     registry: OperatorRegistry,
     options: PlannerOptions,
     cache: TermCache,
+    card_cache: RwLock<CardCache>,
     hook: Mutex<Option<Hook>>,
     parallel_threshold: usize,
     datalog: Option<Arc<dyn datalog::DatalogProvider>>,
@@ -96,6 +136,7 @@ impl QueryEngine {
             registry,
             options,
             cache: TermCache::new(term_cache_capacity),
+            card_cache: RwLock::new(CardCache::default()),
             hook: Mutex::new(None),
             parallel_threshold: DEFAULT_PARALLEL_THRESHOLD,
             datalog: None,
@@ -199,6 +240,10 @@ impl QueryEngine {
     /// The shared term cache.
     pub fn term_cache(&self) -> &TermCache {
         &self.cache
+    }
+
+    pub(crate) fn card_cache(&self) -> &RwLock<CardCache> {
+        &self.card_cache
     }
 
     /// The registered native operators.

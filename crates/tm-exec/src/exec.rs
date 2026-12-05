@@ -3,18 +3,20 @@
 //! one snapshot. The caller opens the read transaction on a reader (or runs on
 //! the writer inside a speculation's savepoint).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
-use tm_core::{budget, Executor, Result, SqlValue, Value};
+use tm_core::{budget, Executor, Result, SqlValue, ValidSel, Value};
 use tm_ir::{IrQuery, Var};
 
 use crate::decode::{CacheMode, Decoder, ExecLoad};
 use crate::lftj::LftjPattern;
 use crate::plan::analyze::Dom;
 use crate::plan::normalize::Planner;
-use crate::plan::{Cell, Node, PValues};
+use crate::plan::{Cell, Node, PTerm, PTriple, PValues};
 use crate::result::{Explain, QueryResult, RegionInfo, RegionKind, ResultValue};
-use crate::sqlgen::Gen;
+use crate::scan::{view_predicates, ResolvedTx};
+use crate::sqlgen::{Gen, ParamAlloc};
 use crate::QueryEngine;
 
 /// A validated query with its parameters bound, ready to run on any connection.
@@ -74,7 +76,86 @@ fn constant_rows(node: &Node) -> Option<(PValues, Option<Vec<Var>>)> {
     }
 }
 
-fn plan(engine: &QueryEngine, exec: &mut dyn Executor, p: &Prepared) -> Result<Planned> {
+/// Maximum rows counted by a bounded SQLite cardinality probe for BGP ordering.
+const SQL_PROBE_CAP: i64 = 512;
+
+fn probe_triple_card(
+    engine: &QueryEngine,
+    exec: &mut dyn Executor,
+    t: &PTriple,
+    use_shared_cache: bool,
+    last_t_slot: &mut Option<i64>,
+) -> Result<u64> {
+    let key = (
+        match t.s {
+            PTerm::Id(id) => Some(id.raw()),
+            PTerm::Var(_) => None,
+        },
+        match t.p {
+            PTerm::Id(id) => Some(id.raw()),
+            PTerm::Var(_) => None,
+        },
+        match t.o {
+            PTerm::Id(id) => Some(id.raw()),
+            PTerm::Var(_) => None,
+        },
+    );
+    let cacheable = use_shared_cache
+        && t.view.tx == ResolvedTx::Now
+        && t.view.valid == ValidSel::Unfiltered;
+    if cacheable {
+        let lt = match *last_t_slot {
+            Some(v) => v,
+            None => {
+                let v = exec
+                    .query_i64("SELECT coalesce(max(t), 0) FROM tx", &[])?
+                    .unwrap_or(0);
+                *last_t_slot = Some(v);
+                v
+            }
+        };
+        if let Ok(guard) = engine.card_cache().read() {
+            if let Some(c) = guard.get(lt, key) {
+                return Ok(c);
+            }
+        }
+    }
+    let mut params = ParamAlloc::default();
+    let mut conds = Vec::new();
+    for (col, v) in [("s", key.0), ("p", key.1), ("o", key.2)] {
+        if let Some(id) = v {
+            let ph = params.push(SqlValue::Integer(id));
+            conds.push(format!("t.{col} = +{ph}"));
+        }
+    }
+    conds.extend(view_predicates("t", &t.view, &mut params));
+    let lim = params.push(SqlValue::Integer(SQL_PROBE_CAP));
+    let where_sql = if conds.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", conds.join(" AND "))
+    };
+    let sql = format!("SELECT count(*) FROM (SELECT 1 FROM triple AS t{where_sql} LIMIT {lim})");
+    let count = exec
+        .query_i64(&sql, params.values())?
+        .unwrap_or(0)
+        .max(0) as u64;
+    if cacheable {
+        if let Some(lt) = *last_t_slot {
+            if let Ok(mut guard) = engine.card_cache().write() {
+                guard.put(lt, key, count);
+            }
+        }
+    }
+    Ok(count)
+}
+
+fn plan(
+    engine: &QueryEngine,
+    exec: &mut dyn Executor,
+    p: &Prepared,
+    cache_mode: CacheMode,
+) -> Result<Planned> {
     let (node, synthetic) = {
         let mut planner = Planner::new(&mut *exec, &p.query);
         let node = planner.plan(&p.query.root)?;
@@ -94,10 +175,21 @@ fn plan(engine: &QueryEngine, exec: &mut dyn Executor, p: &Prepared) -> Result<P
             synthetic,
         });
     }
-    // the LFTJ estimate reads the same snapshot as planning
-    let mut estimate = |ps: &[LftjPattern], cap: u64| crate::lftj::estimate(&mut *exec, ps, cap);
+    // Both estimators read the same snapshot as planning.
+    let exec_cell = RefCell::new(&mut *exec);
+    let use_shared = cache_mode == CacheMode::Shared;
+    let mut last_t_slot: Option<i64> = None;
+    let mut estimate = |ps: &[LftjPattern], cap: u64| {
+        let mut e = exec_cell.borrow_mut();
+        crate::lftj::estimate(&mut **e, ps, cap)
+    };
+    let mut card_estimate = |t: &PTriple| {
+        let mut e = exec_cell.borrow_mut();
+        probe_triple_card(engine, &mut **e, t, use_shared, &mut last_t_slot)
+    };
     let mut gen = Gen::new(p.query.semantics, &engine.registry, &engine.options);
     gen.estimator = Some(&mut estimate);
+    gen.card_estimator = Some(&mut card_estimate);
     gen.set_synthetic(&synthetic);
     let (sql, doms) = gen.root(&node, &p.columns)?;
     Ok(Planned {
@@ -114,7 +206,7 @@ fn plan(engine: &QueryEngine, exec: &mut dyn Executor, p: &Prepared) -> Result<P
 /// Plans, runs and decodes a prepared query.
 pub fn run(engine: &QueryEngine, ctx: ExecContext<'_>, p: &Prepared) -> Result<QueryResult> {
     let exec = ctx.exec;
-    let planned = plan(engine, &mut *exec, p)?;
+    let planned = plan(engine, &mut *exec, p, ctx.cache)?;
     let mut dec = Decoder::new(engine.term_cache(), ctx.cache, &planned.synthetic);
     let mut rows = Vec::new();
     // only an operation with a budget pays for counting decoded bytes
@@ -200,7 +292,7 @@ fn scan_target(detail: &str) -> Option<&str> {
 /// Explains a prepared query: routing, SQL, parameters and `EXPLAIN QUERY PLAN`
 /// with the real parameters bound. The query itself is never stepped.
 pub fn explain(engine: &QueryEngine, exec: &mut dyn Executor, p: &Prepared) -> Result<Explain> {
-    let planned = plan(engine, &mut *exec, p)?;
+    let planned = plan(engine, &mut *exec, p, CacheMode::Scoped)?;
     let Body::Sql { sql, params, .. } = planned.body else {
         return Ok(Explain {
             regions: planned.regions,

@@ -10,7 +10,7 @@ use super::{Col, Gen, IsoPat, Item, Rel, Select};
 use crate::plan::analyze::is_cyclic;
 use crate::plan::analyze::{Dom, VClass};
 use crate::plan::route::{lftj_route, route_bgp};
-use crate::plan::{Cell, Node, PAgg, PExpr, PTerm, PValues};
+use crate::plan::{Cell, Node, PAgg, PExpr, PTerm, PTriple, PValues};
 use crate::result::{RegionKind, RouteNote};
 
 fn leaf(n: &Node) -> bool {
@@ -76,6 +76,105 @@ fn cycle_through_optional(left: &Node, right: &Node) -> bool {
     }
     l.extend(r);
     cyclic(&l)
+}
+
+/// Fast skip for 2-pattern subject-anchored chains like `(u1, p1, ?m) . (?m, p2, ?o2)`,
+/// where SQLite under QPSG already selects the `(s, p)` index seek first with zero probes.
+fn is_simple_subject_two_hop(triples: &[&PTriple]) -> bool {
+    if triples.len() != 2 {
+        return false;
+    }
+    let anchored = |t: &PTriple| {
+        matches!(t.s, PTerm::Id(_)) && (matches!(t.p, PTerm::Id(_)) || matches!(t.o, PTerm::Id(_)))
+    };
+    let (a, b) = (anchored(triples[0]), anchored(triples[1]));
+    a ^ b
+}
+
+/// Greedy-from-every-first-pattern join order over triple patterns from bounded
+/// cardinality estimates, mirroring `tm-native`'s `Bgp::order`.
+// @tg: implements:: [[openspec:sql-execution#Join order from statistics]] {since: "2026-12-05"}
+fn choose_bgp_order(triples: &[&PTriple], cards: &[u64]) -> Vec<usize> {
+    let n = triples.len();
+    let var_sets: Vec<Vec<Var>> = triples
+        .iter()
+        .map(|t| {
+            let mut vs = Vec::new();
+            for p in [&t.s, &t.p, &t.o] {
+                if let PTerm::Var(v) = p {
+                    if !vs.contains(v) {
+                        vs.push(v.clone());
+                    }
+                }
+            }
+            if let Some(e) = &t.eid {
+                if !vs.contains(e) {
+                    vs.push(e.clone());
+                }
+            }
+            vs
+        })
+        .collect();
+
+    let step_est = |i: usize, bound: &BTreeSet<Var>| -> f64 {
+        let mut est = cards[i].max(1) as f64;
+        let t = triples[i];
+        let s_bound = matches!(&t.s, PTerm::Var(v) if bound.contains(v));
+        let o_bound = matches!(&t.o, PTerm::Var(v) if bound.contains(v));
+        let p_bound = matches!(&t.p, PTerm::Var(v) if bound.contains(v));
+        let e_bound = t.eid.as_ref().is_some_and(|e| bound.contains(e));
+        if e_bound {
+            return 1.0;
+        }
+        let factor = (cards[i].max(1) as f64).sqrt().max(2.0);
+        if s_bound {
+            est /= factor * 1.5;
+        }
+        if o_bound {
+            est /= factor;
+        }
+        if p_bound {
+            est /= factor;
+        }
+        est.max(0.01)
+    };
+
+    let mut best: Option<(f64, Vec<usize>)> = None;
+    for first in 0..n {
+        let mut bound: BTreeSet<Var> = BTreeSet::new();
+        let mut done = vec![false; n];
+        let mut order = Vec::with_capacity(n);
+        let mut rows = 1.0f64;
+        let mut cost = 0.0f64;
+        for step in 0..n {
+            let connected = |i: usize, b: &BTreeSet<Var>| var_sets[i].iter().any(|v| b.contains(v));
+            let any_conn = (0..n).any(|i| !done[i] && connected(i, &bound));
+            let next = if step == 0 {
+                first
+            } else {
+                (0..n)
+                    .filter(|i| !done[*i])
+                    .filter(|i| !any_conn || connected(*i, &bound))
+                    .min_by(|a, b| {
+                        step_est(*a, &bound)
+                            .partial_cmp(&step_est(*b, &bound))
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .expect("a pattern left")
+            };
+            rows *= step_est(next, &bound);
+            cost += rows;
+            done[next] = true;
+            for v in &var_sets[next] {
+                bound.insert(v.clone());
+            }
+            order.push(next);
+        }
+        if best.as_ref().is_none_or(|(c, _)| cost < *c) {
+            best = Some((cost, order));
+        }
+    }
+    best.map(|(_, o)| o).unwrap_or_else(|| (0..n).collect())
 }
 
 impl Gen<'_> {
@@ -208,10 +307,42 @@ impl Gen<'_> {
         }
         let mut acc = Rel::default();
         let r: Result<()> = (|| {
+            let mut triple_nodes: Vec<&PTriple> = Vec::new();
+            let mut all_leading_triples = true;
             for n in inputs {
                 if !matches!(n, Node::Virtual(_) | Node::Path(_)) {
+                    if let Node::Triple(t) = n {
+                        if all_leading_triples {
+                            triple_nodes.push(t);
+                        }
+                    } else {
+                        all_leading_triples = false;
+                    }
                     let r = self.compile(n)?;
                     self.merge(&mut acc, r, null_safe)?;
+                }
+            }
+            // Order leading triple patterns via statistics-driven CROSS JOIN while
+            // keeping original aliases (`t0..tN`) and deterministic parameters.
+            if all_leading_triples
+                && triple_nodes.len() >= 2
+                && acc.items.len() == triple_nodes.len()
+                && acc.items.iter().all(|it| it.on.is_none())
+                && !is_simple_subject_two_hop(&triple_nodes)
+            {
+                if let Some(est) = self.card_estimator.as_deref_mut() {
+                    let mut cards = Vec::with_capacity(triple_nodes.len());
+                    for t in &triple_nodes {
+                        cards.push(est(t)?);
+                    }
+                    let min_c = cards.iter().copied().min().unwrap_or(0);
+                    let max_c = cards.iter().copied().max().unwrap_or(0);
+                    if min_c < max_c {
+                        let order = choose_bgp_order(&triple_nodes, &cards);
+                        let old = std::mem::take(&mut acc.items);
+                        acc.items = order.into_iter().map(|i| old[i].clone()).collect();
+                        acc.ordered = true;
+                    }
                 }
             }
             for n in inputs {

@@ -114,6 +114,13 @@ impl RusqliteHost {
         let conn = Connection::open_with_flags(path, flags).map_err(map_err)?;
         conn.busy_timeout(opts.busy_timeout).map_err(map_err)?;
         conn.set_prepared_statement_cache_capacity(256);
+        // Disable per-bind STAT4 re-preparation (`sqlite3Reprepare`); tm-exec orders
+        // multi-pattern BGPs from statistics via CROSS JOIN while keeping all data bound.
+        // @tg: implements:: [[openspec:sql-execution#Per-bind re-preparation avoidance on SQLite]] {since: "2026-12-05"}
+        let _ = conn.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG,
+            true,
+        );
         register::register_defaults(&conn).map_err(map_err)?;
         if let Some(f) = &self.register {
             f(&conn).map_err(map_err)?;

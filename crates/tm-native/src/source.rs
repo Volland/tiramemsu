@@ -26,6 +26,18 @@ impl PlanSource for StoreSource<'_> {
     fn pred_multi(&mut self, p: ObjectId) -> Result<bool> {
         self.0.pred_multi(p.raw())
     }
+
+    fn has_any_volatile(&mut self) -> Result<bool> {
+        Ok(!self.0.volatile_all()?.is_empty())
+    }
+
+    fn has_volatile(&mut self, key: ObjectId) -> Result<bool> {
+        Ok(self
+            .0
+            .volatile_all()?
+            .iter()
+            .any(|(_, k, _)| *k == key.raw()))
+    }
 }
 
 /// [`TermLoad`] on a snapshot.

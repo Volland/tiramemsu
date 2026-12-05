@@ -21,9 +21,13 @@ use crate::error::unsupported;
 use crate::native::{OperatorRegistry, PlannerOptions};
 use crate::plan::analyze::{Dom, VClass};
 use crate::plan::route::Estimator;
-use crate::plan::Node;
+use crate::plan::{Node, PTriple};
 use crate::result::{RegionInfo, RegionKind, RouteNote};
 use crate::scan::ResolvedView;
+
+/// Estimates the bounded cardinality of a single triple pattern on the planning
+/// snapshot, used to choose selective `CROSS JOIN` orders when SQLite QPSG is on.
+pub type CardEstimator<'a> = dyn FnMut(&PTriple) -> Result<u64> + 'a;
 
 /// Positional parameters of the statement being generated.
 #[derive(Clone, Debug, Default)]
@@ -117,6 +121,9 @@ pub struct Rel {
     pub cols: Vec<(Var, Col)>,
     /// Relationship patterns (isomorphism).
     pub iso: Vec<IsoPat>,
+    /// When true, inner FROM items emit `CROSS JOIN` so SQLite preserves the
+    /// statistics-chosen join order under QPSG.
+    pub ordered: bool,
 }
 
 impl Rel {
@@ -172,6 +179,8 @@ pub struct Gen<'a> {
     /// The estimate of the LFTJ routing policy, reading the planning snapshot
     /// (`None`: no estimate, so a positive `min_rows_estimate` keeps SQL).
     pub estimator: Option<&'a mut Estimator<'a>>,
+    /// Bounded cardinality estimator for statistics-driven SQL BGP ordering.
+    pub card_estimator: Option<&'a mut CardEstimator<'a>>,
 }
 
 impl<'a> Gen<'a> {
@@ -187,6 +196,7 @@ impl<'a> Gen<'a> {
             opts,
             synthetic: Vec::new(),
             estimator: None,
+            card_estimator: None,
         }
     }
 
@@ -291,7 +301,7 @@ impl<'a> Gen<'a> {
             match &it.on {
                 None if i == 0 => s.push_str(&it.sql),
                 None => {
-                    s.push_str(", ");
+                    s.push_str(if rel.ordered { " CROSS JOIN " } else { ", " });
                     s.push_str(&it.sql);
                 }
                 Some(on) => {
@@ -390,6 +400,7 @@ impl<'a> Gen<'a> {
             conds: Vec::new(),
             cols,
             iso: Vec::new(),
+            ordered: false,
         }
     }
 

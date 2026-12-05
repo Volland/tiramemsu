@@ -275,3 +275,126 @@ fn external_sqlite_writer_invalidates_cached_writer_metadata() {
         "expected UniqueViolation after external writer updated schema, got {err:?}"
     );
 }
+
+// @tg: verifies:: [[openspec:sql-execution#Empty-volatile Cypher pattern simplification#Cypher property query with no volatile rows compiles without UNION ALL]] {since: "2026-12-05", level: integration}
+#[test]
+fn cypher_property_with_no_volatile_compiles_without_union_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path().join("cypher_novol.db"), OpenOptions::default()).unwrap();
+    db.transact(TxOptions::default(), |tx| {
+        tx.assert(
+            Value::iri(v("u7")),
+            Value::iri(v("name")),
+            Value::str("User 7"),
+            Valid::ALWAYS,
+        )?;
+        tx.assert(
+            Value::iri(v("u7")),
+            Value::iri(v("follows")),
+            Value::iri(v("u8")),
+            Valid::ALWAYS,
+        )?;
+        tx.assert(
+            Value::iri(v("u8")),
+            Value::iri(v("name")),
+            Value::str("User 8"),
+            Valid::ALWAYS,
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    let b = tiramemsu::ir::builder::IrBuilder::cypher();
+    let mut t1 = b.triple("?u", "v:name", "\"User 7\"");
+    if let tiramemsu::ir::Op::Triple(ref mut tp) = t1 {
+        tp.include_volatile = true;
+    }
+    let t2 = b.triple("?u", "v:follows", "?f");
+    let mut t3 = b.triple("?f", "v:name", "?fn");
+    if let tiramemsu::ir::Op::Triple(ref mut tp) = t3 {
+        tp.include_volatile = true;
+    }
+    let ir_q = b.query(tiramemsu::ir::Op::join(vec![t1, t2, t3]).project(&["fn"]));
+    let ex = db.now().explain_ir(&ir_q, &tiramemsu::ir::Params::new()).unwrap();
+    let sql = ex.sql.as_deref().unwrap_or("");
+    assert!(
+        !sql.contains("UNION ALL"),
+        "expected no UNION ALL over empty volatile table, got SQL:\n{sql}"
+    );
+    let q = "MATCH (u {name: 'User 7'})-[:follows]->(f) RETURN f.name AS f";
+    let rows = db.now().cypher(q, &Default::default()).unwrap();
+    assert_eq!(rows.rows.len(), 1);
+}
+
+// @tg: verifies:: [[openspec:sql-execution#Empty-volatile Cypher pattern simplification#Cypher property query still resolves volatile fallback when present]] {since: "2026-12-05", level: integration}
+#[test]
+fn cypher_property_resolves_volatile_fallback_when_present() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path().join("cypher_vol.db"), OpenOptions::default()).unwrap();
+    db.transact(TxOptions::default(), |tx| {
+        tx.assert(
+            Value::iri(v("u1")),
+            Value::iri(v("follows")),
+            Value::iri(v("u2")),
+            Valid::ALWAYS,
+        )?;
+        tx.set_volatile(Value::iri(v("u2")), Value::iri(v("name")), Value::str("VolUser"))?;
+        Ok(())
+    })
+    .unwrap();
+
+    let q = "MATCH (u)-[:follows]->(f) RETURN f.name AS name";
+    let res = db.now().cypher(q, &Default::default()).unwrap();
+    assert_eq!(res.rows.len(), 1);
+    assert_eq!(res.rows[0][0], tiramemsu::CypherValue::String("VolUser".into()));
+
+    // Asserting a live statement shadows the volatile value.
+    db.transact(TxOptions::default(), |tx| {
+        tx.assert(
+            Value::iri(v("u2")),
+            Value::iri(v("name")),
+            Value::str("StoredUser"),
+            Valid::ALWAYS,
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let res2 = db.now().cypher(q, &Default::default()).unwrap();
+    assert_eq!(res2.rows.len(), 1);
+    assert_eq!(res2.rows[0][0], tiramemsu::CypherValue::String("StoredUser".into()));
+}
+
+// @tg: verifies:: [[openspec:sql-execution#Per-bind re-preparation avoidance on SQLite#Repeated point and 2-hop queries reuse compiled bytecode]] {since: "2026-12-05", level: integration}
+#[test]
+fn repeated_point_and_two_hop_queries_keep_bound_params_and_exact_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path().join("qpsg.db"), OpenOptions::default()).unwrap();
+    db.transact(TxOptions::default(), |tx| {
+        for i in 0..100i64 {
+            let u = Value::iri(v(&format!("u{i}")));
+            let m = Value::iri(v(&format!("m{i}")));
+            let o = Value::iri(v(&format!("o{i}")));
+            tx.assert(&u, Value::iri(v("follows")), &m, Valid::ALWAYS)?;
+            tx.assert(&m, Value::iri(v("likes")), &o, Valid::ALWAYS)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    db.optimize().unwrap();
+
+    for i in 0..100i64 {
+        let q = format!(
+            "SELECT ?o WHERE {{ <{}> <{}> ?m . ?m <{}> ?o }}",
+            v(&format!("u{i}")),
+            v("follows"),
+            v("likes")
+        );
+        if i == 0 {
+            let ex = db.now().explain_sparql(&q).unwrap();
+            let sql = ex.sql.as_deref().unwrap();
+            assert!(!sql.contains("u0") && !sql.contains("follows"));
+        }
+        let res = db.now().sparql(&q).unwrap();
+        assert_eq!(res.solutions().unwrap().rows.len(), 1);
+    }
+}

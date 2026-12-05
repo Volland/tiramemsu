@@ -18,9 +18,10 @@ use crate::result::RouteNote;
 use crate::scan::ResolvedView;
 use crate::virtual_pred::VirtualPred;
 
-/// The data a planner reads: constant encoding, instant resolution and
-/// `pred_multi`. The SQL path reads them on the executing connection
-/// ([`ExecSource`]); the native runner reads them from a storage-trait snapshot.
+/// The data a planner reads: constant encoding, instant resolution,
+/// `pred_multi` and volatile presence. The SQL path reads them on the executing
+/// connection ([`ExecSource`]); the native runner reads them from a storage-trait
+/// snapshot.
 pub trait PlanSource {
     /// The ObjectId of a value (lookup only, never inserts).
     fn encode(&mut self, v: &Value) -> Result<Option<ObjectId>>;
@@ -28,6 +29,14 @@ pub trait PlanSource {
     fn instant_to_t(&mut self, ms: i64) -> Result<u64>;
     /// True when `p` is recorded in `pred_multi`.
     fn pred_multi(&mut self, p: ObjectId) -> Result<bool>;
+    /// True when the `volatile` table holds at least one row.
+    fn has_any_volatile(&mut self) -> Result<bool> {
+        Ok(true)
+    }
+    /// True when the `volatile` table holds at least one row for `key`.
+    fn has_volatile(&mut self, _key: ObjectId) -> Result<bool> {
+        Ok(true)
+    }
 }
 
 /// A [`PlanSource`] on a SQL connection.
@@ -55,6 +64,23 @@ impl PlanSource for ExecSource<'_> {
             .query_i64(
                 "SELECT 1 FROM pred_multi WHERE p = ?1",
                 &[SqlValue::Integer(p.raw())],
+            )?
+            .is_some())
+    }
+
+    fn has_any_volatile(&mut self) -> Result<bool> {
+        Ok(self
+            .0
+            .query_i64("SELECT 1 FROM volatile LIMIT 1", &[])?
+            .is_some())
+    }
+
+    fn has_volatile(&mut self, key: ObjectId) -> Result<bool> {
+        Ok(self
+            .0
+            .query_i64(
+                "SELECT 1 FROM volatile WHERE key = ?1 LIMIT 1",
+                &[SqlValue::Integer(key.raw())],
             )?
             .is_some())
     }
