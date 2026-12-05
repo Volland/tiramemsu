@@ -90,19 +90,90 @@ pub fn split_statements(sql: &str) -> Vec<String> {
     out
 }
 
-/// Sets the per-connection pragmas of a writer connection.
-pub fn configure_writer(exec: &mut dyn Executor) -> Result<()> {
-    exec.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA recursive_triggers = ON;")
+/// Default SQLite writer page cache size in bytes (64 MiB).
+pub const DEFAULT_SQLITE_CACHE_SIZE: usize = 64 << 20;
+
+/// Default SQLite reader memory-mapped I/O window in bytes (256 MiB).
+pub const DEFAULT_SQLITE_MMAP_SIZE: usize = 256 << 20;
+
+/// Connection-level SQLite memory and I/O tuning pragmas.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct SqliteTuning {
+    /// Writer page cache size in bytes (`PRAGMA cache_size = -KiB`; 0 leaves SQLite default).
+    pub cache_size: usize,
+    /// Reader `PRAGMA mmap_size` in bytes on native hosts with `reader_pool` (0 disables mmap).
+    pub mmap_size: usize,
+    /// Optional `PRAGMA wal_autocheckpoint` frame count on the writer (`None` leaves SQLite default).
+    pub wal_autocheckpoint: Option<u32>,
 }
 
-/// Sets the per-connection pragmas of a read-only connection.
+impl Default for SqliteTuning {
+    fn default() -> Self {
+        SqliteTuning {
+            cache_size: DEFAULT_SQLITE_CACHE_SIZE,
+            mmap_size: DEFAULT_SQLITE_MMAP_SIZE,
+            wal_autocheckpoint: None,
+        }
+    }
+}
+
+/// Sets the per-connection pragmas of a writer connection with default tuning.
+pub fn configure_writer(exec: &mut dyn Executor) -> Result<()> {
+    configure_writer_with(exec, &SqliteTuning::default())
+}
+
+/// Sets the per-connection pragmas of a writer connection with explicit tuning.
+// @tg: implements:: [[openspec:storage-format#SQLite memory and I/O connection tuning]] {since: "2026-12-05"}
+pub fn configure_writer_with(exec: &mut dyn Executor, tuning: &SqliteTuning) -> Result<()> {
+    let mut sql = String::from(
+        "PRAGMA synchronous = NORMAL; PRAGMA recursive_triggers = ON; PRAGMA temp_store = MEMORY;",
+    );
+    if tuning.cache_size > 0 {
+        let kib = (tuning.cache_size / 1024).max(1);
+        sql.push_str(&format!(" PRAGMA cache_size = -{kib};"));
+    }
+    if let Some(pages) = tuning.wal_autocheckpoint {
+        sql.push_str(&format!(" PRAGMA wal_autocheckpoint = {pages};"));
+    }
+    exec.execute_batch(&sql)
+}
+
+/// Sets the per-connection pragmas of a read-only connection with default tuning.
 pub fn configure_reader(exec: &mut dyn Executor) -> Result<()> {
-    exec.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA recursive_triggers = ON;")
+    configure_reader_with(exec, &SqliteTuning::default())
+}
+
+/// Sets the per-connection pragmas of a read-only connection with explicit tuning.
+pub fn configure_reader_with(exec: &mut dyn Executor, tuning: &SqliteTuning) -> Result<()> {
+    let mut sql = String::from(
+        "PRAGMA synchronous = NORMAL; PRAGMA recursive_triggers = ON; PRAGMA temp_store = MEMORY; PRAGMA query_only = ON;",
+    );
+    if tuning.mmap_size > 0 && exec.capabilities().reader_pool {
+        sql.push_str(&format!(" PRAGMA mmap_size = {};", tuning.mmap_size));
+    }
+    exec.execute_batch(&sql)
 }
 
 /// Opens (creating or migrating) the database at `path` and returns the writer.
 pub fn open(host: &dyn Host, path: &Path, opts: &HostOptions) -> Result<Box<dyn Executor>> {
-    open_with(host, path, opts, migrate::MIGRATIONS, FORMAT_VERSION)
+    open_with_tuning(
+        host,
+        path,
+        opts,
+        &SqliteTuning::default(),
+        migrate::MIGRATIONS,
+        FORMAT_VERSION,
+    )
+}
+
+/// [`open`] with explicit SQLite connection tuning.
+pub fn open_tuned(
+    host: &dyn Host,
+    path: &Path,
+    opts: &HostOptions,
+    tuning: &SqliteTuning,
+) -> Result<Box<dyn Executor>> {
+    open_with_tuning(host, path, opts, tuning, migrate::MIGRATIONS, FORMAT_VERSION)
 }
 
 /// [`open`] with an explicit migration list and supported version (tests only).
@@ -114,8 +185,26 @@ pub fn open_with(
     migrations: &[migrate::Migration],
     supported: i64,
 ) -> Result<Box<dyn Executor>> {
+    open_with_tuning(
+        host,
+        path,
+        opts,
+        &SqliteTuning::default(),
+        migrations,
+        supported,
+    )
+}
+
+fn open_with_tuning(
+    host: &dyn Host,
+    path: &Path,
+    opts: &HostOptions,
+    tuning: &SqliteTuning,
+    migrations: &[migrate::Migration],
+    supported: i64,
+) -> Result<Box<dyn Executor>> {
     let mut exec = host.open_writer(path, opts)?;
-    configure_writer(exec.as_mut())?;
+    configure_writer_with(exec.as_mut(), tuning)?;
     exec.begin_immediate()?;
     match init_or_check(exec.as_mut(), path, migrations, supported) {
         Ok(()) => exec.commit()?,

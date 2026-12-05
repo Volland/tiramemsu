@@ -311,9 +311,7 @@ unsafe impl VTabCursor for FnCursor<'_> {
                         } else {
                             format!("{prefix} {msg}")
                         };
-                        if let Ok(mut s) = slot.lock() {
-                            *s = Some(err);
-                        }
+                        slot.set(err);
                         return Err(rusqlite::Error::ModuleError(msg));
                     }
                 }

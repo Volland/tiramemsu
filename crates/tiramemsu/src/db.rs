@@ -89,9 +89,15 @@ pub struct OpenOptions {
     pub busy_timeout: Duration,
     /// Size of the term caches (default 16 384).
     pub term_cache_capacity: usize,
-    /// Run `PRAGMA optimize` every this many commits, and after a commit that
-    /// inserted at least this many statements (default 1000).
+    /// Minimum mutated statements between automatic `ANALYZE` runs (and after
+    /// bulk loads; default 1000).
     pub optimize_every: u64,
+    /// SQLite only: writer page cache size in bytes (default 64 MiB; 0 leaves SQLite default).
+    pub sqlite_cache_size: usize,
+    /// SQLite only: reader `PRAGMA mmap_size` in bytes on native hosts (default 256 MiB; 0 disables mmap).
+    pub sqlite_mmap_size: usize,
+    /// SQLite only: optional `PRAGMA wal_autocheckpoint` page count (`None` leaves SQLite default).
+    pub sqlite_wal_autocheckpoint: Option<u32>,
     #[cfg(feature = "exec")]
     /// Query planner options (default: SQL routing, LFTJ off). Setting
     /// `planner.lftj.enabled` installs the native cyclic-join operator
@@ -168,6 +174,9 @@ impl Default for OpenOptions {
             busy_timeout: Duration::from_secs(5),
             term_cache_capacity: 16_384,
             optimize_every: 1000,
+            sqlite_cache_size: storage::DEFAULT_SQLITE_CACHE_SIZE,
+            sqlite_mmap_size: storage::DEFAULT_SQLITE_MMAP_SIZE,
+            sqlite_wal_autocheckpoint: None,
             #[cfg(feature = "exec")]
             planner: PlannerOptions::default(),
             #[cfg(feature = "exec")]
@@ -689,6 +698,11 @@ impl Db {
     fn open_sqlite(host: impl Host, path: &Path, opts: OpenOptions) -> Result<Db> {
         let engine = open_engine(&host, &opts)?;
 
+        let tuning = storage::SqliteTuning {
+            cache_size: opts.sqlite_cache_size,
+            mmap_size: opts.sqlite_mmap_size,
+            wal_autocheckpoint: opts.sqlite_wal_autocheckpoint,
+        };
         let mut store = Store::open(
             &host,
             path,
@@ -697,6 +711,9 @@ impl Db {
                 busy_timeout: opts.busy_timeout,
                 term_cache_capacity: opts.term_cache_capacity,
                 optimize_every: opts.optimize_every,
+                sqlite_cache_size: opts.sqlite_cache_size,
+                sqlite_mmap_size: opts.sqlite_mmap_size,
+                sqlite_wal_autocheckpoint: opts.sqlite_wal_autocheckpoint,
             },
         )?;
         let caps = store.capabilities();
@@ -722,7 +739,7 @@ impl Db {
             let mut readers = Vec::with_capacity(opts.readers);
             for _ in 0..opts.readers {
                 let mut r = host.open_reader(path, &hopts)?;
-                storage::configure_reader(r.as_mut())?;
+                storage::configure_reader_with(r.as_mut(), &tuning)?;
                 if let Some(e) = &engine {
                     e.install(r.as_mut())?;
                 }

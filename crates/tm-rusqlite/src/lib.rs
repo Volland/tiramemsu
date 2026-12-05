@@ -14,6 +14,7 @@ use rusqlite::{Connection, OpenFlags};
 use std::panic::AssertUnwindSafe;
 
 use rusqlite::functions::FunctionFlags;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tm_core::{
     AggregateFunction, AggregateState, Capabilities, ConnTableFunction, Error, Executor, Host,
@@ -176,7 +177,39 @@ pub struct RusqliteExec {
 const INTERRUPT_EVERY_OPS: std::ffi::c_int = 1000;
 
 /// A per-connection slot for the typed error of a failed native table function.
-pub(crate) type ErrorSlot = Arc<Mutex<Option<Error>>>;
+/// Uses an atomic dirty flag so normal statements never acquire the mutex.
+#[derive(Clone, Default)]
+pub(crate) struct ErrorSlot(Arc<ErrorSlotInner>);
+
+#[derive(Default)]
+struct ErrorSlotInner {
+    dirty: AtomicBool,
+    err: Mutex<Option<Error>>,
+}
+
+impl ErrorSlot {
+    pub(crate) fn set(&self, err: Error) {
+        if let Ok(mut g) = self.0.err.lock() {
+            *g = Some(err);
+            self.0.dirty.store(true, Ordering::Release);
+        }
+    }
+
+    fn take(&self) -> Option<Error> {
+        if !self.0.dirty.swap(false, Ordering::AcqRel) {
+            return None;
+        }
+        self.0.err.lock().ok().and_then(|mut g| g.take())
+    }
+
+    fn clear(&self) {
+        if self.0.dirty.swap(false, Ordering::AcqRel) {
+            if let Ok(mut g) = self.0.err.lock() {
+                *g = None;
+            }
+        }
+    }
+}
 
 impl Drop for RusqliteExec {
     fn drop(&mut self) {
@@ -210,7 +243,7 @@ impl RusqliteExec {
     /// mapped SQLite error; an interrupt caused by the installed stop conditions
     /// becomes their typed error (`Cancelled`, `DeadlineExceeded`).
     fn fail(&self, e: rusqlite::Error) -> Error {
-        let typed = self.slot.lock().ok().and_then(|mut g| g.take());
+        let typed = self.slot.take();
         self.typed_interrupt(typed.unwrap_or_else(|| map_err(e)))
     }
 
@@ -224,9 +257,13 @@ impl RusqliteExec {
     }
 
     fn clear_slot(&self) {
-        if let Ok(mut g) = self.slot.lock() {
-            *g = None;
-        }
+        self.slot.clear();
+    }
+
+    fn exec_cached_empty(&mut self, sql: &str) -> Result<()> {
+        let mut st = self.conn.prepare_cached(sql).map_err(|e| self.fail(e))?;
+        st.execute([]).map_err(|e| self.fail(e))?;
+        Ok(())
     }
 
     /// The underlying connection (host-specific uses such as registration).
@@ -235,27 +272,32 @@ impl RusqliteExec {
     }
 }
 
-/// A bound parameter: a plain value or an integer array (`rarray`).
-enum Bind {
-    Val(RValue),
+/// A bound parameter: a borrowed value or an integer array (`rarray`).
+enum Bind<'a> {
+    Val(rusqlite::types::ValueRef<'a>),
     Arr(rusqlite::vtab::array::Array),
 }
 
-impl rusqlite::ToSql for Bind {
+impl rusqlite::ToSql for Bind<'_> {
     fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
         match self {
-            Bind::Val(v) => v.to_sql(),
+            Bind::Val(v) => Ok(rusqlite::types::ToSqlOutput::Borrowed(*v)),
             Bind::Arr(a) => a.to_sql(),
         }
     }
 }
 
-fn to_bind(v: &SqlValue) -> Bind {
+fn to_bind(v: &SqlValue) -> Bind<'_> {
+    use rusqlite::types::ValueRef;
     match v {
+        SqlValue::Null => Bind::Val(ValueRef::Null),
+        SqlValue::Integer(i) => Bind::Val(ValueRef::Integer(*i)),
+        SqlValue::Real(r) => Bind::Val(ValueRef::Real(*r)),
+        SqlValue::Text(s) => Bind::Val(ValueRef::Text(s.as_bytes())),
+        SqlValue::Blob(b) => Bind::Val(ValueRef::Blob(b.as_slice())),
         SqlValue::IntArray(xs) => Bind::Arr(std::rc::Rc::new(
             xs.iter().map(|x| RValue::Integer(*x)).collect(),
         )),
-        other => Bind::Val(to_rusqlite(other)),
     }
 }
 
@@ -289,12 +331,16 @@ impl Executor for RusqliteExec {
     fn execute(&mut self, sql: &str, params: &[SqlValue]) -> Result<usize> {
         self.clear_slot();
         let mut st = self.conn.prepare_cached(sql).map_err(|e| self.fail(e))?;
-        let mut rows = st
-            .query(rusqlite::params_from_iter(params.iter().map(to_bind)))
-            .map_err(|e| self.fail(e))?;
-        while rows.next().map_err(|e| self.fail(e))?.is_some() {}
-        drop(rows);
-        Ok(self.conn.changes() as usize)
+        let bound = rusqlite::params_from_iter(params.iter().map(to_bind));
+        if st.column_count() == 0 {
+            st.execute(bound).map_err(|e| self.fail(e))?;
+            Ok(self.conn.changes() as usize)
+        } else {
+            let mut rows = st.query(bound).map_err(|e| self.fail(e))?;
+            while rows.next().map_err(|e| self.fail(e))?.is_some() {}
+            drop(rows);
+            Ok(self.conn.changes() as usize)
+        }
     }
 
     fn query(
@@ -327,19 +373,19 @@ impl Executor for RusqliteExec {
     }
 
     fn begin_immediate(&mut self) -> Result<()> {
-        self.execute_batch("BEGIN IMMEDIATE")
+        self.exec_cached_empty("BEGIN IMMEDIATE")
     }
 
     fn begin_read(&mut self) -> Result<()> {
-        self.execute_batch("BEGIN DEFERRED")
+        self.exec_cached_empty("BEGIN DEFERRED")
     }
 
     fn commit(&mut self) -> Result<()> {
-        self.execute_batch("COMMIT")
+        self.exec_cached_empty("COMMIT")
     }
 
     fn rollback(&mut self) -> Result<()> {
-        self.execute_batch("ROLLBACK")
+        self.exec_cached_empty("ROLLBACK")
     }
 
     fn savepoint(&mut self, name: &str) -> Result<()> {

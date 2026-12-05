@@ -45,8 +45,14 @@ pub struct StoreOptions {
     pub busy_timeout: Duration,
     /// Size of the writer's committed term cache.
     pub term_cache_capacity: usize,
-    /// Run `PRAGMA optimize` every this many commits (and after bulk loads).
+    /// Minimum mutated statements between automatic `ANALYZE` runs (and after bulk loads).
     pub optimize_every: u64,
+    /// SQLite writer page cache size in bytes (default 64 MiB; 0 leaves SQLite default).
+    pub sqlite_cache_size: usize,
+    /// SQLite reader `mmap_size` in bytes on native hosts (default 256 MiB; 0 disables mmap).
+    pub sqlite_mmap_size: usize,
+    /// Optional SQLite `wal_autocheckpoint` page threshold (`None` leaves SQLite default).
+    pub sqlite_wal_autocheckpoint: Option<u32>,
 }
 
 impl Default for StoreOptions {
@@ -56,6 +62,9 @@ impl Default for StoreOptions {
             busy_timeout: Duration::from_secs(5),
             term_cache_capacity: 16_384,
             optimize_every: 1000,
+            sqlite_cache_size: storage::DEFAULT_SQLITE_CACHE_SIZE,
+            sqlite_mmap_size: storage::DEFAULT_SQLITE_MMAP_SIZE,
+            sqlite_wal_autocheckpoint: None,
         }
     }
 }
@@ -66,6 +75,9 @@ impl std::fmt::Debug for StoreOptions {
             .field("busy_timeout", &self.busy_timeout)
             .field("term_cache_capacity", &self.term_cache_capacity)
             .field("optimize_every", &self.optimize_every)
+            .field("sqlite_cache_size", &self.sqlite_cache_size)
+            .field("sqlite_mmap_size", &self.sqlite_mmap_size)
+            .field("sqlite_wal_autocheckpoint", &self.sqlite_wal_autocheckpoint)
             .finish()
     }
 }
@@ -99,12 +111,18 @@ impl Store {
     /// [`Error::ForeignFile`] when it is a SQLite file that is not a tiramemsu
     /// database, [`Error::Sqlite`] for host failures.
     pub fn open(host: &dyn Host, path: &Path, opts: StoreOptions) -> Result<Store> {
-        let exec = storage::open(
+        let tuning = storage::SqliteTuning {
+            cache_size: opts.sqlite_cache_size,
+            mmap_size: opts.sqlite_mmap_size,
+            wal_autocheckpoint: opts.sqlite_wal_autocheckpoint,
+        };
+        let exec = storage::open_tuned(
             host,
             path,
             &HostOptions {
                 busy_timeout: opts.busy_timeout,
             },
+            &tuning,
         )?;
         let mut store = Store::from_executor(exec, path, opts);
         if store.caps.fts5 {

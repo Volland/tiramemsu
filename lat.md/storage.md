@@ -1,5 +1,5 @@
 ---
-openspec: [redb-storage, durability-modes, backend-selection]
+openspec: [storage-format, redb-storage, durability-modes, backend-selection]
 ---
 # Storage
 
@@ -84,6 +84,8 @@ PRAGMA optimize = 0x10002;
 ```
 
 Format 1 reserves names for later milestones, so that no user migration clashes with them: tag 15 `SEALED` and the table `seal_key` (M6, [[time-model#Erasure]]), and the tables `term_fts` and `vec_*` (M7, [[roadmap#Milestones]]). Format 2 adds the `meta` rows `text_index` and `text_stale` of [[storage#Text Index]]; `term_fts` is created only when that index is built.
+
+Native connections also configure `PRAGMA temp_store = MEMORY`, a writer page cache (`OpenOptions::sqlite_cache_size`, default 64 MiB), `PRAGMA query_only = ON` and memory-mapped I/O (`OpenOptions::sqlite_mmap_size`, default 256 MiB) on pooled readers, and optional `wal_autocheckpoint` ([[crates/tm-core/src/storage/mod.rs#configure_writer_with]]).
 
 ## Triple Table
 
