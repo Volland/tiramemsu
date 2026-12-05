@@ -17,6 +17,7 @@ mod supersede;
 mod volatile;
 
 use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
@@ -133,12 +134,41 @@ impl std::fmt::Debug for EngineOptions {
     }
 }
 
+/// Cached predicate metadata (immutable term id -> IRI classification).
+#[derive(Clone, Debug)]
+pub(crate) struct PredInfo {
+    pub(crate) iri: Arc<str>,
+    pub(crate) flag: Option<schema::Flag>,
+    pub(crate) is_lineage: bool,
+}
+
+/// Cross-transaction committed writer caches on [`Engine`].
+#[derive(Debug, Default)]
+struct WriterCache {
+    last_t: Option<i64>,
+    schema: HashMap<ObjectId, PredicateSchema>,
+    multi_seen: HashSet<ObjectId>,
+    in_graph: Option<Option<ObjectId>>,
+    pred_info: HashMap<ObjectId, PredInfo>,
+}
+
+/// Transaction-local overlay applied to [`WriterCache`] only after commit succeeds.
+struct CommitCache {
+    last_t: i64,
+    schema_cleared: bool,
+    schema_updates: HashMap<ObjectId, PredicateSchema>,
+    multi_added: Vec<ObjectId>,
+    in_graph: Option<Option<ObjectId>>,
+    pred_info_added: Vec<(ObjectId, PredInfo)>,
+}
+
 /// The writer side of a database on the storage traits. Not thread-safe by
 /// itself; a facade puts it behind a mutex, as it does `tm_core::Store`.
 // @tg: implements:: [[openspec:storage-trait#One engine for every backend]] {since: "2026-10-27"}
 pub struct Engine {
     backend: Arc<dyn Backend>,
     dict: TermDict,
+    cache: WriterCache,
     clock: Arc<dyn Clock>,
 }
 
@@ -156,20 +186,30 @@ fn in_write<R>(
     backend: &dyn Backend,
     f: impl FnOnce(&mut dyn WriteStore) -> Result<R>,
 ) -> Result<R> {
-    let mut w = backend.write()?;
-    let res = catch_unwind(AssertUnwindSafe(|| f(&mut *w)));
-    match res {
-        Ok(Ok(r)) => {
-            w.commit()?;
+    let mut f = Some(f);
+    let mut out: Option<Result<R>> = None;
+    let res = backend.write_with(&mut |w| {
+        let body = f.take().expect("write_with runs closure once");
+        match body(w) {
+            Ok(r) => {
+                out = Some(Ok(r));
+                Ok(true)
+            }
+            Err(e) => {
+                out = Some(Err(e));
+                Ok(false)
+            }
+        }
+    });
+    match out {
+        Some(Ok(r)) => {
+            res?;
             Ok(r)
         }
-        Ok(Err(e)) => {
-            let _ = w.abort();
-            Err(e)
-        }
-        Err(panic) => {
-            let _ = w.abort();
-            resume_unwind(panic)
+        Some(Err(e)) => Err(e),
+        None => {
+            res?;
+            Err(Error::storage("write_with did not run body"))
         }
     }
 }
@@ -200,6 +240,7 @@ impl Engine {
         Ok(Engine {
             backend,
             dict: TermDict::new(opts.term_cache_capacity),
+            cache: WriterCache::default(),
             clock: opts.clock,
         })
     }
@@ -256,34 +297,88 @@ impl Engine {
         if opts.dry_run {
             return self.run_speculative(opts, f, |tx| Ok(tx.report()));
         }
-        let mut w = self.backend.write()?;
+        let mut f = Some(f);
+        let mut out: Option<Result<TxReport>> = None;
+        let mut commit_cache: Option<CommitCache> = None;
         let dict = &mut self.dict;
+        let cache = &self.cache;
         let clock = &*self.clock;
         let res = catch_unwind(AssertUnwindSafe(|| {
-            let mut tx = Tx::begin(&mut *w, dict, clock, opts)?;
-            f(&mut tx)?;
-            tx.finish_commit()
+            self.backend.write_with(&mut |w| {
+                let mut tx = match Tx::begin(w, dict, cache, clock, opts) {
+                    Ok(tx) => tx,
+                    Err(e) => {
+                        out = Some(Err(e));
+                        return Ok(false);
+                    }
+                };
+                let body = f.take().expect("write_with runs closure once");
+                if let Err(e) = body(&mut tx) {
+                    out = Some(Err(e));
+                    return Ok(false);
+                }
+                match tx.finish_commit() {
+                    Ok((report, cc)) => {
+                        out = Some(Ok(report));
+                        commit_cache = Some(cc);
+                        Ok(true)
+                    }
+                    Err(e) => {
+                        out = Some(Err(e));
+                        Ok(false)
+                    }
+                }
+            })
         }));
         match res {
-            Ok(Ok(report)) => {
-                if let Err(e) = w.commit() {
-                    self.dict.rollback();
-                    return Err(e);
+            Ok(Ok(())) => match out {
+                Some(Ok(report)) => {
+                    self.dict.commit();
+                    if let Some(cc) = commit_cache {
+                        self.apply_commit_cache(cc);
+                    }
+                    Ok(report)
                 }
-                self.dict.commit();
-                Ok(report)
-            }
+                Some(Err(e)) => {
+                    self.dict.rollback();
+                    Err(e)
+                }
+                None => {
+                    self.dict.rollback();
+                    Err(Error::storage("write_with did not run transaction"))
+                }
+            },
             Ok(Err(e)) => {
-                let _ = w.abort();
                 self.dict.rollback();
-                Err(e)
+                match out {
+                    Some(Err(body_err)) => Err(body_err),
+                    _ => Err(e),
+                }
             }
             Err(panic) => {
-                let _ = w.abort();
                 self.dict.rollback();
                 resume_unwind(panic)
             }
         }
+    }
+
+    fn apply_commit_cache(&mut self, cc: CommitCache) {
+        if cc.schema_cleared {
+            self.cache.schema.clear();
+        }
+        for (p, s) in cc.schema_updates {
+            self.cache.schema.insert(p, s);
+        }
+        for p in cc.multi_added {
+            self.cache.multi_seen.insert(p);
+        }
+        if let Some(ig) = cc.in_graph {
+            self.cache.in_graph = Some(ig);
+        }
+        for (p, info) in cc.pred_info_added {
+            self.cache.pred_info.insert(p, info);
+        }
+        self.cache.last_t = Some(cc.last_t);
     }
 
     /// Speculation: runs `ops`, then `query` on the transaction's own state, then
@@ -314,28 +409,41 @@ impl Engine {
         ops: impl FnOnce(&mut Tx<'_>) -> Result<()>,
         after: impl FnOnce(&mut Tx<'_>) -> Result<R>,
     ) -> Result<R> {
-        let mut w = self.backend.write()?;
+        let mut ops = Some(ops);
+        let mut after = Some(after);
         let mut c0 = None;
         let mut c1 = None;
+        let mut out: Option<Result<R>> = None;
         let dict = &mut self.dict;
+        let cache = &self.cache;
         let clock = &*self.clock;
         let res = catch_unwind(AssertUnwindSafe(|| {
-            let mut tx = Tx::begin(&mut *w, dict, clock, opts)?;
-            c0 = Some(tx.c0);
-            // capture counters before propagating a callback panic: ids the caller
-            // saw during speculation must stay burned after the abort
-            let r = catch_unwind(AssertUnwindSafe(|| {
-                ops(&mut tx)?;
-                after(&mut tx)
-            }));
-            c1 = Some(tx.counters());
-            match r {
-                Ok(r) => r,
-                Err(panic) => resume_unwind(panic),
-            }
+            self.backend.write_with(&mut |w| {
+                let mut tx = match Tx::begin(w, dict, cache, clock, opts) {
+                    Ok(tx) => tx,
+                    Err(e) => {
+                        out = Some(Err(e));
+                        return Ok(false);
+                    }
+                };
+                c0 = Some(tx.c0);
+                // capture counters before propagating a callback panic: ids the caller
+                // saw during speculation must stay burned after the abort
+                let r = catch_unwind(AssertUnwindSafe(|| {
+                    (ops.take().unwrap())(&mut tx)?;
+                    (after.take().unwrap())(&mut tx)
+                }));
+                c1 = Some(tx.counters());
+                match r {
+                    Ok(r) => {
+                        out = Some(r);
+                        Ok(false)
+                    }
+                    Err(panic) => resume_unwind(panic),
+                }
+            })
         }));
-        // abort everything, then burn the advanced id counters in a new transaction
-        let _ = w.abort();
+        // write_with aborted the transaction; now roll back dict and burn allocated ids
         self.dict.rollback();
         let burned = match (c0, c1) {
             (Some(_), Some(c1)) => in_write(&*self.backend, |w| {
@@ -346,12 +454,14 @@ impl Engine {
         };
         if let Err(e) = burned {
             return match res {
-                Ok(r) => Err(r.err().unwrap_or(e)),
+                Ok(Ok(())) => Err(out.and_then(Result::err).unwrap_or(e)),
+                Ok(Err(we)) => Err(out.and_then(Result::err).unwrap_or(we)),
                 Err(panic) => resume_unwind(panic),
             };
         }
         match res {
-            Ok(r) => r,
+            Ok(Ok(())) => out.unwrap_or_else(|| Err(Error::storage("speculation did not run"))),
+            Ok(Err(e)) => out.unwrap_or(Err(e)),
             Err(panic) => resume_unwind(panic),
         }
     }
@@ -384,6 +494,8 @@ fn bump(counter: &mut i64, kind: Tag) -> Result<u64> {
 pub struct Tx<'a> {
     store: &'a mut dyn WriteStore,
     dict: &'a mut TermDict,
+    base_cache: &'a WriterCache,
+    cache_fresh: bool,
     t: u64,
     instant: i64,
     c0: Counters,
@@ -396,8 +508,10 @@ pub struct Tx<'a> {
     memberships: Vec<Eid>,
     memberships_retracted: Vec<(Eid, RetKind)>,
     in_graph: Option<Option<ObjectId>>,
+    schema_cleared: bool,
     schema_cache: HashMap<ObjectId, PredicateSchema>,
     multi_seen: HashSet<ObjectId>,
+    pred_info: HashMap<ObjectId, PredInfo>,
     ext: Option<Arc<dyn std::any::Any + Send + Sync>>,
     text: text::Upkeep,
 }
@@ -452,10 +566,12 @@ impl<'a> Tx<'a> {
     fn begin(
         store: &'a mut dyn WriteStore,
         dict: &'a mut TermDict,
+        base_cache: &'a WriterCache,
         clock: &dyn Clock,
         opts: TxOptions,
     ) -> Result<Tx<'a>> {
         let c0 = load_counters(&*store)?;
+        let cache_fresh = base_cache.last_t == Some(c0.last_t);
         let text = text::Upkeep::begin(&*store)?;
         let t = bump(&mut (c0.last_t + 1), Tag::Tx)?;
         let instant = clock.now_ms().max(c0.last_instant + 1);
@@ -464,6 +580,8 @@ impl<'a> Tx<'a> {
         Ok(Tx {
             store,
             dict,
+            base_cache,
+            cache_fresh,
             t,
             instant,
             c0,
@@ -476,8 +594,10 @@ impl<'a> Tx<'a> {
             memberships: Vec::new(),
             memberships_retracted: Vec::new(),
             in_graph: None,
+            schema_cleared: !cache_fresh,
             schema_cache: HashMap::new(),
             multi_seen: HashSet::new(),
+            pred_info: HashMap::new(),
             ext: None,
             text,
         })
@@ -490,12 +610,21 @@ impl<'a> Tx<'a> {
         }
     }
 
-    fn finish_commit(self) -> Result<TxReport> {
+    fn finish_commit(self) -> Result<(TxReport, CommitCache)> {
         let mut c = self.counters();
         c.last_t = self.t as i64;
         c.last_instant = self.instant;
         store_counters(&c, &self.c0, self.store)?;
-        Ok(self.report())
+        let report = self.report();
+        let cc = CommitCache {
+            last_t: c.last_t,
+            schema_cleared: self.schema_cleared,
+            schema_updates: self.schema_cache,
+            multi_added: self.multi_seen.into_iter().collect(),
+            in_graph: self.in_graph,
+            pred_info_added: self.pred_info.into_iter().collect(),
+        };
+        Ok((report, cc))
     }
 
     /// Attaches a host object to this transaction.
@@ -622,6 +751,43 @@ impl<'a> Tx<'a> {
         self.dict.iri(&*self.store, id)
     }
 
+    pub(crate) fn pred_info(&mut self, p: ObjectId) -> Result<PredInfo> {
+        if let Some(info) = self.pred_info.get(&p) {
+            return Ok(info.clone());
+        }
+        if let Some(info) = self.base_cache.pred_info.get(&p) {
+            return Ok(info.clone());
+        }
+        let iri: Arc<str> = Arc::from(self.iri_of(p)?.unwrap_or_default());
+        let flag = schema::Flag::from_iri(&iri);
+        let is_lineage = matches!(
+            iri.as_ref(),
+            tm_core::vocab::SYS_SUPERSEDES | tm_core::vocab::SYS_RESTORED_FROM
+        );
+        let info = PredInfo {
+            iri,
+            flag,
+            is_lineage,
+        };
+        self.pred_info.insert(p, info.clone());
+        Ok(info)
+    }
+
+    pub(crate) fn cached_schema(&self, p: ObjectId) -> Option<&PredicateSchema> {
+        if let Some(s) = self.schema_cache.get(&p) {
+            return Some(s);
+        }
+        if !self.schema_cleared && self.cache_fresh {
+            return self.base_cache.schema.get(&p);
+        }
+        None
+    }
+
+    pub(crate) fn invalidate_schema_cache(&mut self) {
+        self.schema_cleared = true;
+        self.schema_cache.clear();
+    }
+
     /// Checks that a dictionary id names an existing term of its tag.
     fn check_known(&mut self, id: ObjectId, pos: Position) -> Result<()> {
         let tag = id.tag()?;
@@ -687,28 +853,33 @@ impl<'a> Tx<'a> {
         self.asserted.push(eid);
         self.record_multi(eid, s, p, o)?;
         self.index_text(o)?;
-        if self.is_flag_predicate(p)? {
-            self.schema_cache.clear();
+        if self.pred_info(p)?.flag.is_some() {
+            self.invalidate_schema_cache();
         }
         Ok(())
     }
 
     /// Records `p` in `pred_multi` when another row with the same `(s, p, o)` exists.
     fn record_multi(&mut self, eid: Eid, s: ObjectId, p: ObjectId, o: ObjectId) -> Result<()> {
-        if self.multi_seen.contains(&p) {
+        if self.multi_seen.contains(&p)
+            || (self.cache_fresh && self.base_cache.multi_seen.contains(&p))
+        {
             return Ok(());
         }
         let me = eid.oid().raw();
         let mut dup = false;
-        for r in self.store.scan(
+        self.store.scan_each(
             crate::Pattern::new(Some(s.raw()), Some(p.raw()), Some(o.raw())),
             crate::Scope::All,
-        )? {
-            if r?.eid != me {
-                dup = true;
-                break;
-            }
-        }
+            &mut |r| {
+                if r.eid != me {
+                    dup = true;
+                    Ok(ControlFlow::Break(()))
+                } else {
+                    Ok(ControlFlow::Continue(()))
+                }
+            },
+        )?;
         if dup {
             self.multi_seen.insert(p);
             if self.store.add_pred_multi(p.raw())? {
@@ -733,16 +904,22 @@ impl<'a> Tx<'a> {
 
     /// Sets the retraction of a live row. Returns false if it was not live.
     fn retract_row(&mut self, eid: Eid, kind: RetKind) -> Result<bool> {
-        let done = self.store.retract(eid.oid().raw(), self.t as i64, kind)?;
-        if done {
-            if self.is_membership(eid)? {
-                self.memberships_retracted.push((eid, kind));
-            } else {
-                self.retracted.push((eid, kind));
-            }
-            self.schema_cache.clear();
+        let Some(p_raw) = self
+            .store
+            .retract_returning_p(eid.oid().raw(), self.t as i64, kind)?
+        else {
+            return Ok(false);
+        };
+        let p = ObjectId::from_raw(p_raw);
+        if self.in_graph_id()? == Some(p) {
+            self.memberships_retracted.push((eid, kind));
+        } else {
+            self.retracted.push((eid, kind));
         }
-        Ok(done)
+        if self.pred_info(p)?.flag.is_some() {
+            self.invalidate_schema_cache();
+        }
+        Ok(true)
     }
 
     /// The id of `sys:inGraph`, `None` while it has never been interned.
@@ -750,26 +927,14 @@ impl<'a> Tx<'a> {
         if let Some(Some(id)) = self.in_graph {
             return Ok(Some(id));
         }
+        if self.cache_fresh {
+            if let Some(Some(id)) = self.base_cache.in_graph {
+                return Ok(Some(id));
+            }
+        }
         let id = self.sys_lookup(tm_core::vocab::SYS_IN_GRAPH)?;
         self.in_graph = Some(id);
         Ok(id)
-    }
-
-    /// True when statement `eid` is a graph membership.
-    fn is_membership(&mut self, eid: Eid) -> Result<bool> {
-        let Some(ig) = self.in_graph_id()? else {
-            return Ok(false);
-        };
-        Ok(self
-            .store
-            .statement(eid.oid().raw())?
-            .is_some_and(|r| r.p == ig.raw()))
-    }
-
-    fn is_flag_predicate(&mut self, p: ObjectId) -> Result<bool> {
-        Ok(self
-            .iri_of(p)?
-            .is_some_and(|i| tm_core::vocab::SCHEMA_FLAGS.contains(&i.as_str())))
     }
 
     /// The live statement rows matching the bound positions, in eid order.

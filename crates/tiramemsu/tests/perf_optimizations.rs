@@ -665,3 +665,191 @@ fn redb_sparql_settings_and_execution_share_single_snapshot() {
         reader.join().unwrap();
     });
 }
+
+// @tg: verifies:: [[openspec:redb-storage#Held write tables and allocation-free keys#Callback scan and fast count match full scan]] {since: "2026-12-05", level: integration}
+#[cfg(feature = "redb")]
+#[test]
+fn redb_scan_each_and_count_match_scan_across_all_bound_masks() {
+    use std::ops::ControlFlow;
+    use tm_redb::{RedbOptions, RedbStore};
+    use tm_store::{Pattern, ReadStore, Scope};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("masks.redb");
+    let db = Db::open(
+        &path,
+        OpenOptions {
+            backend: tiramemsu::Backend::Redb,
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap();
+    let mut eids = Vec::new();
+    db.transact(TxOptions::default(), |tx| {
+        for s in ["a", "b"] {
+            for p in ["p", "q"] {
+                for o in ["x", "y"] {
+                    let e = tx
+                        .assert(Value::iri(v(s)), Value::iri(v(p)), Value::iri(v(o)), Valid::ALWAYS)?
+                        .eid();
+                    eids.push(e);
+                }
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    // Retract half the rows so Live and All scopes differ.
+    db.transact(TxOptions::default(), |tx| {
+        for &e in eids.iter().step_by(2) {
+            tx.retract(e)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let sa = db.now().encode(&Value::iri(v("a"))).unwrap().unwrap().raw();
+    let pp = db.now().encode(&Value::iri(v("p"))).unwrap().unwrap().raw();
+    let ox = db.now().encode(&Value::iri(v("x"))).unwrap().unwrap().raw();
+    drop(db);
+
+    let store = RedbStore::open(&path, RedbOptions::default()).unwrap();
+    let rd = store.open_read().unwrap();
+    for scope in [Scope::Live, Scope::All] {
+        for mask in 0..8u8 {
+            let pat = Pattern::new(
+                (mask & 1 != 0).then_some(sa),
+                (mask & 2 != 0).then_some(pp),
+                (mask & 4 != 0).then_some(ox),
+            );
+            let via_scan: Vec<_> = rd
+                .scan(pat, scope)
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let mut via_each = Vec::new();
+            rd.scan_each(pat, scope, &mut |r| {
+                via_each.push(*r);
+                Ok(ControlFlow::Continue(()))
+            })
+            .unwrap();
+            assert_eq!(via_each, via_scan, "scan_each mismatch for {scope:?} {pat:?}");
+            assert_eq!(
+                rd.count(pat, scope, u64::MAX).unwrap(),
+                via_scan.len() as u64,
+                "count mismatch for {scope:?} {pat:?}"
+            );
+            assert_eq!(
+                rd.count(pat, scope, 2).unwrap(),
+                (via_scan.len() as u64).min(2),
+                "capped count mismatch for {scope:?} {pat:?}"
+            );
+        }
+    }
+}
+
+// @tg: verifies:: [[openspec:redb-storage#Exact predicate statistics#Statistics are visible inside the writing transaction]] {since: "2026-12-05", level: integration}
+#[cfg(feature = "redb")]
+#[test]
+fn redb_buffered_predicate_stats_visible_inside_writing_transaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stats_tx.redb");
+    let db = Db::open(
+        &path,
+        OpenOptions {
+            backend: tiramemsu::Backend::Redb,
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap();
+
+    let mut in_tx_stats = None;
+    let mut p_raw = 0i64;
+    db.transact(TxOptions::default(), |tx| {
+        let p = tx.encode(Value::iri(v("p")))?;
+        p_raw = p.raw();
+        tx.assert(Value::iri(v("a")), p, Value::Int(1), Valid::ALWAYS)?;
+        let e2 = tx
+            .assert(Value::iri(v("b")), p, Value::Int(1), Valid::ALWAYS)?
+            .eid();
+        let _ = tx.read_store(&mut |s: &dyn tm_store::ReadStore| {
+            in_tx_stats = s.predicate_stats(p_raw)?;
+            Ok(())
+        });
+        tx.retract(e2)?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(in_tx_stats, Some((2, 2, 1)));
+
+    // Verify committed state has 1 live, 1 distinct subject, 1 distinct object.
+    drop(db);
+    let store = tm_redb::RedbStore::open(&path, tm_redb::RedbOptions::default()).unwrap();
+    let rd = store.open_read().unwrap();
+    assert_eq!(rd.predicate_stats(p_raw).unwrap(), (1, 1, 1));
+}
+
+// @tg: verifies:: [[openspec:redb-storage#Held write tables and allocation-free keys#Scoped write matches transaction oracle]] {since: "2026-12-05", level: integration}
+#[cfg(feature = "redb")]
+#[test]
+fn redb_scoped_write_matches_sqlite_on_mixed_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let sql_db = Db::open(dir.path().join("sql.db"), OpenOptions::default()).unwrap();
+    let redb_db = Db::open(
+        dir.path().join("redb.redb"),
+        OpenOptions {
+            backend: tiramemsu::Backend::Redb,
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap();
+
+    let run = |db: &Db| -> Vec<tiramemsu::TxReport> {
+        let mut reps = Vec::new();
+        reps.push(
+            db.transact(TxOptions::default(), |tx| {
+                tx.assert(
+                    Value::iri(v("role")),
+                    Value::iri(tm_core::vocab::SYS_CARDINALITY),
+                    Value::iri(tm_core::vocab::SYS_ONE),
+                    Valid::ALWAYS,
+                )?;
+                let e1 = tx
+                    .assert(Value::iri(v("a")), Value::iri(v("role")), Value::str("eng"), Valid::ALWAYS)?
+                    .eid();
+                tx.assert(e1, Value::iri(v("note")), Value::str("initial"), Valid::ALWAYS)?;
+                tx.set_volatile(Value::iri(v("a")), Value::iri(v("mood")), Value::str("ok"))?;
+                Ok(())
+            })
+            .unwrap(),
+        );
+        let e1 = reps[0].asserted[1];
+        reps.push(
+            db.transact(TxOptions::default(), |tx| {
+                tx.supersede(e1, tiramemsu::Patch::object(Value::str("lead")))?;
+                Ok(())
+            })
+            .unwrap(),
+        );
+        reps.push(
+            db.transact(TxOptions::default(), |tx| {
+                tx.assert(Value::iri(v("a")), Value::iri(v("role")), Value::str("staff"), Valid::ALWAYS)?;
+                Ok(())
+            })
+            .unwrap(),
+        );
+        reps
+    };
+
+    let r_sql = run(&sql_db);
+    let r_redb = run(&redb_db);
+    assert_eq!(r_sql.len(), r_redb.len());
+    for (a, b) in r_sql.iter().zip(&r_redb) {
+        assert_eq!(a.asserted.len(), b.asserted.len());
+        assert_eq!(a.retracted.len(), b.retracted.len());
+        assert_eq!(a.superseded.len(), b.superseded.len());
+    }
+    assert_eq!(
+        sql_db.now().triples(None, None, None).unwrap().len(),
+        redb_db.now().triples(None, None, None).unwrap().len()
+    );
+}

@@ -401,12 +401,17 @@ pub trait Backend: Send + Sync {
         f: &mut dyn FnMut(&mut dyn WriteStore) -> Result<bool>,
     ) -> Result<()> {
         let mut w = self.write()?;
-        match f(&mut *w) {
-            Ok(true) => w.commit(),
-            Ok(false) => w.abort(),
-            Err(e) => {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut *w)));
+        match res {
+            Ok(Ok(true)) => w.commit(),
+            Ok(Ok(false)) => w.abort(),
+            Ok(Err(e)) => {
                 let _ = w.abort();
                 Err(e)
+            }
+            Err(panic) => {
+                let _ = w.abort();
+                std::panic::resume_unwind(panic);
             }
         }
     }

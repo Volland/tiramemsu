@@ -62,7 +62,7 @@ fn datatype_tags(iri: &str) -> &'static [Tag] {
 impl Tx<'_> {
     /// The schema of `p` at the current point of this transaction.
     pub fn schema(&mut self, p: ObjectId) -> Result<PredicateSchema> {
-        if let Some(s) = self.schema_cache.get(&p) {
+        if let Some(s) = self.cached_schema(p) {
             return Ok(s.clone());
         }
         let ids = [

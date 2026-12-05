@@ -1,7 +1,10 @@
 //! `ReadStore` / `WriteStore` on redb, the backend handle, durability and
 //! maintenance.
 
+use std::cell::{Ref, RefCell};
+use std::collections::HashMap;
 use std::ops::ControlFlow;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, Weak};
@@ -12,15 +15,15 @@ use redb::{
     CompactionMode, Database, ReadOnlyTable, ReadTransaction, ReadableDatabase, ReadableTable,
     ReadableTableMetadata, Table, WriteTransaction,
 };
-use tm_core::term::TermKey;
 use tm_core::storage::FORMAT_VERSION;
+use tm_core::term::TermKey;
 use tm_core::{Clock, Error, LineageRow, Result, RetKind, Role, SystemClock};
 use tm_store::{
     store::duplicate, Backend, EmbeddingRow, Pattern, ReadStore, RowIter, Scope, StmtRow, TermRow,
     TextDoc, VolatileRow, WriteStore, WriteTxn,
 };
 
-use crate::keys::{at, enc, key, prefix_end};
+use crate::keys::{at, enc, prefix_end, Prefix};
 use crate::rows::*;
 use crate::tables::*;
 
@@ -414,6 +417,58 @@ fn stats_value(s: (u64, u64, u64)) -> [u8; 24] {
     v
 }
 
+struct WritingGuard<'a>(&'a Inner);
+
+impl Drop for WritingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.writing.store(false, Ordering::Release);
+    }
+}
+
+fn begin_write_txn(inner: &Inner) -> Result<WriteTransaction> {
+    if inner.writing.swap(true, Ordering::AcqRel) {
+        return Err(Error::storage("a write transaction is already open"));
+    }
+    let begun = inner
+        .db
+        .read()
+        .expect("redb database lock")
+        .begin_write();
+    match begun {
+        Ok(t) => Ok(t),
+        Err(e) => {
+            inner.writing.store(false, Ordering::Release);
+            Err(st(e))
+        }
+    }
+}
+
+fn commit_write_txn(inner: &Inner, mut txn: WriteTransaction) -> Result<()> {
+    let durable = match inner.opts.durability {
+        Durability::Immediate => true,
+        Durability::None => false,
+        Durability::Normal => {
+            inner.pending.load(Ordering::Acquire) + 1 >= inner.opts.flush_commits
+                || inner.last_durable.lock().expect("redb flush").elapsed()
+                    >= inner.opts.flush_interval
+        }
+    };
+    txn.set_durability(if durable {
+        redb::Durability::Immediate
+    } else {
+        redb::Durability::None
+    })
+    .map_err(st)?;
+    txn.commit().map_err(st)?;
+    if durable {
+        inner.pending.store(0, Ordering::Release);
+        *inner.last_durable.lock().expect("redb flush") = Instant::now();
+    } else {
+        inner.pending.fetch_add(1, Ordering::AcqRel);
+    }
+    Ok(())
+}
+
 impl Backend for RedbStore {
     fn name(&self) -> &'static str {
         "redb"
@@ -424,26 +479,45 @@ impl Backend for RedbStore {
     }
 
     fn write(&self) -> Result<Box<dyn WriteTxn>> {
-        if self.inner.writing.swap(true, Ordering::AcqRel) {
-            return Err(Error::storage("a write transaction is already open"));
-        }
-        let begun = self
-            .inner
-            .db
-            .read()
-            .expect("redb database lock")
-            .begin_write();
-        let txn = match begun {
-            Ok(t) => t,
-            Err(e) => {
-                self.inner.writing.store(false, Ordering::Release);
-                return Err(st(e));
-            }
-        };
+        let txn = begin_write_txn(&self.inner)?;
         Ok(Box::new(RedbWrite {
             txn: Some(txn),
             inner: self.inner.clone(),
         }))
+    }
+
+    // @tg: implements:: [[openspec:redb-storage#Held write tables and allocation-free keys]] {since: "2026-12-05"}
+    fn write_with(
+        &self,
+        f: &mut dyn FnMut(&mut dyn WriteStore) -> Result<bool>,
+    ) -> Result<()> {
+        let txn = begin_write_txn(&self.inner)?;
+        let _guard = WritingGuard(&self.inner);
+        let outcome = {
+            let mut session = RedbWriteSession::new(&txn);
+            let res = catch_unwind(AssertUnwindSafe(|| f(&mut session)));
+            match res {
+                Ok(Ok(true)) => match session.flush_stats() {
+                    Ok(()) => Ok(true),
+                    Err(e) => Err(e),
+                },
+                Ok(Ok(false)) => Ok(false),
+                Ok(Err(e)) => Err(e),
+                Err(panic) => {
+                    drop(session);
+                    let _ = txn.abort();
+                    resume_unwind(panic);
+                }
+            }
+        };
+        match outcome {
+            Ok(true) => commit_write_txn(&self.inner, txn),
+            Ok(false) => txn.abort().map_err(st),
+            Err(e) => {
+                let _ = txn.abort();
+                Err(e)
+            }
+        }
     }
 }
 
@@ -543,7 +617,7 @@ impl RedbRead {
 }
 
 fn log_after<T: ReadableTable<&'static [u8], ()>>(t: &T, after: i64) -> Result<Vec<i64>> {
-    let lo = key(&[after, i64::MAX]);
+    let lo = key2(after, i64::MAX);
     let mut out = Vec::new();
     for e in t.range(lo.as_slice()..).map_err(st)? {
         let (k, _) = e.map_err(st)?;
@@ -864,8 +938,9 @@ impl ReadStore for RedbRead {
         &self,
         model: i64,
     ) -> Result<Box<dyn Iterator<Item = Result<EmbeddingRow>> + '_>> {
-        let pre = key(&[model]);
-        let end = prefix_end(&pre).expect("an id prefix ends");
+        let mut pre = Prefix::EMPTY;
+        pre.push(model);
+        let end = pre.end().expect("an id prefix ends");
         let range = self
             .get_table(&self.embedding, EMBEDDING)?
             .range(pre.as_slice()..end.as_slice())
@@ -900,8 +975,652 @@ impl ReadStore for RedbRead {
     }
 }
 
+/// A scoped write session over a stack-owned [`WriteTransaction`]: each table is
+/// opened at most once per transaction and held until commit/abort, fixed-width
+/// keys are encoded on the stack, and predicate statistics deltas are buffered
+/// in memory and flushed once per modified predicate before commit.
+// @tg: implements:: [[openspec:redb-storage#Held write tables and allocation-free keys]] {since: "2026-12-05"}
+// @tg: implements:: [[openspec:redb-storage#Exact predicate statistics]] {since: "2026-12-05"}
+struct RedbWriteSession<'txn> {
+    txn: &'txn WriteTransaction,
+    meta: RefCell<Option<Table<'txn, &'static str, i64>>>,
+    term: RefCell<Option<Table<'txn, i64, &'static [u8]>>>,
+    term_key: RefCell<Option<Table<'txn, &'static [u8], i64>>>,
+    tx: RefCell<Option<Table<'txn, i64, i64>>>,
+    tx_instant: RefCell<Option<Table<'txn, i64, i64>>>,
+    stmt: RefCell<Option<Table<'txn, i64, &'static [u8; 64]>>>,
+    live: [RefCell<Option<Table<'txn, &'static [u8], &'static [u8; 24]>>>; 6],
+    hist: [RefCell<Option<Table<'txn, &'static [u8], &'static [u8; 32]>>>; 3],
+    log_add: RefCell<Option<Table<'txn, &'static [u8], ()>>>,
+    log_ret: RefCell<Option<Table<'txn, &'static [u8], ()>>>,
+    pred_multi: RefCell<Option<Table<'txn, i64, ()>>>,
+    pred_stats: RefCell<Option<Table<'txn, i64, &'static [u8; 24]>>>,
+    volatile: RefCell<Option<Table<'txn, &'static [u8], &'static [u8; 16]>>>,
+    embedding: RefCell<Option<Table<'txn, &'static [u8], &'static [u8]>>>,
+    lineage: RefCell<Option<Table<'txn, &'static str, &'static [u8]>>>,
+    text_doc: RefCell<Option<Table<'txn, i64, &'static [u8]>>>,
+    text_token: RefCell<Option<Table<'txn, &'static str, u64>>>,
+    text_post: RefCell<Option<Table<'txn, &'static [u8], &'static [u8]>>>,
+    stats_buf: RefCell<HashMap<i64, ((u64, u64, u64), bool)>>,
+}
+
+impl<'txn> RedbWriteSession<'txn> {
+    fn new(txn: &'txn WriteTransaction) -> Self {
+        Self {
+            txn,
+            meta: RefCell::new(None),
+            term: RefCell::new(None),
+            term_key: RefCell::new(None),
+            tx: RefCell::new(None),
+            tx_instant: RefCell::new(None),
+            stmt: RefCell::new(None),
+            live: std::array::from_fn(|_| RefCell::new(None)),
+            hist: std::array::from_fn(|_| RefCell::new(None)),
+            log_add: RefCell::new(None),
+            log_ret: RefCell::new(None),
+            pred_multi: RefCell::new(None),
+            pred_stats: RefCell::new(None),
+            volatile: RefCell::new(None),
+            embedding: RefCell::new(None),
+            lineage: RefCell::new(None),
+            text_doc: RefCell::new(None),
+            text_token: RefCell::new(None),
+            text_post: RefCell::new(None),
+            stats_buf: RefCell::new(HashMap::new()),
+        }
+    }
+
+    #[inline]
+    fn get_table<'a, K: redb::Key + 'static, V: redb::Value + 'static>(
+        &'a self,
+        slot: &'a RefCell<Option<Table<'txn, K, V>>>,
+        def: redb::TableDefinition<'static, K, V>,
+    ) -> Result<Ref<'a, Table<'txn, K, V>>> {
+        if slot.borrow().is_none() {
+            let t = self.txn.open_table(def).map_err(st)?;
+            *slot.borrow_mut() = Some(t);
+        }
+        Ok(Ref::map(slot.borrow(), |o| o.as_ref().unwrap()))
+    }
+
+    #[inline]
+    fn get_table_mut<'a, K: redb::Key + 'static, V: redb::Value + 'static>(
+        txn: &'txn WriteTransaction,
+        slot: &'a mut RefCell<Option<Table<'txn, K, V>>>,
+        def: redb::TableDefinition<'static, K, V>,
+    ) -> Result<&'a mut Table<'txn, K, V>> {
+        let opt = slot.get_mut();
+        if opt.is_none() {
+            *opt = Some(txn.open_table(def).map_err(st)?);
+        }
+        Ok(opt.as_mut().unwrap())
+    }
+
+    fn load_stats_mut(&mut self, p: i64) -> Result<(u64, u64, u64)> {
+        if let Some(&(s, _)) = self.stats_buf.get_mut().get(&p) {
+            return Ok(s);
+        }
+        let t = Self::get_table_mut(self.txn, &mut self.pred_stats, PRED_STATS)?;
+        let v = t.get(p).map_err(st)?.map(|v| *v.value());
+        let s = stats_of(v);
+        self.stats_buf.get_mut().insert(p, (s, false));
+        Ok(s)
+    }
+
+    fn put_stats_buf(&mut self, p: i64, s: (u64, u64, u64)) {
+        self.stats_buf.get_mut().insert(p, (s, true));
+    }
+
+    fn flush_stats(&mut self) -> Result<()> {
+        let buf = self.stats_buf.get_mut();
+        if !buf.values().any(|&(_, dirty)| dirty) {
+            return Ok(());
+        }
+        let t = Self::get_table_mut(self.txn, &mut self.pred_stats, PRED_STATS)?;
+        for (&p, &(s, dirty)) in buf.iter() {
+            if dirty {
+                t.insert(p, &stats_value(s)).map_err(st)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Number of live keys with the given two-position prefix in permutation `i`, up to 2.
+    fn prefix_count_mut(&mut self, i: usize, a: i64, b: i64) -> Result<usize> {
+        let t = Self::get_table_mut(self.txn, &mut self.live[i], LIVE[i].0)?;
+        let mut pre = Prefix::EMPTY;
+        pre.push(a);
+        pre.push(b);
+        let end = pre.end().expect("an id prefix ends");
+        let n = t
+            .range(pre.as_slice()..end.as_slice())
+            .map_err(st)?
+            .take(2)
+            .count();
+        Ok(n)
+    }
+}
+
+impl ReadStore for RedbWriteSession<'_> {
+    fn meta(&self, k: &str) -> Result<Option<i64>> {
+        Ok(self
+            .get_table(&self.meta, META)?
+            .get(k)
+            .map_err(st)?
+            .map(|v| v.value()))
+    }
+
+    fn term(&self, id: i64) -> Result<Option<TermRow>> {
+        let t = self.get_table(&self.term, TERM)?;
+        let v = t.get(id).map_err(st)?;
+        v.map(|v| term_row(v.value())).transpose()
+    }
+
+    fn term_id(&self, k: &TermKey) -> Result<Option<i64>> {
+        let t = self.get_table(&self.term_key, TERM_KEY)?;
+        let v = t
+            .get(term_key(k).as_slice())
+            .map_err(st)?
+            .map(|v| v.value());
+        Ok(v)
+    }
+
+    fn tx_instant(&self, t: i64) -> Result<Option<i64>> {
+        let tbl = self.get_table(&self.tx, TX)?;
+        let v = tbl.get(t).map_err(st)?.map(|v| v.value());
+        Ok(v)
+    }
+
+    fn tx_at_or_before(&self, instant: i64) -> Result<i64> {
+        let t = self.get_table(&self.tx_instant, TX_INSTANT)?;
+        let last = t
+            .range(..=instant)
+            .map_err(st)?
+            .next_back()
+            .transpose()
+            .map_err(st)?
+            .map_or(0, |(_, t)| t.value());
+        Ok(last)
+    }
+
+    fn statement(&self, eid: i64) -> Result<Option<StmtRow>> {
+        let t = self.get_table(&self.stmt, STMT)?;
+        let v = t.get(eid).map_err(st)?.map(|v| stmt_row(eid, v.value()));
+        Ok(v)
+    }
+
+    fn scan(&self, pat: Pattern, scope: Scope) -> Result<RowIter<'_>> {
+        let mut rows: Vec<Result<StmtRow>> = Vec::new();
+        self.scan_each(pat, scope, &mut |r| {
+            rows.push(Ok(*r));
+            Ok(ControlFlow::Continue(()))
+        })?;
+        Ok(Box::new(rows.into_iter()))
+    }
+
+    fn scan_each(
+        &self,
+        pat: Pattern,
+        scope: Scope,
+        f: &mut dyn FnMut(&StmtRow) -> Result<ControlFlow<()>>,
+    ) -> Result<()> {
+        let (s, p, o) = (pat.s.is_some(), pat.p.is_some(), pat.o.is_some());
+        if !(s || p || o) {
+            let t = self.get_table(&self.stmt, STMT)?;
+            return scan_stmt_each(&*t, scope == Scope::Live, f);
+        }
+        match scope {
+            Scope::Live => {
+                let i = live_for(s, p, o);
+                let order = LIVE[i].1;
+                let t = self.get_table(&self.live[i], LIVE[i].0)?;
+                scan_live_each(&*t, order, prefix(order, &pat), pat, f)
+            }
+            Scope::All => {
+                let i = hist_for(s, p, o);
+                let order = HIST[i].1;
+                let t = self.get_table(&self.hist[i], HIST[i].0)?;
+                scan_hist_each(&*t, order, prefix(order, &pat), pat, f)
+            }
+        }
+    }
+
+    fn count(&self, pat: Pattern, scope: Scope, cap: u64) -> Result<u64> {
+        if cap == 0 {
+            return Ok(0);
+        }
+        if let (Scope::Live, None, Some(p), None) = (scope, pat.s, pat.p, pat.o) {
+            return Ok(self.predicate_stats(p)?.map_or(0, |s| s.0).min(cap));
+        }
+        if pat == Pattern::ANY {
+            return match scope {
+                Scope::All => {
+                    let n = self.get_table(&self.stmt, STMT)?.len().map_err(st)?;
+                    Ok(n.min(cap))
+                }
+                Scope::Live => {
+                    let n = self
+                        .get_table(&self.live[0], LIVE[0].0)?
+                        .len()
+                        .map_err(st)?;
+                    Ok(n.min(cap))
+                }
+            };
+        }
+        let (s, p, o) = (pat.s.is_some(), pat.p.is_some(), pat.o.is_some());
+        match scope {
+            Scope::Live => {
+                let i = live_for(s, p, o);
+                let order = LIVE[i].1;
+                let (pre, covered) = prefix(order, &pat);
+                if covered {
+                    let t = self.get_table(&self.live[i], LIVE[i].0)?;
+                    return count_prefix(&*t, pre, cap);
+                }
+            }
+            Scope::All => {
+                let i = hist_for(s, p, o);
+                let order = HIST[i].1;
+                let (pre, covered) = prefix(order, &pat);
+                if covered {
+                    let t = self.get_table(&self.hist[i], HIST[i].0)?;
+                    return count_prefix(&*t, pre, cap);
+                }
+            }
+        }
+        let mut n = 0u64;
+        self.scan_each(pat, scope, &mut |_| {
+            n += 1;
+            Ok(if n >= cap {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            })
+        })?;
+        Ok(n)
+    }
+
+    fn term_count(&self) -> Result<Option<u64>> {
+        let n = self.get_table(&self.term, TERM)?.len().map_err(st)?;
+        Ok(Some(n))
+    }
+
+    fn access_path(&self, pat: Pattern, scope: Scope) -> Option<String> {
+        Some(access_path(pat, scope))
+    }
+
+    fn predicate_stats(&self, p: i64) -> Result<Option<(u64, u64, u64)>> {
+        if let Some(&(s, _)) = self.stats_buf.borrow().get(&p) {
+            return Ok(Some(s));
+        }
+        let t = self.get_table(&self.pred_stats, PRED_STATS)?;
+        let v = t.get(p).map_err(st)?.map(|v| *v.value());
+        Ok(Some(stats_of(v)))
+    }
+
+    fn added_since(&self, t: i64) -> Result<RowIter<'_>> {
+        let eids = log_after(&*self.get_table(&self.log_add, LOG_ADD)?, t)?;
+        let rows: Vec<Result<StmtRow>> = eids
+            .into_iter()
+            .filter_map(|e| self.statement(e).transpose())
+            .collect();
+        Ok(Box::new(rows.into_iter()))
+    }
+
+    fn retracted_since(&self, t: i64) -> Result<RowIter<'_>> {
+        let eids = log_after(&*self.get_table(&self.log_ret, LOG_RET)?, t)?;
+        let rows: Vec<Result<StmtRow>> = eids
+            .into_iter()
+            .filter_map(|e| self.statement(e).transpose())
+            .collect();
+        Ok(Box::new(rows.into_iter()))
+    }
+
+    fn pred_multi(&self, p: i64) -> Result<bool> {
+        Ok(self
+            .get_table(&self.pred_multi, PRED_MULTI)?
+            .get(p)
+            .map_err(st)?
+            .is_some())
+    }
+
+    fn pred_multi_all(&self) -> Result<Vec<i64>> {
+        let t = self.get_table(&self.pred_multi, PRED_MULTI)?;
+        let out: Result<Vec<i64>> = t
+            .range(..)
+            .map_err(st)?
+            .map(|e| e.map(|(k, _)| k.value()).map_err(st))
+            .collect();
+        out
+    }
+
+    fn volatile(&self, s: i64, k: i64) -> Result<Option<VolatileRow>> {
+        Ok(self
+            .get_table(&self.volatile, VOLATILE)?
+            .get(key2(s, k).as_slice())
+            .map_err(st)?
+            .map(|v| {
+                let v = v.value();
+                VolatileRow {
+                    value: at(v, 0),
+                    updated_at: at(v, 1),
+                }
+            }))
+    }
+
+    fn volatile_all(&self) -> Result<Vec<(i64, i64, VolatileRow)>> {
+        volatile_rows(&*self.get_table(&self.volatile, VOLATILE)?)
+    }
+
+    fn has_volatile_any(&self) -> Result<bool> {
+        Ok(self
+            .get_table(&self.volatile, VOLATILE)?
+            .len()
+            .map_err(st)?
+            > 0)
+    }
+
+    fn embeddings_all(&self) -> Result<Vec<EmbeddingRow>> {
+        embedding_rows(&*self.get_table(&self.embedding, EMBEDDING)?)
+    }
+
+    fn lineage(&self, role: Role) -> Result<Option<LineageRow>> {
+        let t = self.get_table(&self.lineage, LINEAGE)?;
+        let v = t.get(role.as_str()).map_err(st)?;
+        v.map(|v| LineageRow::decode(v.value())).transpose()
+    }
+
+    fn embedding(&self, model: i64, eid: i64) -> Result<Option<EmbeddingRow>> {
+        Ok(self
+            .get_table(&self.embedding, EMBEDDING)?
+            .get(key2(model, eid).as_slice())
+            .map_err(st)?
+            .map(|v| embedding_row(model, eid, v.value())))
+    }
+
+    fn embeddings(
+        &self,
+        model: i64,
+    ) -> Result<Box<dyn Iterator<Item = Result<EmbeddingRow>> + '_>> {
+        let t = self.get_table(&self.embedding, EMBEDDING)?;
+        let mut pre = Prefix::EMPTY;
+        pre.push(model);
+        let end = pre.end().expect("an id prefix ends");
+        let rows: Vec<Result<EmbeddingRow>> = t
+            .range(pre.as_slice()..end.as_slice())
+            .map_err(st)?
+            .map(|e| {
+                let (k, v) = e.map_err(st)?;
+                Ok(embedding_row(model, at(k.value(), 1), v.value()))
+            })
+            .collect();
+        Ok(Box::new(rows.into_iter()))
+    }
+
+    fn text_doc(&self, value: i64) -> Result<Option<TextDoc>> {
+        Ok(self
+            .get_table(&self.text_doc, TEXT_DOC)?
+            .get(value)
+            .map_err(st)?
+            .map(|v| text_doc(v.value())))
+    }
+
+    fn text_postings(&self, token: &str) -> Result<Vec<(i64, Vec<u32>)>> {
+        postings(&*self.get_table(&self.text_post, TEXT_POST)?, token)
+    }
+
+    fn text_tokens_with_prefix(&self, prefix: &str) -> Result<Vec<String>> {
+        tokens_with_prefix(&*self.get_table(&self.text_token, TEXT_TOKEN)?, prefix)
+    }
+
+    fn text_stats(&self) -> Result<(u64, u64)> {
+        Ok((
+            self.meta("text_docs")?.unwrap_or(0) as u64,
+            self.meta("text_len")?.unwrap_or(0) as u64,
+        ))
+    }
+}
+
+impl WriteStore for RedbWriteSession<'_> {
+    fn set_meta(&mut self, k: &str, value: i64) -> Result<()> {
+        Self::get_table_mut(self.txn, &mut self.meta, META)?
+            .insert(k, value)
+            .map_err(st)?;
+        Ok(())
+    }
+
+    fn insert_term(&mut self, id: i64, row: &TermRow) -> Result<()> {
+        let k = term_key(&row.key());
+        {
+            let keys = Self::get_table_mut(self.txn, &mut self.term_key, TERM_KEY)?;
+            if keys.get(k.as_slice()).map_err(st)?.is_some() {
+                return Err(duplicate("term", format!("{:?}", row.lex)));
+            }
+            keys.insert(k.as_slice(), id).map_err(st)?;
+        }
+        let t = Self::get_table_mut(self.txn, &mut self.term, TERM)?;
+        if t.get(id).map_err(st)?.is_some() {
+            return Err(duplicate("term id", id));
+        }
+        t.insert(id, term_value(row).as_slice()).map_err(st)?;
+        Ok(())
+    }
+
+    fn insert_tx(&mut self, t: i64, instant: i64) -> Result<()> {
+        {
+            let tx = Self::get_table_mut(self.txn, &mut self.tx, TX)?;
+            if tx.get(t).map_err(st)?.is_some() {
+                return Err(duplicate("transaction", t));
+            }
+            tx.insert(t, instant).map_err(st)?;
+        }
+        let by = Self::get_table_mut(self.txn, &mut self.tx_instant, TX_INSTANT)?;
+        if by.get(instant).map_err(st)?.is_some() {
+            return Err(duplicate("transaction instant", instant));
+        }
+        by.insert(instant, t).map_err(st)?;
+        Ok(())
+    }
+
+    fn insert_statement(&mut self, r: &StmtRow) -> Result<()> {
+        if !r.live() {
+            return Err(Error::storage("a statement is inserted live"));
+        }
+        {
+            let stmt = Self::get_table_mut(self.txn, &mut self.stmt, STMT)?;
+            if stmt.get(r.eid).map_err(st)?.is_some() {
+                return Err(duplicate("statement", r.eid));
+            }
+            stmt.insert(r.eid, &stmt_value(r)).map_err(st)?;
+        }
+        let lv = live_value(r);
+        for (i, (def, order)) in LIVE.into_iter().enumerate() {
+            let k = live_key_arr(order, r);
+            Self::get_table_mut(self.txn, &mut self.live[i], def)?
+                .insert(k.as_slice(), &lv)
+                .map_err(st)?;
+        }
+        let hv = hist_value(r);
+        for (i, (def, order)) in HIST.into_iter().enumerate() {
+            let k = hist_key_arr(order, r);
+            Self::get_table_mut(self.txn, &mut self.hist[i], def)?
+                .insert(k.as_slice(), &hv)
+                .map_err(st)?;
+        }
+        let lk = key2(r.t_add, r.eid);
+        Self::get_table_mut(self.txn, &mut self.log_add, LOG_ADD)?
+            .insert(lk.as_slice(), ())
+            .map_err(st)?;
+        let (mut live, mut ds, mut dobj) = self.load_stats_mut(r.p)?;
+        live += 1;
+        if self.prefix_count_mut(2, r.p, r.s)? == 1 {
+            ds += 1;
+        }
+        if self.prefix_count_mut(3, r.p, r.o)? == 1 {
+            dobj += 1;
+        }
+        self.put_stats_buf(r.p, (live, ds, dobj));
+        Ok(())
+    }
+
+    fn retract(&mut self, eid: i64, t: i64, kind: RetKind) -> Result<bool> {
+        Ok(self.retract_returning_p(eid, t, kind)?.is_some())
+    }
+
+    fn retract_returning_p(&mut self, eid: i64, t: i64, kind: RetKind) -> Result<Option<i64>> {
+        let old = {
+            let stmt = Self::get_table_mut(self.txn, &mut self.stmt, STMT)?;
+            let Some(v) = stmt.get(eid).map_err(st)? else {
+                return Ok(None);
+            };
+            let old = stmt_row(eid, v.value());
+            if !old.live() {
+                return Ok(None);
+            }
+            let new = StmtRow {
+                t_ret: Some(t),
+                ret_kind: Some(kind as i64),
+                ..old
+            };
+            drop(v);
+            stmt.insert(eid, &stmt_value(&new)).map_err(st)?;
+            old
+        };
+        let new = StmtRow {
+            t_ret: Some(t),
+            ret_kind: Some(kind as i64),
+            ..old
+        };
+        for (i, (def, order)) in LIVE.into_iter().enumerate() {
+            let k = live_key_arr(order, &old);
+            Self::get_table_mut(self.txn, &mut self.live[i], def)?
+                .remove(k.as_slice())
+                .map_err(st)?;
+        }
+        let hv = hist_value(&new);
+        for (i, (def, order)) in HIST.into_iter().enumerate() {
+            let k = hist_key_arr(order, &old);
+            Self::get_table_mut(self.txn, &mut self.hist[i], def)?
+                .insert(k.as_slice(), &hv)
+                .map_err(st)?;
+        }
+        let lk = key2(t, eid);
+        Self::get_table_mut(self.txn, &mut self.log_ret, LOG_RET)?
+            .insert(lk.as_slice(), ())
+            .map_err(st)?;
+        let (mut live, mut ds, mut dobj) = self.load_stats_mut(old.p)?;
+        live = live.saturating_sub(1);
+        if self.prefix_count_mut(2, old.p, old.s)? == 0 {
+            ds = ds.saturating_sub(1);
+        }
+        if self.prefix_count_mut(3, old.p, old.o)? == 0 {
+            dobj = dobj.saturating_sub(1);
+        }
+        self.put_stats_buf(old.p, (live, ds, dobj));
+        Ok(Some(old.p))
+    }
+
+    fn add_pred_multi(&mut self, p: i64) -> Result<bool> {
+        let t = Self::get_table_mut(self.txn, &mut self.pred_multi, PRED_MULTI)?;
+        let had = t.insert(p, ()).map_err(st)?.is_some();
+        Ok(!had)
+    }
+
+    fn put_volatile(&mut self, s: i64, k: i64, row: VolatileRow) -> Result<()> {
+        let mut v = [0u8; 16];
+        v[0..8].copy_from_slice(&enc(row.value));
+        v[8..16].copy_from_slice(&enc(row.updated_at));
+        let vk = key2(s, k);
+        Self::get_table_mut(self.txn, &mut self.volatile, VOLATILE)?
+            .insert(vk.as_slice(), &v)
+            .map_err(st)?;
+        Ok(())
+    }
+
+    fn delete_volatile(&mut self, s: i64, k: i64) -> Result<bool> {
+        let vk = key2(s, k);
+        let t = Self::get_table_mut(self.txn, &mut self.volatile, VOLATILE)?;
+        let had = t.remove(vk.as_slice()).map_err(st)?.is_some();
+        Ok(had)
+    }
+
+    fn insert_embedding(&mut self, row: &EmbeddingRow) -> Result<()> {
+        let k = key2(row.model, row.eid);
+        let t = Self::get_table_mut(self.txn, &mut self.embedding, EMBEDDING)?;
+        if t.get(k.as_slice()).map_err(st)?.is_some() {
+            return Err(duplicate(
+                "embedding",
+                format!("({}, {})", row.model, row.eid),
+            ));
+        }
+        t.insert(k.as_slice(), embedding_value(row).as_slice())
+            .map_err(st)?;
+        Ok(())
+    }
+
+    fn put_lineage(&mut self, role: Role, row: &LineageRow) -> Result<()> {
+        let t = Self::get_table_mut(self.txn, &mut self.lineage, LINEAGE)?;
+        t.insert(role.as_str(), row.encode().as_slice())
+            .map_err(st)?;
+        Ok(())
+    }
+
+    fn text_insert(
+        &mut self,
+        value: i64,
+        doc: &TextDoc,
+        tokens: &[(String, Vec<u32>)],
+    ) -> Result<bool> {
+        {
+            let docs = Self::get_table_mut(self.txn, &mut self.text_doc, TEXT_DOC)?;
+            if docs.get(value).map_err(st)?.is_some() {
+                return Ok(false);
+            }
+            docs.insert(value, text_doc_value(doc).as_slice())
+                .map_err(st)?;
+        }
+        {
+            let post = Self::get_table_mut(self.txn, &mut self.text_post, TEXT_POST)?;
+            for (tok, pos) in tokens {
+                post.insert(
+                    post_key(tok, value).as_slice(),
+                    positions_value(pos).as_slice(),
+                )
+                .map_err(st)?;
+            }
+        }
+        {
+            let toks = Self::get_table_mut(self.txn, &mut self.text_token, TEXT_TOKEN)?;
+            for (tok, _) in tokens {
+                let n = toks.get(tok.as_str()).map_err(st)?.map_or(0, |v| v.value());
+                toks.insert(tok.as_str(), n + 1).map_err(st)?;
+            }
+        }
+        let (docs, len) = self.text_stats()?;
+        self.set_meta("text_docs", docs as i64 + 1)?;
+        self.set_meta("text_len", (len + u64::from(doc.len)) as i64)?;
+        Ok(true)
+    }
+
+    fn text_clear(&mut self) -> Result<()> {
+        // Release held table handles before deleting the tables.
+        *self.text_doc.get_mut() = None;
+        *self.text_token.get_mut() = None;
+        *self.text_post.get_mut() = None;
+        self.txn.delete_table(TEXT_DOC).map_err(st)?;
+        self.txn.delete_table(TEXT_TOKEN).map_err(st)?;
+        self.txn.delete_table(TEXT_POST).map_err(st)?;
+        *self.text_doc.get_mut() = Some(self.txn.open_table(TEXT_DOC).map_err(st)?);
+        *self.text_token.get_mut() = Some(self.txn.open_table(TEXT_TOKEN).map_err(st)?);
+        *self.text_post.get_mut() = Some(self.txn.open_table(TEXT_POST).map_err(st)?);
+        self.set_meta("text_docs", 0)?;
+        self.set_meta("text_len", 0)
+    }
+}
+
 /// A write transaction. Tables are opened per operation, so the transaction
-/// never borrows from itself.
+/// never borrows from itself. Prefer [`Backend::write_with`] for multi-op
+/// transactions so tables stay open across the session.
 pub struct RedbWrite {
     txn: Option<WriteTransaction>,
     inner: Arc<Inner>,
@@ -942,8 +1661,10 @@ impl RedbWrite {
     /// Number of live keys with the given two-position prefix in permutation `i`, up to 2.
     fn prefix_count(&self, i: usize, a: i64, b: i64) -> Result<usize> {
         let t = self.table(LIVE[i].0)?;
-        let pre = key(&[a, b]);
-        let end = prefix_end(&pre).expect("an id prefix ends");
+        let mut pre = Prefix::EMPTY;
+        pre.push(a);
+        pre.push(b);
+        let end = pre.end().expect("an id prefix ends");
         let n = t
             .range(pre.as_slice()..end.as_slice())
             .map_err(st)?
@@ -996,32 +1717,89 @@ impl ReadStore for RedbWrite {
     }
 
     fn scan(&self, pat: Pattern, scope: Scope) -> Result<RowIter<'_>> {
+        let mut rows: Vec<Result<StmtRow>> = Vec::new();
+        self.scan_each(pat, scope, &mut |r| {
+            rows.push(Ok(*r));
+            Ok(ControlFlow::Continue(()))
+        })?;
+        Ok(Box::new(rows.into_iter()))
+    }
+
+    fn scan_each(
+        &self,
+        pat: Pattern,
+        scope: Scope,
+        f: &mut dyn FnMut(&StmtRow) -> Result<ControlFlow<()>>,
+    ) -> Result<()> {
         let (s, p, o) = (pat.s.is_some(), pat.p.is_some(), pat.o.is_some());
-        let rows: Vec<Result<StmtRow>> = if !(s || p || o) {
+        if !(s || p || o) {
             let t = self.table(STMT)?;
-            let v: Vec<Result<StmtRow>> = scan_stmt(&t, scope == Scope::Live)?.collect();
-            v
-        } else {
-            match scope {
-                Scope::Live => {
-                    let i = live_for(s, p, o);
-                    let order = LIVE[i].1;
+            return scan_stmt_each(&t, scope == Scope::Live, f);
+        }
+        match scope {
+            Scope::Live => {
+                let i = live_for(s, p, o);
+                let order = LIVE[i].1;
+                let t = self.table(LIVE[i].0)?;
+                scan_live_each(&t, order, prefix(order, &pat), pat, f)
+            }
+            Scope::All => {
+                let i = hist_for(s, p, o);
+                let order = HIST[i].1;
+                let t = self.table(HIST[i].0)?;
+                scan_hist_each(&t, order, prefix(order, &pat), pat, f)
+            }
+        }
+    }
+
+    fn count(&self, pat: Pattern, scope: Scope, cap: u64) -> Result<u64> {
+        if cap == 0 {
+            return Ok(0);
+        }
+        if let (Scope::Live, None, Some(p), None) = (scope, pat.s, pat.p, pat.o) {
+            return Ok(self.get_stats(p)?.0.min(cap));
+        }
+        if pat == Pattern::ANY {
+            return match scope {
+                Scope::All => Ok(self.table(STMT)?.len().map_err(st)?.min(cap)),
+                Scope::Live => Ok(self.table(LIVE[0].0)?.len().map_err(st)?.min(cap)),
+            };
+        }
+        let (s, p, o) = (pat.s.is_some(), pat.p.is_some(), pat.o.is_some());
+        match scope {
+            Scope::Live => {
+                let i = live_for(s, p, o);
+                let order = LIVE[i].1;
+                let (pre, covered) = prefix(order, &pat);
+                if covered {
                     let t = self.table(LIVE[i].0)?;
-                    let v: Vec<Result<StmtRow>> =
-                        scan_live(&t, order, prefix(order, &pat), pat)?.collect();
-                    v
-                }
-                Scope::All => {
-                    let i = hist_for(s, p, o);
-                    let order = HIST[i].1;
-                    let t = self.table(HIST[i].0)?;
-                    let v: Vec<Result<StmtRow>> =
-                        scan_hist(&t, order, prefix(order, &pat), pat)?.collect();
-                    v
+                    return count_prefix(&t, pre, cap);
                 }
             }
-        };
-        Ok(Box::new(rows.into_iter()))
+            Scope::All => {
+                let i = hist_for(s, p, o);
+                let order = HIST[i].1;
+                let (pre, covered) = prefix(order, &pat);
+                if covered {
+                    let t = self.table(HIST[i].0)?;
+                    return count_prefix(&t, pre, cap);
+                }
+            }
+        }
+        let mut n = 0u64;
+        self.scan_each(pat, scope, &mut |_| {
+            n += 1;
+            Ok(if n >= cap {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            })
+        })?;
+        Ok(n)
+    }
+
+    fn predicate_stats(&self, p: i64) -> Result<Option<(u64, u64, u64)>> {
+        Ok(Some(self.get_stats(p)?))
     }
 
     fn added_since(&self, t: i64) -> Result<RowIter<'_>> {
@@ -1058,7 +1836,7 @@ impl ReadStore for RedbWrite {
 
     fn volatile(&self, s: i64, k: i64) -> Result<Option<VolatileRow>> {
         let t = self.table(VOLATILE)?;
-        let v = t.get(key(&[s, k]).as_slice()).map_err(st)?.map(|v| {
+        let v = t.get(key2(s, k).as_slice()).map_err(st)?.map(|v| {
             let v = v.value();
             VolatileRow {
                 value: at(v, 0),
@@ -1070,6 +1848,10 @@ impl ReadStore for RedbWrite {
 
     fn volatile_all(&self) -> Result<Vec<(i64, i64, VolatileRow)>> {
         volatile_rows(&self.table(VOLATILE)?)
+    }
+
+    fn has_volatile_any(&self) -> Result<bool> {
+        Ok(self.table(VOLATILE)?.len().map_err(st)? > 0)
     }
 
     fn embeddings_all(&self) -> Result<Vec<EmbeddingRow>> {
@@ -1085,7 +1867,7 @@ impl ReadStore for RedbWrite {
     fn embedding(&self, model: i64, eid: i64) -> Result<Option<EmbeddingRow>> {
         let t = self.table(EMBEDDING)?;
         let v = t
-            .get(key(&[model, eid]).as_slice())
+            .get(key2(model, eid).as_slice())
             .map_err(st)?
             .map(|v| embedding_row(model, eid, v.value()));
         Ok(v)
@@ -1096,8 +1878,9 @@ impl ReadStore for RedbWrite {
         model: i64,
     ) -> Result<Box<dyn Iterator<Item = Result<EmbeddingRow>> + '_>> {
         let t = self.table(EMBEDDING)?;
-        let pre = key(&[model]);
-        let end = prefix_end(&pre).expect("an id prefix ends");
+        let mut pre = Prefix::EMPTY;
+        pre.push(model);
+        let end = pre.end().expect("an id prefix ends");
         let rows: Vec<Result<EmbeddingRow>> = t
             .range(pre.as_slice()..end.as_slice())
             .map_err(st)?
@@ -1183,18 +1966,21 @@ impl WriteStore for RedbWrite {
         }
         let lv = live_value(r);
         for (def, order) in LIVE {
+            let k = live_key_arr(order, r);
             self.table(def)?
-                .insert(live_key(order, r).as_slice(), &lv)
+                .insert(k.as_slice(), &lv)
                 .map_err(st)?;
         }
         let hv = hist_value(r);
         for (def, order) in HIST {
+            let k = hist_key_arr(order, r);
             self.table(def)?
-                .insert(hist_key(order, r).as_slice(), &hv)
+                .insert(k.as_slice(), &hv)
                 .map_err(st)?;
         }
+        let lk = key2(r.t_add, r.eid);
         self.table(LOG_ADD)?
-            .insert(key(&[r.t_add, r.eid]).as_slice(), ())
+            .insert(lk.as_slice(), ())
             .map_err(st)?;
         // statistics: one more live statement; a new subject or object of p when
         // the (p, s) or (p, o) prefix holds only this statement
@@ -1210,11 +1996,15 @@ impl WriteStore for RedbWrite {
     }
 
     fn retract(&mut self, eid: i64, t: i64, kind: RetKind) -> Result<bool> {
+        Ok(self.retract_returning_p(eid, t, kind)?.is_some())
+    }
+
+    fn retract_returning_p(&mut self, eid: i64, t: i64, kind: RetKind) -> Result<Option<i64>> {
         let Some(old) = self.statement(eid)? else {
-            return Ok(false);
+            return Ok(None);
         };
         if !old.live() {
-            return Ok(false);
+            return Ok(None);
         }
         let new = StmtRow {
             t_ret: Some(t),
@@ -1225,18 +2015,21 @@ impl WriteStore for RedbWrite {
             .insert(eid, &stmt_value(&new))
             .map_err(st)?;
         for (def, order) in LIVE {
+            let k = live_key_arr(order, &old);
             self.table(def)?
-                .remove(live_key(order, &old).as_slice())
+                .remove(k.as_slice())
                 .map_err(st)?;
         }
         let hv = hist_value(&new);
         for (def, order) in HIST {
+            let k = hist_key_arr(order, &old);
             self.table(def)?
-                .insert(hist_key(order, &old).as_slice(), &hv)
+                .insert(k.as_slice(), &hv)
                 .map_err(st)?;
         }
+        let lk = key2(t, eid);
         self.table(LOG_RET)?
-            .insert(key(&[t, eid]).as_slice(), ())
+            .insert(lk.as_slice(), ())
             .map_err(st)?;
         let (mut live, mut ds, mut dobj) = self.get_stats(old.p)?;
         live = live.saturating_sub(1);
@@ -1247,7 +2040,7 @@ impl WriteStore for RedbWrite {
             dobj = dobj.saturating_sub(1);
         }
         self.put_stats(old.p, (live, ds, dobj))?;
-        Ok(true)
+        Ok(Some(old.p))
     }
 
     fn add_pred_multi(&mut self, p: i64) -> Result<bool> {
@@ -1260,20 +2053,22 @@ impl WriteStore for RedbWrite {
         let mut v = [0u8; 16];
         v[0..8].copy_from_slice(&enc(row.value));
         v[8..16].copy_from_slice(&enc(row.updated_at));
+        let vk = key2(s, k);
         self.table(VOLATILE)?
-            .insert(key(&[s, k]).as_slice(), &v)
+            .insert(vk.as_slice(), &v)
             .map_err(st)?;
         Ok(())
     }
 
     fn delete_volatile(&mut self, s: i64, k: i64) -> Result<bool> {
+        let vk = key2(s, k);
         let mut t = self.table(VOLATILE)?;
-        let had = t.remove(key(&[s, k]).as_slice()).map_err(st)?.is_some();
+        let had = t.remove(vk.as_slice()).map_err(st)?.is_some();
         Ok(had)
     }
 
     fn insert_embedding(&mut self, row: &EmbeddingRow) -> Result<()> {
-        let k = key(&[row.model, row.eid]);
+        let k = key2(row.model, row.eid);
         let mut t = self.table(EMBEDDING)?;
         if t.get(k.as_slice()).map_err(st)?.is_some() {
             return Err(duplicate(
@@ -1345,31 +2140,8 @@ impl WriteStore for RedbWrite {
 
 impl WriteTxn for RedbWrite {
     fn commit(mut self: Box<Self>) -> Result<()> {
-        let mut txn = self.txn.take().expect("open until commit or abort");
-        let inner = &self.inner;
-        let durable = match inner.opts.durability {
-            Durability::Immediate => true,
-            Durability::None => false,
-            Durability::Normal => {
-                inner.pending.load(Ordering::Acquire) + 1 >= inner.opts.flush_commits
-                    || inner.last_durable.lock().expect("redb flush").elapsed()
-                        >= inner.opts.flush_interval
-            }
-        };
-        txn.set_durability(if durable {
-            redb::Durability::Immediate
-        } else {
-            redb::Durability::None
-        })
-        .map_err(st)?;
-        txn.commit().map_err(st)?;
-        if durable {
-            inner.pending.store(0, Ordering::Release);
-            *inner.last_durable.lock().expect("redb flush") = Instant::now();
-        } else {
-            inner.pending.fetch_add(1, Ordering::AcqRel);
-        }
-        Ok(())
+        let txn = self.txn.take().expect("open until commit or abort");
+        commit_write_txn(&self.inner, txn)
     }
 
     fn abort(mut self: Box<Self>) -> Result<()> {

@@ -1,6 +1,8 @@
 //! Statement operations: assert, create, retract, retract_matching, confirm, meta,
 //! upsert. A port of `tm_core::engine::ops`.
 
+use std::ops::ControlFlow;
+
 use tm_core::engine::reserved;
 use tm_core::{
     AssertOpts, Asserted, Eid, Error, ObjectId, OnExisting, Position, Result, RetKind, Tag, Valid,
@@ -181,17 +183,17 @@ impl Tx<'_> {
         p: ObjectId,
         o: ObjectId,
     ) -> Result<()> {
-        let lineage = matches!(
-            self.iri_of(p)?.as_deref(),
-            Some(vocab::SYS_SUPERSEDES | vocab::SYS_RESTORED_FROM)
-        );
-        for id in [s, o] {
-            if let Some(eid) = Eid::from_oid(id) {
-                match self.live(eid)? {
-                    Some(true) => {}
-                    Some(false) if lineage => {}
-                    _ => return Err(Error::NotLive(eid)),
-                }
+        let s_eid = Eid::from_oid(s);
+        let o_eid = Eid::from_oid(o);
+        if s_eid.is_none() && o_eid.is_none() {
+            return Ok(());
+        }
+        let lineage = self.pred_info(p)?.is_lineage;
+        for eid in [s_eid, o_eid].into_iter().flatten() {
+            match self.live(eid)? {
+                Some(true) => {}
+                Some(false) if lineage => {}
+                _ => return Err(Error::NotLive(eid)),
             }
         }
         Ok(())
@@ -208,12 +210,12 @@ impl Tx<'_> {
         writer: Writer,
     ) -> Result<Asserted> {
         self.check_positions(s, p, o)?;
-        let p_iri = self.iri_of(p)?.unwrap_or_default();
+        let info = self.pred_info(p)?;
         if writer == Writer::User {
-            reserved::check_predicate(&p_iri, s.tag()?)?;
+            reserved::check_predicate(&info.iri, s.tag()?)?;
         }
         valid.check()?;
-        let flag = Flag::from_iri(&p_iri);
+        let flag = info.flag;
         match flag {
             Some(f) => {
                 self.validate_flag(f, p, s, o)?;
@@ -267,15 +269,16 @@ impl Tx<'_> {
         if schema.unique {
             // SQLite reads `live_pos` (p, o, s): the smallest other subject
             let mut holder: Option<i64> = None;
-            for r in self.store.scan(
+            self.store.scan_each(
                 Pattern::new(None, Some(p.raw()), Some(o.raw())),
                 Scope::Live,
-            )? {
-                let r = r?;
-                if r.s != s.raw() && holder.is_none_or(|h| r.s < h) {
-                    holder = Some(r.s);
-                }
-            }
+                &mut |r| {
+                    if r.s != s.raw() && holder.is_none_or(|h| r.s < h) {
+                        holder = Some(r.s);
+                    }
+                    Ok(ControlFlow::Continue(()))
+                },
+            )?;
             if let Some(existing) = holder {
                 return Err(Error::UniqueViolation {
                     p,
@@ -311,16 +314,21 @@ impl Tx<'_> {
         o: ObjectId,
         valid: Valid,
     ) -> Result<Option<Eid>> {
-        Ok(self
-            .live_rows(Some(s), Some(p), Some(o))?
-            .into_iter()
-            .find(|r| {
-                Valid {
+        let mut best: Option<i64> = None;
+        self.store.scan_each(
+            Pattern::new(Some(s.raw()), Some(p.raw()), Some(o.raw())),
+            Scope::Live,
+            &mut |r| {
+                let rv = Valid {
                     from: r.v_from,
                     to: r.v_to,
+                };
+                if rv.overlaps(&valid) && best.is_none_or(|b| r.eid < b) {
+                    best = Some(r.eid);
                 }
-                .overlaps(&valid)
-            })
-            .and_then(|r| Eid::from_oid(ObjectId::from_raw(r.eid))))
+                Ok(ControlFlow::Continue(()))
+            },
+        )?;
+        Ok(best.and_then(|eid| Eid::from_oid(ObjectId::from_raw(eid))))
     }
 }
