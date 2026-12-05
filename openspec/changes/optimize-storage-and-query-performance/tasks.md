@@ -22,7 +22,7 @@
 
 ## 5. redb Lazy Table Opening & Single-Snapshot Query Execution
 
-- [ ] 5.1 Refactor `RedbRead` in `crates/tm-redb/src/store.rs` to open each `ReadOnlyTable` lazily via `std::sync::OnceLock` (preserving `Sync` for `as_sync`), add `ReadStore::scan_each` and zero-decoding `RedbRead::count`, and thread a single read snapshot through vocabulary/settings lookup, planning, execution, and decoding on redb (`tiramemsu/src/view.rs`, `sparql.rs`, `cypher.rs`) (annotated with `@tg: implements:: [[openspec:redb-storage#Lazy table opening and single snapshot per query]]`), add tests annotated with `@tg: verifies:: [[openspec:redb-storage#Lazy table opening and single snapshot per query#Query settings and execution share one snapshot]]` and `#Read-only point lookup does not open unused tables`, and verify `cargo test -p tm-redb -p tm-store -p tiramemsu --features redb` passes.
+- [x] 5.1 Refactor `RedbRead` in `crates/tm-redb/src/store.rs` to open each `ReadOnlyTable` lazily via `std::sync::OnceLock` (preserving `Sync` for `as_sync`), add `ReadStore::scan_each` and zero-decoding `RedbRead::count`, and thread a single read snapshot through vocabulary/settings lookup, planning, execution, and decoding on redb (`tiramemsu/src/view.rs`, `sparql.rs`, `cypher.rs`) (annotated with `@tg: implements:: [[openspec:redb-storage#Lazy table opening and single snapshot per query]]`), add tests annotated with `@tg: verifies:: [[openspec:redb-storage#Lazy table opening and single snapshot per query#Query settings and execution share one snapshot]]` and `#Read-only point lookup does not open unused tables`, and verify `cargo test -p tm-redb -p tm-store -p tiramemsu --features redb` passes.
 
 ## 6. redb Held Write Tables, Stack Keys & Batched `pred_stats`
 

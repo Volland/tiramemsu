@@ -469,3 +469,199 @@ fn concurrent_readers_decode_consistently_across_8_threads() {
         }
     });
 }
+
+// @tg: verifies:: [[openspec:redb-storage#Lazy table opening and single snapshot per query#Read-only point lookup does not open unused tables]] {since: "2026-12-05", level: integration}
+#[cfg(feature = "redb")]
+#[test]
+fn redb_read_point_lookup_opens_only_touched_tables() {
+    use tm_redb::{RedbOptions, RedbStore};
+    use tm_store::{Pattern, ReadStore, Scope};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lazy.redb");
+    let db = Db::open(
+        &path,
+        OpenOptions {
+            backend: tiramemsu::Backend::Redb,
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap();
+    db.transact(TxOptions::default(), |tx| {
+        tx.assert(
+            Value::iri(v("alice")),
+            Value::iri(v("role")),
+            Value::str("architect"),
+            Valid::ALWAYS,
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let alice = db.now().encode(&Value::iri(v("alice"))).unwrap().unwrap();
+    let role = db.now().encode(&Value::iri(v("role"))).unwrap().unwrap();
+    drop(db);
+
+    let store = RedbStore::open(&path, RedbOptions::default()).unwrap();
+    let rd = store.open_read().unwrap();
+    assert_eq!(rd.opened_table_count(), 0);
+
+    let pat = Pattern::new(Some(alice.raw()), Some(role.raw()), None);
+    let rows: Vec<_> = rd
+        .scan(pat, Scope::Live)
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(
+        rd.opened_table_count() <= 3,
+        "point lookup opened too many tables: {}",
+        rd.opened_table_count()
+    );
+
+    // Compare against full scan in a fresh snapshot.
+    let rd2 = store.open_read().unwrap();
+    let all: Vec<_> = rd2
+        .scan(Pattern::ANY, Scope::Live)
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let matched: Vec<_> = all
+        .into_iter()
+        .filter(|r| r.s == alice.raw() && r.p == role.raw())
+        .collect();
+    assert_eq!(rows, matched);
+}
+
+// @tg: verifies:: [[openspec:redb-storage#Lazy table opening and single snapshot per query#Query settings and execution share one snapshot]] {since: "2026-12-05", level: integration}
+#[cfg(feature = "redb")]
+#[test]
+fn redb_sparql_settings_and_execution_share_single_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("snap.redb");
+    let db = std::sync::Arc::new(
+        Db::open(
+            &path,
+            OpenOptions {
+                backend: tiramemsu::Backend::Redb,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap(),
+    );
+    let sys = |n: &str| Value::iri(format!("{}{n}", tm_core::vocab::SYS));
+    let mut prev_eids = Vec::new();
+    let rep0 = db
+        .transact(TxOptions::default(), |tx| {
+            let entry = tx.new_node()?;
+            let e1 = tx
+                .assert(
+                    Value::iri(tm_core::vocab::SYS_DB),
+                    sys("prefix"),
+                    entry.clone(),
+                    Valid::ALWAYS,
+                )?
+                .eid();
+            let e2 = tx
+                .assert(entry.clone(), sys("prefixName"), Value::str("ex"), Valid::ALWAYS)?
+                .eid();
+            let e3 = tx
+                .assert(
+                    entry,
+                    sys("prefixIri"),
+                    Value::iri("http://example.org/v1/"),
+                    Valid::ALWAYS,
+                )?
+                .eid();
+            let e4 = tx
+                .assert(
+                    Value::iri("http://example.org/v1/alice"),
+                    Value::iri("http://example.org/v1/tag"),
+                    Value::str("v1"),
+                    Valid::ALWAYS,
+                )?
+                .eid();
+            prev_eids.extend([e1, e2, e3, e4]);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(rep0.asserted.len(), 4);
+
+    // Writer atomically switches the prefix `ex:` to v2..v25 and swaps the matching fact.
+    // Every concurrent SPARQL query using `ex:` MUST see either both old or both new
+    // (never old prefix with new-only data or new prefix with old-only data).
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    std::thread::scope(|sc| {
+        let w_db = db.clone();
+        let w_stop = stop.clone();
+        let writer = sc.spawn(move || {
+            let mut cur_eids = prev_eids;
+            for step in 2..=25u32 {
+                let ns = format!("http://example.org/v{step}/");
+                let mut next_eids = Vec::new();
+                w_db.transact(TxOptions::default(), |tx| {
+                    for &eid in &cur_eids {
+                        tx.retract(eid)?;
+                    }
+                    let entry = tx.new_node()?;
+                    let e1 = tx
+                        .assert(
+                            Value::iri(tm_core::vocab::SYS_DB),
+                            sys("prefix"),
+                            entry.clone(),
+                            Valid::ALWAYS,
+                        )?
+                        .eid();
+                    let e2 = tx
+                        .assert(entry.clone(), sys("prefixName"), Value::str("ex"), Valid::ALWAYS)?
+                        .eid();
+                    let e3 = tx
+                        .assert(
+                            entry,
+                            sys("prefixIri"),
+                            Value::iri(ns.clone()),
+                            Valid::ALWAYS,
+                        )?
+                        .eid();
+                    let e4 = tx
+                        .assert(
+                            Value::iri(format!("{ns}alice")),
+                            Value::iri(format!("{ns}tag")),
+                            Value::str(format!("v{step}")),
+                            Valid::ALWAYS,
+                        )?
+                        .eid();
+                    next_eids.extend([e1, e2, e3, e4]);
+                    Ok(())
+                })
+                .unwrap();
+                cur_eids = next_eids;
+            }
+            w_stop.store(true, std::sync::atomic::Ordering::Release);
+        });
+
+        let r_db = db.clone();
+        let r_stop = stop.clone();
+        let reader = sc.spawn(move || {
+            let mut reads = 0usize;
+            while !r_stop.load(std::sync::atomic::Ordering::Acquire) || reads < 50 {
+                let res = r_db
+                    .now()
+                    .sparql("SELECT ?t WHERE { ex:alice ex:tag ?t }")
+                    .unwrap();
+                let sol = res.solutions().unwrap();
+                assert_eq!(
+                    sol.rows.len(),
+                    1,
+                    "prefix setting and graph data came from different redb snapshots!"
+                );
+                reads += 1;
+                if reads >= 500 {
+                    break;
+                }
+            }
+        });
+
+        writer.join().unwrap();
+        reader.join().unwrap();
+    });
+}

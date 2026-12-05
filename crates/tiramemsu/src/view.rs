@@ -43,6 +43,10 @@ enum Source<'a> {
     /// A key-value transaction's own state inside a speculation.
     #[cfg_attr(not(feature = "redb"), allow(dead_code))]
     Store(&'a dyn ReadStore, Option<&'a Engine>),
+    /// One committed key-value snapshot shared across settings, planning and
+    /// execution of a query.
+    #[cfg_attr(not(feature = "redb"), allow(dead_code))]
+    SharedStore(&'a dyn ReadStore, &'a TermCache, Option<&'a Engine>, &'a Db),
 }
 
 /// An immutable time selection: a transaction-time selector (now, as-of, history)
@@ -103,9 +107,29 @@ impl<'a> View<'a> {
     #[cfg_attr(not(all(feature = "sparql", feature = "cypher")), allow(dead_code))]
     pub(crate) fn db(&self) -> Option<&'a Db> {
         match self.src {
-            Source::Db(db) => Some(db),
+            Source::Db(db) | Source::SharedStore(_, _, _, db) => Some(db),
             Source::Writer(..) | Source::Store(..) => None,
         }
+    }
+
+    /// Runs `f` on a view pinned to a single committed key-value snapshot (when
+    /// backed by a key-value `Db`), so settings lookup, planning and execution all
+    /// share one MVCC read transaction.
+    // @tg: implements:: [[openspec:redb-storage#Lazy table opening and single snapshot per query]] {since: "2026-12-05"}
+    #[cfg_attr(not(any(feature = "sparql", feature = "cypher")), allow(dead_code))]
+    pub(crate) fn with_kv_snapshot<R>(&self, f: impl FnOnce(&View<'_>) -> Result<R>) -> Result<R> {
+        if let Source::Db(db) = self.src {
+            if let Some(k) = db.kv() {
+                let snap = k.store.read()?;
+                let pinned = View {
+                    spec: self.spec,
+                    src: Source::SharedStore(&*snap, &k.terms, db.engine(), db),
+                    budget: self.budget,
+                };
+                return f(&pinned);
+            }
+        }
+        f(self)
     }
 
     /// Runs a read on the backend of this view: `sql` on a SQLite connection,
@@ -126,6 +150,7 @@ impl<'a> View<'a> {
             },
             Source::Writer(..) => self.exec(sql),
             Source::Store(store, _) => kv(store, &TermCache::new(64), false),
+            Source::SharedStore(store, terms, _, _) => kv(store, terms, true),
         }
     }
 
@@ -209,7 +234,7 @@ impl<'a> View<'a> {
                 })?;
                 Ok(out.expect("ran"))
             }
-            Source::Store(..) => Err(Error::MissingCapability {
+            Source::Store(..) | Source::SharedStore(..) => Err(Error::MissingCapability {
                 capability: "sql".to_string(),
             }),
         }
@@ -362,7 +387,7 @@ impl<'a> View<'a> {
         p: &tm_exec::Prepared,
     ) -> Result<QueryResult> {
         let mode = match self.src {
-            Source::Db(_) => CacheMode::Shared,
+            Source::Db(_) | Source::SharedStore(..) => CacheMode::Shared,
             Source::Writer(..) | Source::Store(..) => CacheMode::Scoped,
         };
         self.either(
@@ -382,8 +407,7 @@ impl<'a> View<'a> {
     pub(crate) fn engine(&self) -> Result<&'a Engine> {
         let e = match self.src {
             Source::Db(db) => db.engine(),
-            Source::Writer(_, e) => e,
-            Source::Store(_, e) => e,
+            Source::Writer(_, e) | Source::Store(_, e) | Source::SharedStore(_, _, e, _) => e,
         };
         e.ok_or_else(|| Error::Unsupported {
             feature: "queries on a database opened without the query engine".to_string(),

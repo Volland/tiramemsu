@@ -219,19 +219,31 @@ impl View<'_> {
     /// ```
     pub fn sparql_with(&self, text: &str, opts: &SparqlOptions) -> Result<SparqlResult> {
         self.op(|| {
-            let env = self.sparql_env()?;
-            match tm_sparql::prepare(text, &env)? {
-                Prepared::Query(plan) if opts.provenance => {
-                    self.run_provenance_with(&plan, &opts.params)
+            enum Outcome {
+                Done(SparqlResult),
+                Update(tm_sparql::update::UpdatePlan),
+            }
+            let outcome = self.with_kv_snapshot(|v| {
+                let env = v.sparql_env()?;
+                match tm_sparql::prepare(text, &env)? {
+                    Prepared::Query(plan) if opts.provenance => {
+                        Ok(Outcome::Done(v.run_provenance_with(&plan, &opts.params)?))
+                    }
+                    Prepared::Query(plan) => {
+                        Ok(Outcome::Done(v.run_plan_with(&plan, &opts.params)?))
+                    }
+                    Prepared::Update(_) if opts.query_only => {
+                        Err(Error::unsupported(tm_sparql::error::UPDATE_QUERY_ONLY))
+                    }
+                    Prepared::Update(_) if opts.provenance => {
+                        Err(Error::unsupported(tm_sparql::error::PROVENANCE_UPDATE))
+                    }
+                    Prepared::Update(plan) => Ok(Outcome::Update(plan)),
                 }
-                Prepared::Query(plan) => self.run_plan_with(&plan, &opts.params),
-                Prepared::Update(_) if opts.query_only => {
-                    Err(Error::unsupported(tm_sparql::error::UPDATE_QUERY_ONLY))
-                }
-                Prepared::Update(_) if opts.provenance => {
-                    Err(Error::unsupported(tm_sparql::error::PROVENANCE_UPDATE))
-                }
-                Prepared::Update(plan) => self.run_update(&plan),
+            })?;
+            match outcome {
+                Outcome::Done(r) => Ok(r),
+                Outcome::Update(plan) => self.run_update(&plan),
             }
         })
     }
@@ -260,11 +272,13 @@ impl View<'_> {
     /// # Ok::<(), Error>(())
     /// ```
     pub fn explain_sparql(&self, text: &str) -> Result<Explain> {
-        let env = self.sparql_env()?;
-        match tm_sparql::prepare(text, &env)? {
-            Prepared::Query(plan) => self.explain_ir(&plan.query, &Params::new()),
-            Prepared::Update(_) => Err(Error::unsupported("explain of a SPARQL update")),
-        }
+        self.with_kv_snapshot(|v| {
+            let env = v.sparql_env()?;
+            match tm_sparql::prepare(text, &env)? {
+                Prepared::Query(plan) => v.explain_ir(&plan.query, &Params::new()),
+                Prepared::Update(_) => Err(Error::unsupported("explain of a SPARQL update")),
+            }
+        })
     }
 
     /// Runs a `SELECT` with provenance: the instrumented query and its sibling

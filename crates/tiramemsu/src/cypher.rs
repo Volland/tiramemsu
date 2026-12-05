@@ -284,18 +284,21 @@ impl View<'_> {
     /// ```
     pub fn cypher(&self, text: &str, params: &CypherParams) -> Result<CypherResult> {
         self.op(|| {
-            let vocab = vocab_of(self.either(
-                |e, _| read_settings(e),
-                |s, _, _| tm_store::read::settings(s),
-            )?);
-            let ctx = CompileCtx {
-                vocab,
-                view: self.descriptor(),
-                writable: false,
-            };
-            let prog = tm_cypher::compile(text, params, &ctx).map_err(|e| e.into_core(text))?;
-            let mut runner = ViewRunner { view: self };
-            run_reporting(&prog, params, &mut runner, text)
+            self.with_kv_snapshot(|v| {
+                let vocab = vocab_of(v.either(
+                    |e, _| read_settings(e),
+                    |s, _, _| tm_store::read::settings(s),
+                )?);
+                let ctx = CompileCtx {
+                    vocab,
+                    view: v.descriptor(),
+                    writable: false,
+                };
+                let prog =
+                    tm_cypher::compile(text, params, &ctx).map_err(|e| e.into_core(text))?;
+                let mut runner = ViewRunner { view: v };
+                run_reporting(&prog, params, &mut runner, text)
+            })
         })
     }
 }

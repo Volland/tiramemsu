@@ -1,9 +1,10 @@
 //! `ReadStore` / `WriteStore` on redb, the backend handle, durability and
 //! maintenance.
 
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -335,6 +336,18 @@ impl RedbStore {
         Ok((live, hist))
     }
 
+    /// Opens a typed [`RedbRead`] snapshot (useful for layout and lazy-open checks).
+    pub fn open_read(&self) -> Result<RedbRead> {
+        let txn = self
+            .inner
+            .db
+            .read()
+            .expect("redb database lock")
+            .begin_read()
+            .map_err(st)?;
+        Ok(RedbRead::new(txn))
+    }
+
     /// File size and redb's own statistics, for `tm info`.
     pub fn file_size(&self) -> u64 {
         std::fs::metadata(&self.inner.path).map_or(0, |m| m.len())
@@ -407,14 +420,7 @@ impl Backend for RedbStore {
     }
 
     fn read(&self) -> Result<Box<dyn ReadStore + Send>> {
-        let txn = self
-            .inner
-            .db
-            .read()
-            .expect("redb database lock")
-            .begin_read()
-            .map_err(st)?;
-        Ok(Box::new(RedbRead::new(txn)?))
+        Ok(Box::new(self.open_read()?))
     }
 
     fn write(&self) -> Result<Box<dyn WriteTxn>> {
@@ -441,68 +447,98 @@ impl Backend for RedbStore {
     }
 }
 
-/// A read snapshot: one redb read transaction with its tables open.
+/// A read snapshot: one redb read transaction whose tables open lazily on first
+/// access (`OnceLock`), so a point lookup opens only the tables it reads.
 // @tg: implements:: [[openspec:redb-storage#Readers without a pool]] {since: "2026-10-27"}
+// @tg: implements:: [[openspec:redb-storage#Lazy table opening and single snapshot per query]] {since: "2026-12-05"}
 pub struct RedbRead {
-    _txn: ReadTransaction,
-    meta: ReadOnlyTable<&'static str, i64>,
-    term: ReadOnlyTable<i64, &'static [u8]>,
-    term_key: ReadOnlyTable<&'static [u8], i64>,
-    tx: ReadOnlyTable<i64, i64>,
-    tx_instant: ReadOnlyTable<i64, i64>,
-    stmt: ReadOnlyTable<i64, &'static [u8; 64]>,
-    live: Vec<ReadOnlyTable<&'static [u8], &'static [u8; 24]>>,
-    hist: Vec<ReadOnlyTable<&'static [u8], &'static [u8; 32]>>,
-    log_add: ReadOnlyTable<&'static [u8], ()>,
-    log_ret: ReadOnlyTable<&'static [u8], ()>,
-    pred_multi: ReadOnlyTable<i64, ()>,
-    pred_stats: ReadOnlyTable<i64, &'static [u8; 24]>,
-    volatile: ReadOnlyTable<&'static [u8], &'static [u8; 16]>,
-    embedding: ReadOnlyTable<&'static [u8], &'static [u8]>,
-    lineage: ReadOnlyTable<&'static str, &'static [u8]>,
-    text_doc: ReadOnlyTable<i64, &'static [u8]>,
-    text_token: ReadOnlyTable<&'static str, u64>,
-    text_post: ReadOnlyTable<&'static [u8], &'static [u8]>,
+    txn: ReadTransaction,
+    meta: OnceLock<ReadOnlyTable<&'static str, i64>>,
+    term: OnceLock<ReadOnlyTable<i64, &'static [u8]>>,
+    term_key: OnceLock<ReadOnlyTable<&'static [u8], i64>>,
+    tx: OnceLock<ReadOnlyTable<i64, i64>>,
+    tx_instant: OnceLock<ReadOnlyTable<i64, i64>>,
+    stmt: OnceLock<ReadOnlyTable<i64, &'static [u8; 64]>>,
+    live: [OnceLock<ReadOnlyTable<&'static [u8], &'static [u8; 24]>>; 6],
+    hist: [OnceLock<ReadOnlyTable<&'static [u8], &'static [u8; 32]>>; 3],
+    log_add: OnceLock<ReadOnlyTable<&'static [u8], ()>>,
+    log_ret: OnceLock<ReadOnlyTable<&'static [u8], ()>>,
+    pred_multi: OnceLock<ReadOnlyTable<i64, ()>>,
+    pred_stats: OnceLock<ReadOnlyTable<i64, &'static [u8; 24]>>,
+    volatile: OnceLock<ReadOnlyTable<&'static [u8], &'static [u8; 16]>>,
+    embedding: OnceLock<ReadOnlyTable<&'static [u8], &'static [u8]>>,
+    lineage: OnceLock<ReadOnlyTable<&'static str, &'static [u8]>>,
+    text_doc: OnceLock<ReadOnlyTable<i64, &'static [u8]>>,
+    text_token: OnceLock<ReadOnlyTable<&'static str, u64>>,
+    text_post: OnceLock<ReadOnlyTable<&'static [u8], &'static [u8]>>,
 }
 
 impl RedbRead {
-    fn new(txn: ReadTransaction) -> Result<RedbRead> {
-        let live = LIVE
-            .iter()
-            .map(|(t, _)| txn.open_table(*t).map_err(st))
-            .collect::<Result<_>>()?;
-        let hist = HIST
-            .iter()
-            .map(|(t, _)| txn.open_table(*t).map_err(st))
-            .collect::<Result<_>>()?;
-        Ok(RedbRead {
-            meta: txn.open_table(META).map_err(st)?,
-            term: txn.open_table(TERM).map_err(st)?,
-            term_key: txn.open_table(TERM_KEY).map_err(st)?,
-            tx: txn.open_table(TX).map_err(st)?,
-            tx_instant: txn.open_table(TX_INSTANT).map_err(st)?,
-            stmt: txn.open_table(STMT).map_err(st)?,
-            live,
-            hist,
-            log_add: txn.open_table(LOG_ADD).map_err(st)?,
-            log_ret: txn.open_table(LOG_RET).map_err(st)?,
-            pred_multi: txn.open_table(PRED_MULTI).map_err(st)?,
-            pred_stats: txn.open_table(PRED_STATS).map_err(st)?,
-            volatile: txn.open_table(VOLATILE).map_err(st)?,
-            embedding: txn.open_table(EMBEDDING).map_err(st)?,
-            lineage: txn.open_table(LINEAGE).map_err(st)?,
-            text_doc: txn.open_table(TEXT_DOC).map_err(st)?,
-            text_token: txn.open_table(TEXT_TOKEN).map_err(st)?,
-            text_post: txn.open_table(TEXT_POST).map_err(st)?,
-            _txn: txn,
-        })
+    fn new(txn: ReadTransaction) -> RedbRead {
+        RedbRead {
+            txn,
+            meta: OnceLock::new(),
+            term: OnceLock::new(),
+            term_key: OnceLock::new(),
+            tx: OnceLock::new(),
+            tx_instant: OnceLock::new(),
+            stmt: OnceLock::new(),
+            live: std::array::from_fn(|_| OnceLock::new()),
+            hist: std::array::from_fn(|_| OnceLock::new()),
+            log_add: OnceLock::new(),
+            log_ret: OnceLock::new(),
+            pred_multi: OnceLock::new(),
+            pred_stats: OnceLock::new(),
+            volatile: OnceLock::new(),
+            embedding: OnceLock::new(),
+            lineage: OnceLock::new(),
+            text_doc: OnceLock::new(),
+            text_token: OnceLock::new(),
+            text_post: OnceLock::new(),
+        }
+    }
+
+    #[inline]
+    fn get_table<'a, K: redb::Key + 'static, V: redb::Value + 'static>(
+        &'a self,
+        slot: &'a OnceLock<ReadOnlyTable<K, V>>,
+        def: redb::TableDefinition<'static, K, V>,
+    ) -> Result<&'a ReadOnlyTable<K, V>> {
+        if let Some(t) = slot.get() {
+            return Ok(t);
+        }
+        let t = self.txn.open_table(def).map_err(st)?;
+        Ok(slot.get_or_init(|| t))
+    }
+
+    /// Number of redb tables opened in this snapshot so far (diagnostics & tests).
+    pub fn opened_table_count(&self) -> usize {
+        let mut n = 0usize;
+        n += usize::from(self.meta.get().is_some());
+        n += usize::from(self.term.get().is_some());
+        n += usize::from(self.term_key.get().is_some());
+        n += usize::from(self.tx.get().is_some());
+        n += usize::from(self.tx_instant.get().is_some());
+        n += usize::from(self.stmt.get().is_some());
+        n += self.live.iter().filter(|s| s.get().is_some()).count();
+        n += self.hist.iter().filter(|s| s.get().is_some()).count();
+        n += usize::from(self.log_add.get().is_some());
+        n += usize::from(self.log_ret.get().is_some());
+        n += usize::from(self.pred_multi.get().is_some());
+        n += usize::from(self.pred_stats.get().is_some());
+        n += usize::from(self.volatile.get().is_some());
+        n += usize::from(self.embedding.get().is_some());
+        n += usize::from(self.lineage.get().is_some());
+        n += usize::from(self.text_doc.get().is_some());
+        n += usize::from(self.text_token.get().is_some());
+        n += usize::from(self.text_post.get().is_some());
+        n
     }
 
     /// The exact statistics of predicate `p` in this snapshot.
     pub fn predicate_stats(&self, p: i64) -> Result<(u64, u64, u64)> {
-        Ok(stats_of(
-            self.pred_stats.get(p).map_err(st)?.map(|v| *v.value()),
-        ))
+        let t = self.get_table(&self.pred_stats, PRED_STATS)?;
+        Ok(stats_of(t.get(p).map_err(st)?.map(|v| *v.value())))
     }
 }
 
@@ -581,11 +617,15 @@ fn postings<T: ReadableTable<&'static [u8], &'static [u8]>>(
 
 impl ReadStore for RedbRead {
     fn meta(&self, key: &str) -> Result<Option<i64>> {
-        Ok(self.meta.get(key).map_err(st)?.map(|v| v.value()))
+        Ok(self
+            .get_table(&self.meta, META)?
+            .get(key)
+            .map_err(st)?
+            .map(|v| v.value()))
     }
 
     fn term(&self, id: i64) -> Result<Option<TermRow>> {
-        self.term
+        self.get_table(&self.term, TERM)?
             .get(id)
             .map_err(st)?
             .map(|v| term_row(v.value()))
@@ -594,19 +634,23 @@ impl ReadStore for RedbRead {
 
     fn term_id(&self, k: &TermKey) -> Result<Option<i64>> {
         Ok(self
-            .term_key
+            .get_table(&self.term_key, TERM_KEY)?
             .get(term_key(k).as_slice())
             .map_err(st)?
             .map(|v| v.value()))
     }
 
     fn tx_instant(&self, t: i64) -> Result<Option<i64>> {
-        Ok(self.tx.get(t).map_err(st)?.map(|v| v.value()))
+        Ok(self
+            .get_table(&self.tx, TX)?
+            .get(t)
+            .map_err(st)?
+            .map(|v| v.value()))
     }
 
     fn tx_at_or_before(&self, instant: i64) -> Result<i64> {
         Ok(self
-            .tx_instant
+            .get_table(&self.tx_instant, TX_INSTANT)?
             .range(..=instant)
             .map_err(st)?
             .next_back()
@@ -617,7 +661,7 @@ impl ReadStore for RedbRead {
 
     fn statement(&self, eid: i64) -> Result<Option<StmtRow>> {
         Ok(self
-            .stmt
+            .get_table(&self.stmt, STMT)?
             .get(eid)
             .map_err(st)?
             .map(|v| stmt_row(eid, v.value())))
@@ -626,20 +670,50 @@ impl ReadStore for RedbRead {
     fn scan(&self, pat: Pattern, scope: Scope) -> Result<RowIter<'_>> {
         let (s, p, o) = (pat.s.is_some(), pat.p.is_some(), pat.o.is_some());
         if !(s || p || o) {
-            return Ok(Box::new(scan_stmt(&self.stmt, scope == Scope::Live)?));
+            let t = self.get_table(&self.stmt, STMT)?;
+            return Ok(Box::new(scan_stmt(t, scope == Scope::Live)?));
         }
         Ok(match scope {
             Scope::Live => {
                 let i = live_for(s, p, o);
                 let order = LIVE[i].1;
-                Box::new(scan_live(&self.live[i], order, prefix(order, &pat), pat)?)
+                let t = self.get_table(&self.live[i], LIVE[i].0)?;
+                Box::new(scan_live(t, order, prefix(order, &pat), pat)?)
             }
             Scope::All => {
                 let i = hist_for(s, p, o);
                 let order = HIST[i].1;
-                Box::new(scan_hist(&self.hist[i], order, prefix(order, &pat), pat)?)
+                let t = self.get_table(&self.hist[i], HIST[i].0)?;
+                Box::new(scan_hist(t, order, prefix(order, &pat), pat)?)
             }
         })
+    }
+
+    fn scan_each(
+        &self,
+        pat: Pattern,
+        scope: Scope,
+        f: &mut dyn FnMut(&StmtRow) -> Result<ControlFlow<()>>,
+    ) -> Result<()> {
+        let (s, p, o) = (pat.s.is_some(), pat.p.is_some(), pat.o.is_some());
+        if !(s || p || o) {
+            let t = self.get_table(&self.stmt, STMT)?;
+            return scan_stmt_each(t, scope == Scope::Live, f);
+        }
+        match scope {
+            Scope::Live => {
+                let i = live_for(s, p, o);
+                let order = LIVE[i].1;
+                let t = self.get_table(&self.live[i], LIVE[i].0)?;
+                scan_live_each(t, order, prefix(order, &pat), pat, f)
+            }
+            Scope::All => {
+                let i = hist_for(s, p, o);
+                let order = HIST[i].1;
+                let t = self.get_table(&self.hist[i], HIST[i].0)?;
+                scan_hist_each(t, order, prefix(order, &pat), pat, f)
+            }
+        }
     }
 
     fn predicate_stats(&self, p: i64) -> Result<Option<(u64, u64, u64)>> {
@@ -655,29 +729,61 @@ impl ReadStore for RedbRead {
     }
 
     fn term_count(&self) -> Result<Option<u64>> {
-        Ok(Some(self.term.len().map_err(st)?))
+        Ok(Some(self.get_table(&self.term, TERM)?.len().map_err(st)?))
     }
 
     fn count(&self, pat: Pattern, scope: Scope, cap: u64) -> Result<u64> {
+        if cap == 0 {
+            return Ok(0);
+        }
         if let (Scope::Live, None, Some(p), None) = (scope, pat.s, pat.p, pat.o) {
             return Ok(RedbRead::predicate_stats(self, p)?.0.min(cap));
         }
-        if pat == Pattern::ANY && scope == Scope::All {
-            return Ok(self.stmt.len().map_err(st)?.min(cap));
+        if pat == Pattern::ANY {
+            return match scope {
+                Scope::All => Ok(self.get_table(&self.stmt, STMT)?.len().map_err(st)?.min(cap)),
+                Scope::Live => Ok(self
+                    .get_table(&self.live[0], LIVE[0].0)?
+                    .len()
+                    .map_err(st)?
+                    .min(cap)),
+            };
         }
-        let mut n = 0;
-        for r in self.scan(pat, scope)? {
-            r?;
-            n += 1;
-            if n >= cap {
-                break;
+        let (s, p, o) = (pat.s.is_some(), pat.p.is_some(), pat.o.is_some());
+        match scope {
+            Scope::Live => {
+                let i = live_for(s, p, o);
+                let order = LIVE[i].1;
+                let (pre, covered) = prefix(order, &pat);
+                let t = self.get_table(&self.live[i], LIVE[i].0)?;
+                if covered {
+                    return count_prefix(t, pre, cap);
+                }
+            }
+            Scope::All => {
+                let i = hist_for(s, p, o);
+                let order = HIST[i].1;
+                let (pre, covered) = prefix(order, &pat);
+                let t = self.get_table(&self.hist[i], HIST[i].0)?;
+                if covered {
+                    return count_prefix(t, pre, cap);
+                }
             }
         }
+        let mut n = 0;
+        self.scan_each(pat, scope, &mut |_| {
+            n += 1;
+            Ok(if n >= cap {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            })
+        })?;
         Ok(n)
     }
 
     fn added_since(&self, t: i64) -> Result<RowIter<'_>> {
-        let eids = log_after(&self.log_add, t)?;
+        let eids = log_after(self.get_table(&self.log_add, LOG_ADD)?, t)?;
         Ok(Box::new(
             eids.into_iter()
                 .filter_map(|e| self.statement(e).transpose()),
@@ -685,7 +791,7 @@ impl ReadStore for RedbRead {
     }
 
     fn retracted_since(&self, t: i64) -> Result<RowIter<'_>> {
-        let eids = log_after(&self.log_ret, t)?;
+        let eids = log_after(self.get_table(&self.log_ret, LOG_RET)?, t)?;
         Ok(Box::new(
             eids.into_iter()
                 .filter_map(|e| self.statement(e).transpose()),
@@ -693,11 +799,15 @@ impl ReadStore for RedbRead {
     }
 
     fn pred_multi(&self, p: i64) -> Result<bool> {
-        Ok(self.pred_multi.get(p).map_err(st)?.is_some())
+        Ok(self
+            .get_table(&self.pred_multi, PRED_MULTI)?
+            .get(p)
+            .map_err(st)?
+            .is_some())
     }
 
     fn pred_multi_all(&self) -> Result<Vec<i64>> {
-        self.pred_multi
+        self.get_table(&self.pred_multi, PRED_MULTI)?
             .range(..)
             .map_err(st)?
             .map(|e| e.map(|(k, _)| k.value()).map_err(st))
@@ -706,8 +816,8 @@ impl ReadStore for RedbRead {
 
     fn volatile(&self, s: i64, k: i64) -> Result<Option<VolatileRow>> {
         Ok(self
-            .volatile
-            .get(key(&[s, k]).as_slice())
+            .get_table(&self.volatile, VOLATILE)?
+            .get(key2(s, k).as_slice())
             .map_err(st)?
             .map(|v| {
                 let v = v.value();
@@ -719,22 +829,33 @@ impl ReadStore for RedbRead {
     }
 
     fn volatile_all(&self) -> Result<Vec<(i64, i64, VolatileRow)>> {
-        volatile_rows(&self.volatile)
+        volatile_rows(self.get_table(&self.volatile, VOLATILE)?)
+    }
+
+    fn has_volatile_any(&self) -> Result<bool> {
+        Ok(self
+            .get_table(&self.volatile, VOLATILE)?
+            .len()
+            .map_err(st)?
+            > 0)
     }
 
     fn embeddings_all(&self) -> Result<Vec<EmbeddingRow>> {
-        embedding_rows(&self.embedding)
+        embedding_rows(self.get_table(&self.embedding, EMBEDDING)?)
     }
 
     fn lineage(&self, role: Role) -> Result<Option<LineageRow>> {
-        let v = self.lineage.get(role.as_str()).map_err(st)?;
+        let v = self
+            .get_table(&self.lineage, LINEAGE)?
+            .get(role.as_str())
+            .map_err(st)?;
         v.map(|v| LineageRow::decode(v.value())).transpose()
     }
 
     fn embedding(&self, model: i64, eid: i64) -> Result<Option<EmbeddingRow>> {
         Ok(self
-            .embedding
-            .get(key(&[model, eid]).as_slice())
+            .get_table(&self.embedding, EMBEDDING)?
+            .get(key2(model, eid).as_slice())
             .map_err(st)?
             .map(|v| embedding_row(model, eid, v.value())))
     }
@@ -746,7 +867,7 @@ impl ReadStore for RedbRead {
         let pre = key(&[model]);
         let end = prefix_end(&pre).expect("an id prefix ends");
         let range = self
-            .embedding
+            .get_table(&self.embedding, EMBEDDING)?
             .range(pre.as_slice()..end.as_slice())
             .map_err(st)?;
         Ok(Box::new(range.map(move |e| {
@@ -757,18 +878,18 @@ impl ReadStore for RedbRead {
 
     fn text_doc(&self, value: i64) -> Result<Option<TextDoc>> {
         Ok(self
-            .text_doc
+            .get_table(&self.text_doc, TEXT_DOC)?
             .get(value)
             .map_err(st)?
             .map(|v| text_doc(v.value())))
     }
 
     fn text_postings(&self, token: &str) -> Result<Vec<(i64, Vec<u32>)>> {
-        postings(&self.text_post, token)
+        postings(self.get_table(&self.text_post, TEXT_POST)?, token)
     }
 
     fn text_tokens_with_prefix(&self, prefix: &str) -> Result<Vec<String>> {
-        tokens_with_prefix(&self.text_token, prefix)
+        tokens_with_prefix(self.get_table(&self.text_token, TEXT_TOKEN)?, prefix)
     }
 
     fn text_stats(&self) -> Result<(u64, u64)> {

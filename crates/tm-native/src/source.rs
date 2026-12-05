@@ -36,15 +36,11 @@ impl PlanSource for StoreSource<'_> {
     }
 
     fn has_any_volatile(&mut self) -> Result<bool> {
-        Ok(!self.0.volatile_all()?.is_empty())
+        self.0.has_volatile_any()
     }
 
     fn has_volatile(&mut self, key: ObjectId) -> Result<bool> {
-        Ok(self
-            .0
-            .volatile_all()?
-            .iter()
-            .any(|(_, k, _)| *k == key.raw()))
+        self.0.has_volatile_key(key.raw())
     }
 }
 

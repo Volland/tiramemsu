@@ -10,6 +10,8 @@
 //! appends. Nothing here deletes or rewrites a statement, a term or a
 //! transaction; the only change to a statement is its single retraction.
 
+use std::ops::ControlFlow;
+
 use crate::term::TermKey;
 use crate::{Error, LineageRow, Result, RetKind, Role};
 
@@ -188,6 +190,23 @@ pub trait ReadStore {
     /// The statements matching `pat` in `scope`, in the backend's permutation order.
     fn scan(&self, pat: Pattern, scope: Scope) -> Result<RowIter<'_>>;
 
+    /// Streams every statement matching `pat` in `scope` to `f` without boxing an
+    /// iterator. Returning `ControlFlow::Break(())` stops early.
+    fn scan_each(
+        &self,
+        pat: Pattern,
+        scope: Scope,
+        f: &mut dyn FnMut(&StmtRow) -> Result<ControlFlow<()>>,
+    ) -> Result<()> {
+        for r in self.scan(pat, scope)? {
+            let r = r?;
+            if f(&r)?.is_break() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// The statements matching `pat` in `scope`, in ascending eid order.
     fn scan_eid(&self, pat: Pattern, scope: Scope) -> Result<Vec<StmtRow>> {
         let mut rows = self.scan(pat, scope)?.collect::<Result<Vec<_>>>()?;
@@ -252,6 +271,19 @@ pub trait ReadStore {
     /// Every volatile value as `(s, key, row)`, ascending by `(s, key)`.
     fn volatile_all(&self) -> Result<Vec<(i64, i64, VolatileRow)>>;
 
+    /// True when the `volatile` table holds at least one entry.
+    fn has_volatile_any(&self) -> Result<bool> {
+        Ok(!self.volatile_all()?.is_empty())
+    }
+
+    /// True when the `volatile` table holds at least one entry for `key`.
+    fn has_volatile_key(&self, key: i64) -> Result<bool> {
+        if !self.has_volatile_any()? {
+            return Ok(false);
+        }
+        Ok(self.volatile_all()?.iter().any(|(_, k, _)| *k == key))
+    }
+
     /// The embedding of `eid` under `model`.
     fn embedding(&self, model: i64, eid: i64) -> Result<Option<EmbeddingRow>>;
 
@@ -297,6 +329,22 @@ pub trait WriteStore: ReadStore {
     /// Retracts a live statement at `t` with `kind`. Returns false (and changes
     /// nothing) when it is unknown or already retracted.
     fn retract(&mut self, eid: i64, t: i64, kind: RetKind) -> Result<bool>;
+
+    /// Retracts a live statement at `t` with `kind`, returning its predicate raw id
+    /// when it was live (`None` when unknown or already retracted).
+    fn retract_returning_p(&mut self, eid: i64, t: i64, kind: RetKind) -> Result<Option<i64>> {
+        let Some(old) = self.statement(eid)? else {
+            return Ok(None);
+        };
+        if !old.live() {
+            return Ok(None);
+        }
+        if self.retract(eid, t, kind)? {
+            Ok(Some(old.p))
+        } else {
+            Ok(None)
+        }
+    }
 
     /// Records `p` in `pred_multi`; returns false when it was there.
     fn add_pred_multi(&mut self, p: i64) -> Result<bool>;
@@ -344,6 +392,24 @@ pub trait Backend: Send + Sync {
     fn read(&self) -> Result<Box<dyn ReadStore + Send>>;
     /// A write transaction. Callers serialise writers; a backend may block.
     fn write(&self) -> Result<Box<dyn WriteTxn>>;
+
+    /// Runs `f` inside a scoped write transaction, committing when `f` returns
+    /// `Ok(true)` and aborting when `f` returns `Ok(false)` or `Err`. Backends
+    /// may hold stack-borrowed table handles for the entire session.
+    fn write_with(
+        &self,
+        f: &mut dyn FnMut(&mut dyn WriteStore) -> Result<bool>,
+    ) -> Result<()> {
+        let mut w = self.write()?;
+        match f(&mut *w) {
+            Ok(true) => w.commit(),
+            Ok(false) => w.abort(),
+            Err(e) => {
+                let _ = w.abort();
+                Err(e)
+            }
+        }
+    }
 }
 
 /// The error of a refused duplicate key.

@@ -1,11 +1,13 @@
 //! Row encodings and the scans shared by readers and writers.
 
+use std::ops::ControlFlow;
+
 use redb::ReadableTable;
 use tm_core::term::TermKey;
 use tm_core::{Error, Result};
 use tm_store::{EmbeddingRow, Pattern, StmtRow, TermRow, TextDoc};
 
-use crate::keys::{at, enc, key, opt, unopt, Prefix};
+use crate::keys::{at, enc, opt, unopt, Prefix};
 
 /// Maps a redb error to [`Error::Storage`].
 pub fn st(e: impl std::fmt::Display) -> Error {
@@ -54,9 +56,29 @@ pub fn stmt_row(eid: i64, v: &[u8; 64]) -> StmtRow {
     }
 }
 
+/// Stack-allocated 2-integer key (`(t, eid)`, `(s, key)`, `(model, eid)`).
+#[inline]
+pub fn key2(a: i64, b: i64) -> [u8; 16] {
+    let mut k = [0u8; 16];
+    k[0..8].copy_from_slice(&enc(a));
+    k[8..16].copy_from_slice(&enc(b));
+    k
+}
+
+/// The key of `r` in a live permutation of `order` on the stack (no allocation).
+#[inline]
+pub fn live_key_arr(order: [usize; 3], r: &StmtRow) -> [u8; 32] {
+    let mut k = [0u8; 32];
+    k[0..8].copy_from_slice(&enc(pos(r, order[0])));
+    k[8..16].copy_from_slice(&enc(pos(r, order[1])));
+    k[16..24].copy_from_slice(&enc(pos(r, order[2])));
+    k[24..32].copy_from_slice(&enc(r.eid));
+    k
+}
+
 /// The key of `r` in a live permutation of `order`.
 pub fn live_key(order: [usize; 3], r: &StmtRow) -> Vec<u8> {
-    key(&[pos(r, order[0]), pos(r, order[1]), pos(r, order[2]), r.eid])
+    live_key_arr(order, r).to_vec()
 }
 
 /// The value of `r` in every live permutation.
@@ -68,15 +90,21 @@ pub fn live_value(r: &StmtRow) -> [u8; 24] {
     v
 }
 
+/// The key of `r` in a history permutation of `order` (newest addition first) on the stack.
+#[inline]
+pub fn hist_key_arr(order: [usize; 3], r: &StmtRow) -> [u8; 40] {
+    let mut k = [0u8; 40];
+    k[0..8].copy_from_slice(&enc(pos(r, order[0])));
+    k[8..16].copy_from_slice(&enc(pos(r, order[1])));
+    k[16..24].copy_from_slice(&enc(pos(r, order[2])));
+    k[24..32].copy_from_slice(&enc(i64::MAX - r.t_add));
+    k[32..40].copy_from_slice(&enc(r.eid));
+    k
+}
+
 /// The key of `r` in a history permutation of `order` (newest addition first).
 pub fn hist_key(order: [usize; 3], r: &StmtRow) -> Vec<u8> {
-    key(&[
-        pos(r, order[0]),
-        pos(r, order[1]),
-        pos(r, order[2]),
-        i64::MAX - r.t_add,
-        r.eid,
-    ])
+    hist_key_arr(order, r).to_vec()
 }
 
 /// The value of `r` in every history permutation.
@@ -211,6 +239,105 @@ where
         }
         Err(e) => Some(Err(st(e))),
     }))
+}
+
+/// Streams rows of a live permutation to `f` without boxing an iterator.
+pub fn scan_live_each<T>(
+    t: &T,
+    order: [usize; 3],
+    (pre, covered): (Prefix, bool),
+    pat: Pattern,
+    f: &mut dyn FnMut(&StmtRow) -> Result<ControlFlow<()>>,
+) -> Result<()>
+where
+    T: ReadableTable<&'static [u8], &'static [u8; 24]>,
+{
+    let range = match pre.end() {
+        Some(end) => t.range(pre.as_slice()..end.as_slice()),
+        None => t.range(pre.as_slice()..),
+    }
+    .map_err(st)?;
+    for e in range {
+        let (k, v) = e.map_err(st)?;
+        let r = live_row(order, k.value(), v.value());
+        if covered || pat.matches(&r) {
+            if f(&r)?.is_break() {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Streams rows of a history permutation to `f` without boxing an iterator.
+pub fn scan_hist_each<T>(
+    t: &T,
+    order: [usize; 3],
+    (pre, covered): (Prefix, bool),
+    pat: Pattern,
+    f: &mut dyn FnMut(&StmtRow) -> Result<ControlFlow<()>>,
+) -> Result<()>
+where
+    T: ReadableTable<&'static [u8], &'static [u8; 32]>,
+{
+    let range = match pre.end() {
+        Some(end) => t.range(pre.as_slice()..end.as_slice()),
+        None => t.range(pre.as_slice()..),
+    }
+    .map_err(st)?;
+    for e in range {
+        let (k, v) = e.map_err(st)?;
+        let r = hist_row(order, k.value(), v.value());
+        if covered || pat.matches(&r) {
+            if f(&r)?.is_break() {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Streams rows of `stmt` in eid order to `f` without boxing an iterator.
+pub fn scan_stmt_each<T>(
+    t: &T,
+    live_only: bool,
+    f: &mut dyn FnMut(&StmtRow) -> Result<ControlFlow<()>>,
+) -> Result<()>
+where
+    T: ReadableTable<i64, &'static [u8; 64]>,
+{
+    for e in t.range(..).map_err(st)? {
+        let (k, v) = e.map_err(st)?;
+        let r = stmt_row(k.value(), v.value());
+        if !live_only || r.live() {
+            if f(&r)?.is_break() {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Counts entries in a prefix range directly without decoding rows (requires `covered`).
+pub fn count_prefix<V: redb::Value + 'static, T: ReadableTable<&'static [u8], V>>(
+    t: &T,
+    pre: Prefix,
+    cap: u64,
+) -> Result<u64> {
+    let range = match pre.end() {
+        Some(end) => t.range(pre.as_slice()..end.as_slice()),
+        None => t.range(pre.as_slice()..),
+    }
+    .map_err(st)?;
+    let mut n = 0u64;
+    for e in range {
+        e.map_err(st)?;
+        n += 1;
+        if n >= cap {
+            break;
+        }
+    }
+    Ok(n)
 }
 
 /// The encoded identity key of a term.
