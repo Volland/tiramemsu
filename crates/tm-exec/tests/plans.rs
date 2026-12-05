@@ -47,6 +47,14 @@ fn churned() -> (TestDb, Eid) {
         tx.retract_matching(Some(t.id(&v("bob"))), None, None)?;
         Ok(())
     });
+    // Add several distinct transactions so sqlite_stat1 reflects realistic t_add
+    // cardinality under QPSG (rather than 100% of rows sharing a single t_add).
+    for i in 0..4 {
+        t.tx(|tx| {
+            tx.assert(v(&format!("txm{i}")), v("tag"), s("m"), Valid::ALWAYS)?;
+            Ok(())
+        });
+    }
     t.db.optimize().unwrap();
     (t, e_alice.unwrap())
 }

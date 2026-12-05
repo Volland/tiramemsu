@@ -43,12 +43,14 @@ type Hook = Arc<dyn Fn() + Send + Sync>;
 /// The default [`QueryEngine::parallel_threshold`]: input rows of a join step.
 pub const DEFAULT_PARALLEL_THRESHOLD: usize = 4096;
 
+type PatternKey = (Option<i64>, Option<i64>, Option<i64>);
+
 /// Cached bounded cardinality probes for SQLite BGP ordering under `Now + Unfiltered`,
 /// invalidated whenever `meta.last_t` advances.
 #[derive(Debug, Default)]
 pub(crate) struct CardCache {
     last_t: i64,
-    counts: HashMap<(Option<i64>, Option<i64>, Option<i64>), u64>,
+    counts: HashMap<PatternKey, u64>,
 }
 
 impl CardCache {

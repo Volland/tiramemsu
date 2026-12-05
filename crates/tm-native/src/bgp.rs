@@ -968,11 +968,11 @@ impl<'e, 'a> Bgp<'e, 'a> {
         let small_a = sc.lo[small_pi];
         let small_b = sc.end[small_pi];
         let small_keys = &tries[small_ti].keys[small_lvl];
-        for small_idx in small_a..small_b {
-            if (small_idx - small_a) & 1023 == 0 {
+        for (offset, &v) in small_keys[small_a..small_b].iter().enumerate() {
+            if offset & 1023 == 0 {
                 budget::check()?;
             }
-            let v = small_keys[small_idx];
+            let small_idx = small_a + offset;
             sc.matched[small_pi] = small_idx as u32;
             let mut all_ok = true;
             for (pi, &(ti, lvl)) in parts.iter().enumerate() {

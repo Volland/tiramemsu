@@ -1,5 +1,6 @@
 ---
 type: Decision
+openspec: [redb-storage, storage-format, sql-execution, native-query-execution]
 ---
 # Storage Backends
 
@@ -71,3 +72,12 @@ D44: `Db::open` detects the backend from the file header, `Backend::{Auto, Sqlit
 An explicit choice that disagrees with an existing file fails with `BackendMismatch`. The `tm` CLI creates, inspects, queries, imports, converts, compacts and benchmarks files.
 
 - motivated_by:: [[backends#Same Logical Database]] {weight: secondary, since: "2026-10-27"}
+
+## Format-Compatible Performance Tuning
+
+D45: SQLite (format 6) and redb (layout 2) stay byte-for-byte compatible while removing per-operation overhead across storage, caching, and execution.
+
+On SQLite, connections configure `temp_store = MEMORY`, a 64 MiB default writer cache, 256 MiB pooled-reader `mmap_size`, `query_only = ON`, and `SQLITE_DBCONFIG_ENABLE_QPSG` paired with statistics-driven `CROSS JOIN` BGP ordering (keeping all values as bound parameters) and growth-scaled `ANALYZE` (`max(optimize_every, last_analyzed_statements / 4)`). Both writers persist rollback-safe committed `schema_cache`, `multi_seen`, `in_graph`, and predicate metadata across transactions (guarded by `PRAGMA data_version` on SQLite and `last_t` on `tm-store`) and return the retracted predicate from `retract` directly. Shared `TermCache`, `TermReader`, and positive-only `EncodeCache` use 32-shard `RwLock` tables with `Arc`-backed values, and the default SQLite reader pool scales to `available_parallelism().clamp(4, 8)`. On redb, `RedbRead` opens tables lazily via `OnceLock`, queries share a single MVCC snapshot across settings/planning/execution/decoding, and `Backend::write_with` holds lazily-opened write tables across the transaction with stack-encoded keys and buffered `pred_stats` flushing. On `tm-native`, explain string/dictionary formatting is gated behind `collect_plan`, INLJ probes and `StoreFetch` stream through `ReadStore::scan_each` with single-sort neighbour lists and hoisted `CachedStorePathSource` caches, and cyclic `generic_join` uses a flat sorted CSR trie with galloping search and pre-allocated scratch buffers.
+
+- motivated_by:: [[constraints#Read Performance First]] {weight: primary, since: "2026-12-05"}
+- motivated_by:: [[backends#Same Logical Database]] {weight: secondary, since: "2026-12-05"}

@@ -35,9 +35,9 @@
 
 ## 8. Documentation, Knowledge Graph, Integration Verification & Push
 
-- [ ] 8.1 Record the design's decisions and constraints in `lat.md/` (`storage.md`, `backends.md`, `query.md`, `architecture.md`) as typed sections with valid `tg ontology` edges (`motivated_by`, `constrains`, `supersedes`) and ensure modified capabilities are listed in each file's `openspec:` frontmatter.
-- [ ] 8.2 Run `cargo clippy --workspace --all-targets --features redb`, full workspace `cargo test` (SQLite + redb + differential + oracle suites), `tg check`, `tg ontology check`, and `tg trace <capability> --gaps` for `storage-format`, `sql-execution`, `redb-storage`, and `native-query-execution`, closing any reported gaps.
-- [ ] 8.3 Run a before/after benchmark comparison (`tm bench` / `perf-probe`) to verify measured write and read gains, commit each optimization group cleanly without touching pre-existing uncommitted fork/review files, and push commits to `origin`.
+- [x] 8.1 Record the design's decisions and constraints in `lat.md/` (`storage.md`, `backends.md`, `query.md`, `architecture.md`) as typed sections with valid `tg ontology` edges (`motivated_by`, `constrains`, `supersedes`) and ensure modified capabilities are listed in each file's `openspec:` frontmatter.
+- [x] 8.2 Run `cargo clippy --workspace --all-targets --features redb`, full workspace `cargo test` (SQLite + redb + differential + oracle suites), `tg check`, `tg ontology check`, and `tg trace <capability> --gaps` for `storage-format`, `sql-execution`, `redb-storage`, and `native-query-execution`, closing any reported gaps.
+- [x] 8.3 Run a before/after benchmark comparison (`tm bench` / `perf-probe`) to verify measured write and read gains, commit each optimization group cleanly without touching pre-existing uncommitted fork/review files, and push commits to `origin`.
 
 ## Workflow follow-up
 

@@ -178,9 +178,9 @@ fn finalize_runs_one_analysis_after_twenty_chunks() {
         count(&db, "PRAGMA schema_version") > cookie,
         "pooled readers reload the statistics"
     );
-    // the per-commit trigger is back to its default
+    // the per-commit trigger is back to its default (growth-scaled threshold: max(1, 1000 / 4) = 250)
     assert_eq!(db.optimize_runs().unwrap(), 0);
-    db.transact(TxOptions::default(), |tx| chunk_of(tx, 99, 1))
+    db.transact(TxOptions::default(), |tx| chunk_of(tx, 99, 250))
         .unwrap();
     assert_eq!(db.optimize_runs().unwrap(), 1);
 }

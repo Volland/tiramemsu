@@ -557,12 +557,12 @@ fn redb_sparql_settings_and_execution_share_single_snapshot() {
                 .assert(
                     Value::iri(tm_core::vocab::SYS_DB),
                     sys("prefix"),
-                    entry.clone(),
+                    entry,
                     Valid::ALWAYS,
                 )?
                 .eid();
             let e2 = tx
-                .assert(entry.clone(), sys("prefixName"), Value::str("ex"), Valid::ALWAYS)?
+                .assert(entry, sys("prefixName"), Value::str("ex"), Valid::ALWAYS)?
                 .eid();
             let e3 = tx
                 .assert(
@@ -607,12 +607,12 @@ fn redb_sparql_settings_and_execution_share_single_snapshot() {
                         .assert(
                             Value::iri(tm_core::vocab::SYS_DB),
                             sys("prefix"),
-                            entry.clone(),
+                            entry,
                             Valid::ALWAYS,
                         )?
                         .eid();
                     let e2 = tx
-                        .assert(entry.clone(), sys("prefixName"), Value::str("ex"), Valid::ALWAYS)?
+                        .assert(entry, sys("prefixName"), Value::str("ex"), Valid::ALWAYS)?
                         .eid();
                     let e3 = tx
                         .assert(

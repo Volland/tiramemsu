@@ -1,5 +1,5 @@
 ---
-openspec: [native-query-execution]
+openspec: [native-query-execution, sql-execution]
 ---
 # Query
 
@@ -1079,3 +1079,11 @@ Stale --> [*] : delete_saved_answer
 ```
 
 A fixed historical view is an as-of point already in the past with no other coverage reason: its result depends only on immutable history, so no event can change it ([[time-model#Never Forget]]).
+
+## Execution Performance Notes
+
+Format-compatible execution optimizations across SQLite plan reuse, sharded shared caches, and the `tm-native` runner on redb.
+
+- **SQLite plan reuse & join ordering:** `tm-rusqlite` enables `SQLITE_DBCONFIG_ENABLE_QPSG` so `STAT4` does not re-prepare parameterized statements on every bind; for multi-pattern BGPs with skewed cardinalities, `tm-exec` orders the `FROM` clause greedily using cached `sqlite_stat1` / count estimates and emits `CROSS JOIN` while keeping every data value bound as a SQL parameter. Empty `volatile` tables simplify Cypher property patterns directly to `Node::Triple` without `UNION ALL`.
+- **Concurrent caches:** `TermCache`, `TermReader`, and the positive-only read `EncodeCache` use 32-shard `RwLock` maps storing `Arc`-backed values, eliminating single-mutex contention under concurrent reads; `pred_multi` is cached by `multi_version`, and `QueryEngine::run_hook` checks an `AtomicBool` fast path.
+- **Native runner (`tm-native`):** explain string formatting and `Bgp::describe()` dictionary lookups run only when `Exec::collect_plan` is enabled (`explain`). Index nested loops and `StoreFetch` stream through `ReadStore::scan_each` with single-sort neighbour lists and hoisted `CachedStorePathSource` caches across outer rows. Cyclic cores run `generic_join` over flat sorted CSR tries (`FlatTrie`) with galloping search, static participant tables, and pre-allocated per-depth scratch buffers.

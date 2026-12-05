@@ -975,6 +975,10 @@ impl ReadStore for RedbRead {
     }
 }
 
+type LiveWriteSlot<'txn> = RefCell<Option<Table<'txn, &'static [u8], &'static [u8; 24]>>>;
+type HistWriteSlot<'txn> = RefCell<Option<Table<'txn, &'static [u8], &'static [u8; 32]>>>;
+type StatsBufEntry = ((u64, u64, u64), bool);
+
 /// A scoped write session over a stack-owned [`WriteTransaction`]: each table is
 /// opened at most once per transaction and held until commit/abort, fixed-width
 /// keys are encoded on the stack, and predicate statistics deltas are buffered
@@ -989,8 +993,8 @@ struct RedbWriteSession<'txn> {
     tx: RefCell<Option<Table<'txn, i64, i64>>>,
     tx_instant: RefCell<Option<Table<'txn, i64, i64>>>,
     stmt: RefCell<Option<Table<'txn, i64, &'static [u8; 64]>>>,
-    live: [RefCell<Option<Table<'txn, &'static [u8], &'static [u8; 24]>>>; 6],
-    hist: [RefCell<Option<Table<'txn, &'static [u8], &'static [u8; 32]>>>; 3],
+    live: [LiveWriteSlot<'txn>; 6],
+    hist: [HistWriteSlot<'txn>; 3],
     log_add: RefCell<Option<Table<'txn, &'static [u8], ()>>>,
     log_ret: RefCell<Option<Table<'txn, &'static [u8], ()>>>,
     pred_multi: RefCell<Option<Table<'txn, i64, ()>>>,
@@ -1001,7 +1005,7 @@ struct RedbWriteSession<'txn> {
     text_doc: RefCell<Option<Table<'txn, i64, &'static [u8]>>>,
     text_token: RefCell<Option<Table<'txn, &'static str, u64>>>,
     text_post: RefCell<Option<Table<'txn, &'static [u8], &'static [u8]>>>,
-    stats_buf: RefCell<HashMap<i64, ((u64, u64, u64), bool)>>,
+    stats_buf: RefCell<HashMap<i64, StatsBufEntry>>,
 }
 
 impl<'txn> RedbWriteSession<'txn> {

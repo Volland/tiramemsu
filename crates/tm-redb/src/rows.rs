@@ -260,10 +260,8 @@ where
     for e in range {
         let (k, v) = e.map_err(st)?;
         let r = live_row(order, k.value(), v.value());
-        if covered || pat.matches(&r) {
-            if f(&r)?.is_break() {
-                break;
-            }
+        if (covered || pat.matches(&r)) && f(&r)?.is_break() {
+            break;
         }
     }
     Ok(())
@@ -288,10 +286,8 @@ where
     for e in range {
         let (k, v) = e.map_err(st)?;
         let r = hist_row(order, k.value(), v.value());
-        if covered || pat.matches(&r) {
-            if f(&r)?.is_break() {
-                break;
-            }
+        if (covered || pat.matches(&r)) && f(&r)?.is_break() {
+            break;
         }
     }
     Ok(())
@@ -309,10 +305,8 @@ where
     for e in t.range(..).map_err(st)? {
         let (k, v) = e.map_err(st)?;
         let r = stmt_row(k.value(), v.value());
-        if !live_only || r.live() {
-            if f(&r)?.is_break() {
-                break;
-            }
+        if (!live_only || r.live()) && f(&r)?.is_break() {
+            break;
         }
     }
     Ok(())

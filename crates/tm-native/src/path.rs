@@ -302,6 +302,7 @@ impl StoreFetch<'_> {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn push_nb(
         &mut self,
         letter: &RLetter,
