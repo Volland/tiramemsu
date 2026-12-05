@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::hash::Hasher;
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::Mutex;
 
@@ -407,12 +408,16 @@ impl<'e, 'a> Bgp<'e, 'a> {
             Some(m) => *m,
             None => {
                 let view = self.pats[i].view;
-                let m = view
-                    .scan(self.ex.store, Pattern::new(Some(r.s), Some(r.p), Some(r.o)))?
-                    .filter_map(|x| x.ok())
-                    .map(|x| x.eid)
-                    .min()
-                    .unwrap_or(r.eid);
+                let mut m: Option<i64> = None;
+                view.scan_each(
+                    self.ex.store,
+                    Pattern::new(Some(r.s), Some(r.p), Some(r.o)),
+                    &mut |x| {
+                        m = Some(m.map_or(x.eid, |cur| cur.min(x.eid)));
+                        Ok(ControlFlow::Continue(()))
+                    },
+                )?;
+                let m = m.unwrap_or(r.eid);
                 self.canonical.insert(key, m);
                 m
             }
@@ -428,10 +433,11 @@ impl<'e, 'a> Bgp<'e, 'a> {
 
     fn scan(&self, i: usize, row: Option<&[i64]>) -> Result<Vec<StmtRow>> {
         let p = &self.pats[i];
-        let rows: Vec<StmtRow> = p
-            .view
-            .scan(self.ex.store, p.pattern(row))?
-            .collect::<Result<_>>()?;
+        let mut rows = Vec::new();
+        p.view.scan_each(self.ex.store, p.pattern(row), &mut |r| {
+            rows.push(*r);
+            Ok(ControlFlow::Continue(()))
+        })?;
         Ok(rows)
     }
 
@@ -543,10 +549,12 @@ impl<'e, 'a> Bgp<'e, 'a> {
                     .collect();
                 for (s, id) in &pins {
                     seeded[*s] = true;
-                    self.plan.push(format!(
-                        "bound {} to constant {id} from an equality",
-                        self.vars[*s].name()
-                    ));
+                    if self.ex.collect_plan {
+                        self.plan.push(format!(
+                            "bound {} to constant {id} from an equality",
+                            self.vars[*s].name()
+                        ));
+                    }
                 }
                 let mut rows = Rows::new(self.nslots);
                 rows.data.reserve(seed.len() * self.nslots);
@@ -597,12 +605,14 @@ impl<'e, 'a> Bgp<'e, 'a> {
             threshold: self.ex.parallel_threshold,
         };
         if use_hash {
-            self.plan.push(format!(
-                "hash join {} ({} rows built, {} probes)",
-                self.describe(i, &[]),
-                self.pats[i].card,
-                rows.len()
-            ));
+            if self.ex.collect_plan {
+                self.plan.push(format!(
+                    "hash join {} ({} rows built, {} probes)",
+                    self.describe(i, &[]),
+                    self.pats[i].card,
+                    rows.len()
+                ));
+            }
             // the build side sorted by the hash of its shared slots, each hash
             // mapped to its run; `bind` rejects the rows of a colliding hash
             let all = self.scan(i, None)?;
@@ -652,40 +662,48 @@ impl<'e, 'a> Bgp<'e, 'a> {
             // shared slots exist, so rows are at least one slot wide
             match par.run(&rows, &|_, chunk| probe(chunk))? {
                 Some(rows) => {
-                    self.plan
-                        .push(format!("  in parallel morsels of {MORSEL} rows"));
+                    if self.ex.collect_plan {
+                        self.plan
+                            .push(format!("  in parallel morsels of {MORSEL} rows"));
+                    }
                     out = rows;
                 }
                 // sequential: the store is not shared with other threads
                 None => out = probe(&rows.data)?,
             }
         } else {
-            self.plan.push(format!(
-                "index nested loop {} (estimate {:.1} per row, {} rows)",
-                self.describe(i, &bound),
-                probe,
-                rows.len()
-            ));
+            if self.ex.collect_plan {
+                self.plan.push(format!(
+                    "index nested loop {} (estimate {:.1} per row, {} rows)",
+                    self.describe(i, &bound),
+                    probe,
+                    rows.len()
+                ));
+            }
             let (pats, pat) = (&self.pats, &self.pats[i]);
             if !pat.canonical {
+                // @tg: implements:: [[openspec:native-query-execution#Allocation-free probes and single-sort native paths]] {since: "2026-12-05"}
                 let probe_rows = |store: &(dyn ReadStore + Sync), chunk: &[i64]| {
                     let mut out = Rows::new(w);
                     for row in chunk.chunks_exact(w) {
-                        for r in pat.view.scan(store, pat.pattern(Some(row)))? {
-                            budget::poll()?;
-                            let r = r?;
-                            let next = out.push_tail(row);
-                            if !(bind(pat, &r, next) && iso_ok_in(pats, i, next)) {
-                                out.pop();
-                            }
-                        }
+                        pat.view
+                            .scan_each(store, pat.pattern(Some(row)), &mut |r| {
+                                budget::poll()?;
+                                let next = out.push_tail(row);
+                                if !(bind(pat, r, next) && iso_ok_in(pats, i, next)) {
+                                    out.pop();
+                                }
+                                Ok(ControlFlow::Continue(()))
+                            })?;
                     }
                     Ok(out)
                 };
                 if w > 0 {
                     if let Some(rows) = par.run(&rows, &probe_rows)? {
-                        self.plan
-                            .push(format!("  in parallel morsels of {MORSEL} rows"));
+                        if self.ex.collect_plan {
+                            self.plan
+                                .push(format!("  in parallel morsels of {MORSEL} rows"));
+                        }
                         return Ok(rows);
                     }
                 }
@@ -693,14 +711,15 @@ impl<'e, 'a> Bgp<'e, 'a> {
                     if n % 1024 == 0 {
                         budget::check()?;
                     }
-                    for r in pat.view.scan(self.ex.store, pat.pattern(Some(row)))? {
-                        budget::poll()?;
-                        let r = r?;
-                        let next = out.push_tail(row);
-                        if !(bind(pat, &r, next) && iso_ok_in(pats, i, next)) {
-                            out.pop();
-                        }
-                    }
+                    pat.view
+                        .scan_each(self.ex.store, pat.pattern(Some(row)), &mut |r| {
+                            budget::poll()?;
+                            let next = out.push_tail(row);
+                            if !(bind(pat, r, next) && iso_ok_in(pats, i, next)) {
+                                out.pop();
+                            }
+                            Ok(ControlFlow::Continue(()))
+                        })?;
                 }
                 return Ok(out);
             }
@@ -755,10 +774,11 @@ impl<'e, 'a> Bgp<'e, 'a> {
         )
     }
 
-    // @tg: implements:: [[openspec:native-query-execution#Worst-case-optimal cyclic joins]] {since: "2026-10-27"}
-    /// The worst-case-optimal join of a cyclic pattern set.
+    // @tg: implements:: [[openspec:native-query-execution#Worst-case-optimal cyclic joins]] {since: "2026-12-05"}
+    /// The worst-case-optimal join of a cyclic pattern set over flat sorted CSR
+    /// tries with precomputed participant lists and reusable scratch buffers.
     fn generic_join(&mut self) -> Result<Rows> {
-        // variable order: most patterns first, then the most selective
+        // variable order: most patterns first
         let mut order: Vec<usize> = (0..self.nslots).collect();
         let uses = |s: usize, pats: &[Pat]| {
             pats.iter()
@@ -767,8 +787,12 @@ impl<'e, 'a> Bgp<'e, 'a> {
         };
         order.retain(|s| uses(*s, &self.pats) > 0);
         order.sort_by_key(|s| std::cmp::Reverse(uses(*s, &self.pats)));
-        // one trie per pattern over its slots in the global order; leaves are rows
-        let mut tries: Vec<(Vec<usize>, Trie)> = Vec::new();
+
+        // one flat sorted CSR trie per pattern over its slots in the global order
+        let mut trie_slots: Vec<Vec<usize>> = Vec::with_capacity(self.pats.len());
+        let mut tries: Vec<FlatTrie> = Vec::with_capacity(self.pats.len());
+        let mut probe_row = vec![UNBOUND; self.nslots];
+        let mut any_empty = false;
         for i in 0..self.pats.len() {
             let mut slots: Vec<usize> = self.pats[i].slots();
             if let Some(h) = self.pats[i].iso_eid {
@@ -776,67 +800,136 @@ impl<'e, 'a> Bgp<'e, 'a> {
             }
             slots.sort_by_key(|s| order.iter().position(|o| o == s).unwrap_or(usize::MAX));
             slots.dedup();
-            let mut trie = Trie::default();
-            for r in self.scan(i, None)? {
-                if !self.canonical_ok(i, &r)? {
-                    continue;
+            debug_assert!(slots.len() <= 4);
+
+            let mut tuples: Vec<[i64; 4]> = Vec::new();
+            let mut root_count = 0u64;
+            if self.pats[i].canonical {
+                let rows = self.scan(i, None)?;
+                tuples.reserve(rows.len());
+                for r in rows {
+                    if !self.canonical_ok(i, &r)? {
+                        continue;
+                    }
+                    probe_row.fill(UNBOUND);
+                    if !bind(&self.pats[i], &r, &mut probe_row) {
+                        continue;
+                    }
+                    if slots.is_empty() {
+                        root_count += 1;
+                    } else {
+                        let mut k = [0i64; 4];
+                        for (j, &s) in slots.iter().enumerate() {
+                            k[j] = probe_row[s];
+                        }
+                        tuples.push(k);
+                    }
                 }
-                let mut row = vec![UNBOUND; self.nslots];
-                if !bind(&self.pats[i], &r, &mut row) {
-                    continue;
-                }
-                let key: Vec<i64> = slots.iter().map(|s| row[*s]).collect();
-                trie.insert(&key);
+            } else {
+                let pat = &self.pats[i];
+                pat.view
+                    .scan_each(self.ex.store, pat.pattern(None), &mut |r| {
+                        probe_row.fill(UNBOUND);
+                        if bind(pat, r, &mut probe_row) {
+                            if slots.is_empty() {
+                                root_count += 1;
+                            } else {
+                                let mut k = [0i64; 4];
+                                for (j, &s) in slots.iter().enumerate() {
+                                    k[j] = probe_row[s];
+                                }
+                                tuples.push(k);
+                            }
+                        }
+                        Ok(ControlFlow::Continue(()))
+                    })?;
             }
-            self.plan.push(format!(
-                "generic join trie {} over {:?} ({} statements)",
-                self.describe(i, &[]),
-                slots
-                    .iter()
-                    .map(|s| self.vars.get(*s).map_or("_", |v| v.name()))
-                    .collect::<Vec<_>>(),
-                self.pats[i].card
-            ));
-            tries.push((slots, trie));
+            let trie = if slots.is_empty() {
+                FlatTrie::empty_depth(root_count)
+            } else {
+                FlatTrie::build(slots.len(), tuples)
+            };
+            if trie.is_empty() {
+                any_empty = true;
+            }
+            if self.ex.collect_plan {
+                self.plan.push(format!(
+                    "generic join trie {} over {:?} ({} statements)",
+                    self.describe(i, &[]),
+                    slots
+                        .iter()
+                        .map(|s| self.vars.get(*s).map_or("_", |v| v.name()))
+                        .collect::<Vec<_>>(),
+                    self.pats[i].card
+                ));
+            }
+            trie_slots.push(slots);
+            tries.push(trie);
         }
+
         let mut out = Rows::new(self.nslots);
-        let mut row = vec![UNBOUND; self.nslots];
-        let mut cursors: Vec<&Trie> = tries.iter().map(|(_, t)| t).collect();
-        let mut depth: Vec<usize> = vec![0; tries.len()];
         let mut visited = 0u64;
-        self.descend(
-            &order,
-            0,
-            &tries,
-            &mut cursors,
-            &mut depth,
-            &mut row,
-            &mut out,
-            &mut visited,
-        )?;
-        self.plan.push(format!(
-            "generic join visited {visited} keys, {} rows",
-            out.len()
-        ));
+        if !any_empty {
+            // Static participant table: for each recursion depth k, the list of
+            // (trie_idx, trie_level) that bind order[k].
+            let mut parts_by_k: Vec<Vec<(usize, usize)>> = Vec::with_capacity(order.len());
+            let mut depths = vec![0usize; tries.len()];
+            for &s in &order {
+                let mut parts = Vec::new();
+                for (ti, slots) in trie_slots.iter().enumerate() {
+                    if slots.get(depths[ti]) == Some(&s) {
+                        parts.push((ti, depths[ti]));
+                        depths[ti] += 1;
+                    }
+                }
+                parts_by_k.push(parts);
+            }
+            let mut scratch: Vec<LevelScratch> = parts_by_k
+                .iter()
+                .map(|p| LevelScratch::new(p.len()))
+                .collect();
+            let mut cursors: Vec<u32> = vec![0; tries.len()];
+            let mut row = vec![UNBOUND; self.nslots];
+            self.descend(
+                &order,
+                0,
+                &tries,
+                &parts_by_k,
+                &mut scratch,
+                &mut cursors,
+                &mut row,
+                &mut out,
+                &mut visited,
+            )?;
+        }
+        if self.ex.collect_plan {
+            self.plan.push(format!(
+                "generic join visited {visited} keys, {} rows",
+                out.len()
+            ));
+        }
         Ok(out)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn descend<'t>(
+    fn descend(
         &self,
         order: &[usize],
         k: usize,
-        tries: &'t [(Vec<usize>, Trie)],
-        cursors: &mut Vec<&'t Trie>,
-        depth: &mut Vec<usize>,
-        row: &mut Vec<i64>,
+        tries: &[FlatTrie],
+        parts_by_k: &[Vec<(usize, usize)>],
+        scratch: &mut [LevelScratch],
+        cursors: &mut [u32],
+        row: &mut [i64],
         out: &mut Rows,
         visited: &mut u64,
     ) -> Result<()> {
         if k == order.len() {
-            // every pattern has bound all its slots: check isomorphism, then emit
-            // one row per combination of statement multiplicities
-            let mult: u64 = cursors.iter().map(|c| c.count.max(1)).product();
+            let mult: u64 = tries
+                .iter()
+                .enumerate()
+                .map(|(i, t)| t.leaf_mult(cursors[i]))
+                .product();
             if (0..self.pats.len()).all(|i| self.iso_ok(i, row)) {
                 for _ in 0..mult {
                     budget::poll()?;
@@ -847,61 +940,216 @@ impl<'e, 'a> Bgp<'e, 'a> {
             return Ok(());
         }
         let s = order[k];
-        let parts: Vec<usize> = (0..tries.len())
-            .filter(|i| tries[*i].0.get(depth[*i]) == Some(&s))
-            .collect();
+        let parts = &parts_by_k[k];
+        let (cur_sc, rest_sc) = scratch.split_at_mut(1);
         if parts.is_empty() {
-            return self.descend(order, k + 1, tries, cursors, depth, row, out, visited);
+            return self.descend(order, k + 1, tries, parts_by_k, rest_sc, cursors, row, out, visited);
         }
-        // iterate the smallest level, probe the others
-        let smallest = *parts
-            .iter()
-            .min_by_key(|i| cursors[**i].children.len())
-            .expect("a participant");
-        let level: &'t Trie = cursors[smallest];
-        *visited += level.children.len() as u64;
-        // the cursors of this level, restored after each value
-        let saved: Vec<&'t Trie> = parts.iter().map(|i| cursors[*i]).collect();
-        let mut next: Vec<&'t Trie> = Vec::with_capacity(parts.len());
-        for &v in level.children.keys() {
-            next.clear();
-            for c in &saved {
-                match c.children.get(&v) {
-                    Some(c) => next.push(c),
-                    None => break,
+        let sc = &mut cur_sc[0];
+        let mut small_pi = 0usize;
+        let mut small_len = usize::MAX;
+        for (pi, &(ti, lvl)) in parts.iter().enumerate() {
+            let node = cursors[ti];
+            sc.saved[pi] = node;
+            let (a, b) = tries[ti].children_range(lvl, node);
+            sc.lo[pi] = a;
+            sc.end[pi] = b;
+            let len = b - a;
+            if len < small_len {
+                small_len = len;
+                small_pi = pi;
+            }
+        }
+        if small_len == 0 {
+            return Ok(());
+        }
+        *visited += small_len as u64;
+        let (small_ti, small_lvl) = parts[small_pi];
+        let small_a = sc.lo[small_pi];
+        let small_b = sc.end[small_pi];
+        let small_keys = &tries[small_ti].keys[small_lvl];
+        for small_idx in small_a..small_b {
+            if (small_idx - small_a) & 1023 == 0 {
+                budget::check()?;
+            }
+            let v = small_keys[small_idx];
+            sc.matched[small_pi] = small_idx as u32;
+            let mut all_ok = true;
+            for (pi, &(ti, lvl)) in parts.iter().enumerate() {
+                if pi == small_pi {
+                    continue;
+                }
+                let keys = &tries[ti].keys[lvl][..sc.end[pi]];
+                let (pos, found) = gallop_find(keys, sc.lo[pi], v);
+                if found {
+                    sc.matched[pi] = pos as u32;
+                    sc.lo[pi] = pos + 1;
+                } else {
+                    sc.lo[pi] = pos;
+                    if pos == sc.end[pi] {
+                        return Ok(());
+                    }
+                    all_ok = false;
+                    break;
                 }
             }
-            if next.len() < parts.len() {
+            if !all_ok {
                 continue;
             }
-            for (i, c) in parts.iter().zip(&next) {
-                cursors[*i] = *c;
-                depth[*i] += 1;
+            for (pi, &(ti, _)) in parts.iter().enumerate() {
+                cursors[ti] = sc.matched[pi];
             }
             row[s] = v;
-            self.descend(order, k + 1, tries, cursors, depth, row, out, visited)?;
+            self.descend(order, k + 1, tries, parts_by_k, rest_sc, cursors, row, out, visited)?;
             row[s] = UNBOUND;
-            for (i, c) in parts.iter().zip(&saved) {
-                cursors[*i] = *c;
-                depth[*i] -= 1;
+            for (pi, &(ti, _)) in parts.iter().enumerate() {
+                cursors[ti] = sc.saved[pi];
             }
         }
         Ok(())
     }
 }
 
-/// A hash trie: one level per variable, leaf counts for bag multiplicity.
-#[derive(Debug, Default)]
-struct Trie {
-    children: FxHashMap<i64, Trie>,
-    count: u64,
+/// Reusable scratch buffers for one recursion level of [`Bgp::descend`].
+struct LevelScratch {
+    saved: Vec<u32>,
+    lo: Vec<usize>,
+    end: Vec<usize>,
+    matched: Vec<u32>,
 }
 
-impl Trie {
-    fn insert(&mut self, key: &[i64]) {
-        match key.split_first() {
-            None => self.count += 1,
-            Some((k, rest)) => self.children.entry(*k).or_default().insert(rest),
+impl LevelScratch {
+    fn new(n: usize) -> Self {
+        Self {
+            saved: vec![0; n],
+            lo: vec![0; n],
+            end: vec![0; n],
+            matched: vec![0; n],
+        }
+    }
+}
+
+/// Exponential (galloping) search for `target` in sorted `slice[start..]`.
+/// Returns `(pos, found)` where `pos` is the first index `>= start` with
+/// `slice[pos] >= target` (or `slice.len()`).
+#[inline]
+fn gallop_find(slice: &[i64], start: usize, target: i64) -> (usize, bool) {
+    let n = slice.len();
+    if start >= n {
+        return (n, false);
+    }
+    let cur = slice[start];
+    if cur >= target {
+        return (start, cur == target);
+    }
+    let mut step = 1usize;
+    let mut lo = start;
+    while lo + step < n && slice[lo + step] < target {
+        lo += step;
+        step <<= 1;
+    }
+    let hi = (lo + step + 1).min(n);
+    let sub = &slice[lo + 1..hi];
+    match sub.binary_search(&target) {
+        Ok(i) => (lo + 1 + i, true),
+        Err(i) => (lo + 1 + i, false),
+    }
+}
+
+/// A flat sorted CSR trie: contiguous per-level key arrays and parent-to-child
+/// offset arrays, with leaf multiplicities for bag semantics.
+#[derive(Debug)]
+struct FlatTrie {
+    depth: usize,
+    root_count: u64,
+    keys: Vec<Vec<i64>>,
+    offsets: Vec<Vec<u32>>,
+    leaf_counts: Vec<u64>,
+}
+
+impl FlatTrie {
+    fn empty_depth(root_count: u64) -> Self {
+        Self {
+            depth: 0,
+            root_count,
+            keys: Vec::new(),
+            offsets: Vec::new(),
+            leaf_counts: Vec::new(),
+        }
+    }
+
+    fn build(depth: usize, mut tuples: Vec<[i64; 4]>) -> Self {
+        if tuples.is_empty() {
+            return Self {
+                depth,
+                root_count: 0,
+                keys: vec![Vec::new(); depth],
+                offsets: (0..depth)
+                    .map(|l| if l == 0 { vec![0, 0] } else { vec![0] })
+                    .collect(),
+                leaf_counts: Vec::new(),
+            };
+        }
+        tuples.sort_unstable();
+        let mut keys: Vec<Vec<i64>> = vec![Vec::new(); depth];
+        let mut offsets: Vec<Vec<u32>> = vec![Vec::new(); depth];
+        let mut leaf_counts: Vec<u64> = Vec::new();
+        let mut spans: Vec<(usize, usize)> = vec![(0, tuples.len())];
+        let mut next_spans: Vec<(usize, usize)> = Vec::new();
+        for level in 0..depth {
+            let is_leaf = level + 1 == depth;
+            offsets[level].reserve(spans.len() + 1);
+            offsets[level].push(0);
+            next_spans.clear();
+            for &(s, e) in &spans {
+                let mut i = s;
+                while i < e {
+                    let k = tuples[i][level];
+                    let mut j = i + 1;
+                    while j < e && tuples[j][level] == k {
+                        j += 1;
+                    }
+                    keys[level].push(k);
+                    if is_leaf {
+                        leaf_counts.push((j - i) as u64);
+                    } else {
+                        next_spans.push((i, j));
+                    }
+                    i = j;
+                }
+                offsets[level].push(keys[level].len() as u32);
+            }
+            std::mem::swap(&mut spans, &mut next_spans);
+        }
+        Self {
+            depth,
+            root_count: 0,
+            keys,
+            offsets,
+            leaf_counts,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        if self.depth == 0 {
+            self.root_count == 0
+        } else {
+            self.keys[0].is_empty()
+        }
+    }
+
+    #[inline]
+    fn children_range(&self, level: usize, node: u32) -> (usize, usize) {
+        let o = &self.offsets[level];
+        (o[node as usize] as usize, o[node as usize + 1] as usize)
+    }
+
+    #[inline]
+    fn leaf_mult(&self, cursor: u32) -> u64 {
+        if self.depth == 0 {
+            self.root_count
+        } else {
+            self.leaf_counts[cursor as usize]
         }
     }
 }

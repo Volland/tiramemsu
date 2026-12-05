@@ -4,6 +4,7 @@
 //! `tm_path` is.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
 
 use tm_core::store::ReadStore;
 use tm_core::vocab::{RDF, SYS};
@@ -23,6 +24,130 @@ use tm_store::{Pattern, StmtRow, View};
 use crate::exec::{store_view, Exec};
 use crate::rel::{Col, Rel};
 use crate::value::V;
+
+/// Neighbour cache shared across repeated path searches on one snapshot.
+struct FetchCache {
+    rv: Option<(View, Rv)>,
+    sys: HashMap<i64, bool>,
+}
+
+impl FetchCache {
+    fn new() -> Self {
+        Self {
+            rv: None,
+            sys: HashMap::new(),
+        }
+    }
+}
+
+enum CacheRef<'a> {
+    Owned(FetchCache),
+    Borrowed(&'a mut FetchCache),
+}
+
+impl CacheRef<'_> {
+    fn get_mut(&mut self) -> &mut FetchCache {
+        match self {
+            CacheRef::Owned(c) => c,
+            CacheRef::Borrowed(c) => c,
+        }
+    }
+}
+
+/// [`PathSource`] on a snapshot with caches hoisted across outer rows of a
+/// correlated path join (`path::eval`).
+struct CachedStorePathSource<'a> {
+    store: &'a dyn ReadStore,
+    vocab: Option<Vocab>,
+    iris: HashMap<String, Option<ObjectId>>,
+    views: HashMap<ViewSpec, Option<ResolvedView>>,
+    in_graph: Option<Option<i64>>,
+    fetch_cache: FetchCache,
+}
+
+impl<'a> CachedStorePathSource<'a> {
+    fn new(store: &'a dyn ReadStore) -> Self {
+        Self {
+            store,
+            vocab: None,
+            iris: HashMap::new(),
+            views: HashMap::new(),
+            in_graph: None,
+            fetch_cache: FetchCache::new(),
+        }
+    }
+
+    fn in_graph_id(&mut self) -> Result<Option<i64>> {
+        if let Some(id) = self.in_graph {
+            return Ok(id);
+        }
+        let id = tm_store::dict::encode(self.store, &Value::iri(tm_core::vocab::SYS_IN_GRAPH))?
+            .map(ObjectId::raw);
+        self.in_graph = Some(id);
+        Ok(id)
+    }
+}
+
+impl PathSource for CachedStorePathSource<'_> {
+    fn vocab(&mut self) -> Result<Vocab> {
+        if let Some(v) = &self.vocab {
+            return Ok(v.clone());
+        }
+        let (v, prefixes) = tm_store::read::settings(self.store)?;
+        let mut out = Vocab::default();
+        if let Some(v) = v {
+            out.vocab = v;
+        }
+        out.prefixes = prefixes;
+        self.vocab = Some(out.clone());
+        Ok(out)
+    }
+
+    fn encode_iri(&mut self, iri: &str) -> Result<Option<ObjectId>> {
+        if let Some(&id) = self.iris.get(iri) {
+            return Ok(id);
+        }
+        let id = tm_store::dict::encode(self.store, &Value::iri(iri))?;
+        self.iris.insert(iri.to_string(), id);
+        Ok(id)
+    }
+
+    fn resolve_view(&mut self, spec: ViewSpec) -> Result<Option<ResolvedView>> {
+        if let Some(v) = self.views.get(&spec) {
+            return Ok(*v);
+        }
+        let mut src = crate::source::StoreSource(self.store);
+        let v = tm_exec::plan::resolve::resolve_with(&mut src, &spec.into())?;
+        self.views.insert(spec, v);
+        Ok(v)
+    }
+
+    fn fetcher<'s>(
+        &'s mut self,
+        view: ResolvedView,
+        _batch: usize,
+        graphs: Option<&[ObjectId]>,
+    ) -> Result<Box<dyn NeighbourFetch + 's>> {
+        let scope = match graphs {
+            None => Scope::All,
+            Some([]) => Scope::Nothing,
+            Some(gs) => match self.in_graph_id()? {
+                None => Scope::Nothing,
+                Some(ig) => Scope::Graphs {
+                    in_graph: ig,
+                    ids: gs.iter().map(|g| g.raw()).collect(),
+                },
+            },
+        };
+        let store = self.store;
+        Ok(Box::new(StoreFetch {
+            store,
+            view: store_view(&view),
+            scope,
+            cache: CacheRef::Borrowed(&mut self.fetch_cache),
+        }))
+    }
+}
 
 /// [`PathSource`] on a snapshot.
 pub struct StorePathSource<'a>(pub &'a dyn ReadStore);
@@ -70,8 +195,7 @@ impl PathSource for StorePathSource<'_> {
             store: self.0,
             view: store_view(&view),
             scope,
-            rv: None,
-            sys: HashMap::new(),
+            cache: CacheRef::Owned(FetchCache::new()),
         }))
     }
 }
@@ -90,20 +214,23 @@ struct Rv {
 }
 
 /// Neighbours read from the permutations (the native [`NeighbourFetch`]).
+// @tg: implements:: [[openspec:native-query-execution#Allocation-free probes and single-sort native paths]] {since: "2026-12-05"}
 struct StoreFetch<'a> {
     store: &'a dyn ReadStore,
     view: View,
     scope: Scope,
-    rv: Option<Rv>,
-    sys: HashMap<i64, bool>,
+    cache: CacheRef<'a>,
 }
 
 impl StoreFetch<'_> {
     fn load_rv(&mut self) -> Result<()> {
-        if self.rv.is_some() {
+        let view = self.view;
+        let cache = self.cache.get_mut();
+        if cache.rv.as_ref().is_some_and(|(v, _)| *v == view) {
             return Ok(());
         }
-        let enc = |iri: &str| tm_store::dict::encode(self.store, &Value::iri(iri));
+        let store = self.store;
+        let enc = |iri: &str| tm_store::dict::encode(store, &Value::iri(iri));
         let mut rv = Rv {
             edge_true: HashSet::new(),
             edge_false: HashSet::new(),
@@ -114,10 +241,7 @@ impl StoreFetch<'_> {
                 ObjectId::from_unsigned(Tag::Bool, 1).raw(),
                 ObjectId::from_unsigned(Tag::Bool, 0).raw(),
             );
-            for r in self
-                .view
-                .scan_eid(self.store, Pattern::new(None, Some(p.raw()), None))?
-            {
+            for r in view.scan_eid(store, Pattern::new(None, Some(p.raw()), None))? {
                 rv.edge_true.remove(&r.s);
                 rv.edge_false.remove(&r.s);
                 if r.o == yes {
@@ -127,27 +251,28 @@ impl StoreFetch<'_> {
                 }
             }
         }
-        self.rv = Some(rv);
+        cache.rv = Some((view, rv));
         Ok(())
     }
 
     fn is_sys(&mut self, p: i64) -> Result<bool> {
-        if let Some(b) = self.sys.get(&p) {
+        let store = self.store;
+        let cache = self.cache.get_mut();
+        if let Some(b) = cache.sys.get(&p) {
             return Ok(*b);
         }
         let id = ObjectId::from_raw(p);
         let b = id.tag_bits() == Tag::Iri as u8
-            && self
-                .store
+            && store
                 .term(id.unsigned_payload() as i64)?
                 .is_some_and(|t| t.lex.starts_with(SYS));
-        self.sys.insert(p, b);
+        cache.sys.insert(p, b);
         Ok(b)
     }
 
     fn passes(&mut self, p: i64, o: i64) -> Result<bool> {
         let sys = self.is_sys(p)?;
-        let rv = self.rv.as_ref().expect("loaded");
+        let (_, rv) = self.cache.get_mut().rv.as_ref().expect("loaded");
         if Some(p) == rv.rdf_type || sys || rv.edge_false.contains(&p) {
             return Ok(false);
         }
@@ -160,64 +285,65 @@ impl StoreFetch<'_> {
             Scope::Nothing => false,
             Scope::Graphs { in_graph, ids } => {
                 let mut found = false;
-                for m in self
-                    .view
-                    .scan(self.store, Pattern::new(Some(eid), Some(*in_graph), None))?
-                {
-                    if ids.contains(&m?.o) {
-                        found = true;
-                        break;
-                    }
-                }
+                self.view.scan_each(
+                    self.store,
+                    Pattern::new(Some(eid), Some(*in_graph), None),
+                    &mut |m| {
+                        if ids.contains(&m.o) {
+                            found = true;
+                            Ok(ControlFlow::Break(()))
+                        } else {
+                            Ok(ControlFlow::Continue(()))
+                        }
+                    },
+                )?;
                 found
             }
         })
     }
 
-    /// `(from, eid, to, p, row)` of the statements one letter steps over from `n`.
-    fn rows(&self, letter: &RLetter, n: i64) -> Result<Vec<(i64, i64, i64, StmtRow)>> {
-        let scan = |pat: Pattern| -> Result<Vec<StmtRow>> { self.view.scan_eid(self.store, pat) };
-        Ok(match (&letter.fetch, letter.dir) {
-            (Fetch::Dead, _) => Vec::new(),
-            (Fetch::Pred { p, .. }, Dir::Out) => scan(Pattern::new(Some(n), Some(p.raw()), None))?
-                .into_iter()
-                .map(|r| (r.s, r.eid, r.o, r))
-                .collect(),
-            (Fetch::Pred { p, .. }, Dir::In) => scan(Pattern::new(None, Some(p.raw()), Some(n)))?
-                .into_iter()
-                .map(|r| (r.o, r.eid, r.s, r))
-                .collect(),
-            (Fetch::Other { .. }, Dir::Out) => scan(Pattern::new(Some(n), None, None))?
-                .into_iter()
-                .map(|r| (r.s, r.eid, r.o, r))
-                .collect(),
-            (Fetch::Other { .. }, Dir::In) => scan(Pattern::new(None, None, Some(n)))?
-                .into_iter()
-                .map(|r| (r.o, r.eid, r.s, r))
-                .collect(),
-            (Fetch::Virtual(k), Dir::Out) => match self.store.statement(n)? {
-                Some(r) if self.view.selects(&r) => {
-                    let to = match k {
-                        HopKind::Subject => r.s,
-                        HopKind::Object => r.o,
-                        _ => r.p,
-                    };
-                    vec![(r.eid, r.eid, to, r)]
+    fn push_nb(
+        &mut self,
+        letter: &RLetter,
+        virt: Option<HopKind>,
+        from: i64,
+        eid: i64,
+        to: i64,
+        r: &StmtRow,
+        out: &mut HashMap<i64, Vec<Nb>>,
+    ) -> Result<()> {
+        if !self.in_scope(r.eid)? {
+            return Ok(());
+        }
+        let object = if letter.dir == Dir::Out { to } else { from };
+        match &letter.fetch {
+            Fetch::Other { excl } => {
+                if excl.binary_search(&r.p).is_ok() || !self.passes(r.p, object)? {
+                    return Ok(());
                 }
-                _ => Vec::new(),
-            },
-            (Fetch::Virtual(k), Dir::In) => {
-                let pat = match k {
-                    HopKind::Subject => Pattern::new(Some(n), None, None),
-                    HopKind::Object => Pattern::new(None, None, Some(n)),
-                    _ => Pattern::new(None, Some(n), None),
-                };
-                scan(pat)?
-                    .into_iter()
-                    .map(|r| (n, r.eid, r.eid, r))
-                    .collect()
             }
-        })
+            Fetch::Pred { rv: Some(want), .. } => {
+                if self.passes(r.p, object)? != *want {
+                    return Ok(());
+                }
+            }
+            _ => {}
+        }
+        let (kind, p) = match virt {
+            Some(k) => (k, virtual_pred_id(k).raw()),
+            None => (HopKind::Stored, r.p),
+        };
+        out.entry(from).or_default().push(Nb {
+            from,
+            eid,
+            to,
+            p,
+            kind,
+            dir: letter.dir,
+            v_from: r.v_from,
+            v_to: r.v_to,
+        });
+        Ok(())
     }
 }
 
@@ -238,10 +364,15 @@ impl NeighbourFetch for StoreFetch<'_> {
             Fetch::Virtual(k) => Some(*k),
             _ => None,
         };
-        let mut seen: HashSet<i64> = HashSet::new();
+        let view = self.view;
+        let store = self.store;
+        let mut seen: Option<HashSet<i64>> =
+            (nodes.len() > 1).then(|| HashSet::with_capacity(nodes.len()));
         for &n in nodes {
-            if !seen.insert(n) {
-                continue;
+            if let Some(s) = &mut seen {
+                if !s.insert(n) {
+                    continue;
+                }
             }
             let keep = match ObjectId::from_raw(n).tag() {
                 Err(_) => false,
@@ -254,42 +385,59 @@ impl NeighbourFetch for StoreFetch<'_> {
             if !keep {
                 continue;
             }
-            for (from, eid, to, r) in self.rows(letter, n)? {
-                if !self.in_scope(r.eid)? {
-                    continue;
+            match (&letter.fetch, letter.dir) {
+                (Fetch::Dead, _) => {}
+                (Fetch::Pred { p, .. }, Dir::Out) => {
+                    view.scan_each(store, Pattern::new(Some(n), Some(p.raw()), None), &mut |r| {
+                        self.push_nb(letter, virt, r.s, r.eid, r.o, r, &mut out)?;
+                        Ok(ControlFlow::Continue(()))
+                    })?;
                 }
-                let object = if letter.dir == Dir::Out { to } else { from };
-                match &letter.fetch {
-                    Fetch::Other { excl } => {
-                        if excl.binary_search(&r.p).is_ok() || !self.passes(r.p, object)? {
-                            continue;
+                (Fetch::Pred { p, .. }, Dir::In) => {
+                    view.scan_each(store, Pattern::new(None, Some(p.raw()), Some(n)), &mut |r| {
+                        self.push_nb(letter, virt, r.o, r.eid, r.s, r, &mut out)?;
+                        Ok(ControlFlow::Continue(()))
+                    })?;
+                }
+                (Fetch::Other { .. }, Dir::Out) => {
+                    view.scan_each(store, Pattern::new(Some(n), None, None), &mut |r| {
+                        self.push_nb(letter, virt, r.s, r.eid, r.o, r, &mut out)?;
+                        Ok(ControlFlow::Continue(()))
+                    })?;
+                }
+                (Fetch::Other { .. }, Dir::In) => {
+                    view.scan_each(store, Pattern::new(None, None, Some(n)), &mut |r| {
+                        self.push_nb(letter, virt, r.o, r.eid, r.s, r, &mut out)?;
+                        Ok(ControlFlow::Continue(()))
+                    })?;
+                }
+                (Fetch::Virtual(k), Dir::Out) => {
+                    if let Some(r) = store.statement(n)? {
+                        if view.selects(&r) {
+                            let to = match k {
+                                HopKind::Subject => r.s,
+                                HopKind::Object => r.o,
+                                _ => r.p,
+                            };
+                            self.push_nb(letter, virt, r.eid, r.eid, to, &r, &mut out)?;
                         }
                     }
-                    Fetch::Pred { rv: Some(want), .. } => {
-                        if self.passes(r.p, object)? != *want {
-                            continue;
-                        }
-                    }
-                    _ => {}
                 }
-                let (kind, p) = match virt {
-                    Some(k) => (k, virtual_pred_id(k).raw()),
-                    None => (HopKind::Stored, r.p),
-                };
-                out.entry(from).or_default().push(Nb {
-                    from,
-                    eid,
-                    to,
-                    p,
-                    kind,
-                    dir: letter.dir,
-                    v_from: r.v_from,
-                    v_to: r.v_to,
-                });
+                (Fetch::Virtual(k), Dir::In) => {
+                    let pat = match k {
+                        HopKind::Subject => Pattern::new(Some(n), None, None),
+                        HopKind::Object => Pattern::new(None, None, Some(n)),
+                        _ => Pattern::new(None, Some(n), None),
+                    };
+                    view.scan_each(store, pat, &mut |r| {
+                        self.push_nb(letter, virt, n, r.eid, r.eid, r, &mut out)?;
+                        Ok(ControlFlow::Continue(()))
+                    })?;
+                }
             }
         }
         for v in out.values_mut() {
-            v.sort_by_key(Nb::key);
+            v.sort_unstable_by_key(Nb::key);
         }
         Ok(out)
     }
@@ -399,6 +547,7 @@ pub fn eval(ex: &Exec<'_>, p: &PPath, acc: &Rel) -> Result<Rel> {
     };
     let with_path = mode != PathMode::Reachability;
     let width = out.vars.len();
+    let mut src = CachedStorePathSource::new(ex.store);
     for row in &acc.rows {
         let start = match (&p.arg, start_col) {
             (PTerm::Id(id), _) => Some(*id),
@@ -432,7 +581,6 @@ pub fn eval(ex: &Exec<'_>, p: &PPath, acc: &Rel) -> Result<Rel> {
                 graphs,
                 time_respecting: va.time_respecting,
             };
-            let mut src = StorePathSource(ex.store);
             let mut found = Vec::new();
             engine.run_on(&mut src, &req, &mut |r| {
                 found.push(r);
@@ -466,11 +614,13 @@ pub fn eval(ex: &Exec<'_>, p: &PPath, acc: &Rel) -> Result<Rel> {
             }
         }
     }
-    ex.note(format!(
-        "path {} ({:?}, {} rows)",
-        p.text,
-        mode,
-        out.rows.len()
-    ));
+    ex.note_with(|| {
+        format!(
+            "path {} ({:?}, {} rows)",
+            p.text,
+            mode,
+            out.rows.len()
+        )
+    });
     Ok(out)
 }

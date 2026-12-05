@@ -3,6 +3,7 @@
 //! predicates of `tm_core::view::scan_predicates` as row filters.
 
 use std::collections::{BTreeSet, HashSet};
+use std::ops::ControlFlow;
 
 use tm_core::event::{Event, Op};
 use tm_core::{
@@ -94,13 +95,31 @@ impl View {
             .filter(move |r| r.as_ref().map_or(true, |r| me.selects(r))))
     }
 
+    /// Streams every statement of `pat` selected by this view to `f` without
+    /// boxing an iterator. Returning `ControlFlow::Break(())` stops early.
+    pub fn scan_each(
+        &self,
+        store: &dyn ReadStore,
+        pat: Pattern,
+        f: &mut dyn FnMut(&StmtRow) -> Result<ControlFlow<()>>,
+    ) -> Result<()> {
+        let me = *self;
+        store.scan_each(pat, self.scope(), &mut |r| {
+            if me.selects(r) {
+                f(r)
+            } else {
+                Ok(ControlFlow::Continue(()))
+            }
+        })
+    }
+
     /// The statements of `pat` selected by this view, in eid order.
     pub fn scan_eid(&self, store: &dyn ReadStore, pat: Pattern) -> Result<Vec<StmtRow>> {
-        let mut rows: Vec<StmtRow> = store
-            .scan_eid(pat, self.scope())?
-            .into_iter()
-            .filter(|r| self.selects(r))
-            .collect();
+        let mut rows = Vec::new();
+        self.scan_each(store, pat, &mut |r| {
+            rows.push(*r);
+            Ok(ControlFlow::Continue(()))
+        })?;
         rows.sort_unstable_by_key(|r| r.eid);
         Ok(rows)
     }

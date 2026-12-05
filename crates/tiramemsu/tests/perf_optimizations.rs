@@ -853,3 +853,291 @@ fn redb_scoped_write_matches_sqlite_on_mixed_history() {
         redb_db.now().triples(None, None, None).unwrap().len()
     );
 }
+
+// @tg: verifies:: [[openspec:native-query-execution#Zero-overhead execution without explain formatting#Count query performs zero dictionary lookups during execution]] {since: "2026-12-05", level: integration}
+#[cfg(all(feature = "redb", feature = "sparql"))]
+#[test]
+fn native_count_query_performs_zero_dictionary_lookups() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tm_core::store::{Pattern, ReadStore, RowIter, Scope, StmtRow, TermRow, TextDoc, VolatileRow, EmbeddingRow};
+    use tm_core::term::TermKey;
+    use tm_core::{LineageRow, Role};
+    use tm_redb::{RedbOptions, RedbStore};
+
+    struct CountingStore<'a> {
+        inner: &'a dyn ReadStore,
+        term_calls: AtomicUsize,
+    }
+    impl ReadStore for CountingStore<'_> {
+        fn meta(&self, key: &str) -> tm_core::Result<Option<i64>> { self.inner.meta(key) }
+        fn term(&self, id: i64) -> tm_core::Result<Option<TermRow>> {
+            self.term_calls.fetch_add(1, Ordering::Relaxed);
+            self.inner.term(id)
+        }
+        fn term_id(&self, key: &TermKey) -> tm_core::Result<Option<i64>> { self.inner.term_id(key) }
+        fn tx_instant(&self, t: i64) -> tm_core::Result<Option<i64>> { self.inner.tx_instant(t) }
+        fn tx_at_or_before(&self, instant: i64) -> tm_core::Result<i64> { self.inner.tx_at_or_before(instant) }
+        fn statement(&self, eid: i64) -> tm_core::Result<Option<StmtRow>> { self.inner.statement(eid) }
+        fn scan(&self, pat: Pattern, scope: Scope) -> tm_core::Result<RowIter<'_>> { self.inner.scan(pat, scope) }
+        fn scan_each(
+            &self,
+            pat: Pattern,
+            scope: Scope,
+            f: &mut dyn FnMut(&StmtRow) -> tm_core::Result<std::ops::ControlFlow<()>>,
+        ) -> tm_core::Result<()> {
+            self.inner.scan_each(pat, scope, f)
+        }
+        fn count(&self, pat: Pattern, scope: Scope, cap: u64) -> tm_core::Result<u64> { self.inner.count(pat, scope, cap) }
+        fn term_count(&self) -> tm_core::Result<Option<u64>> { self.inner.term_count() }
+        fn predicate_stats(&self, p: i64) -> tm_core::Result<Option<(u64, u64, u64)>> { self.inner.predicate_stats(p) }
+        fn access_path(&self, pat: Pattern, scope: Scope) -> Option<String> { self.inner.access_path(pat, scope) }
+        fn added_since(&self, t: i64) -> tm_core::Result<RowIter<'_>> { self.inner.added_since(t) }
+        fn retracted_since(&self, t: i64) -> tm_core::Result<RowIter<'_>> { self.inner.retracted_since(t) }
+        fn pred_multi(&self, p: i64) -> tm_core::Result<bool> { self.inner.pred_multi(p) }
+        fn pred_multi_all(&self) -> tm_core::Result<Vec<i64>> { self.inner.pred_multi_all() }
+        fn volatile(&self, s: i64, key: i64) -> tm_core::Result<Option<VolatileRow>> { self.inner.volatile(s, key) }
+        fn volatile_all(&self) -> tm_core::Result<Vec<(i64, i64, VolatileRow)>> { self.inner.volatile_all() }
+        fn has_volatile_any(&self) -> tm_core::Result<bool> { self.inner.has_volatile_any() }
+        fn embedding(&self, model: i64, eid: i64) -> tm_core::Result<Option<EmbeddingRow>> { self.inner.embedding(model, eid) }
+        fn embeddings_all(&self) -> tm_core::Result<Vec<EmbeddingRow>> { self.inner.embeddings_all() }
+        fn lineage(&self, role: Role) -> tm_core::Result<Option<LineageRow>> { self.inner.lineage(role) }
+        fn embeddings(&self, model: i64) -> tm_core::Result<Box<dyn Iterator<Item = tm_core::Result<EmbeddingRow>> + '_>> { self.inner.embeddings(model) }
+        fn text_doc(&self, value: i64) -> tm_core::Result<Option<TextDoc>> { self.inner.text_doc(value) }
+        fn text_postings(&self, token: &str) -> tm_core::Result<Vec<(i64, Vec<u32>)>> { self.inner.text_postings(token) }
+        fn text_tokens_with_prefix(&self, prefix: &str) -> tm_core::Result<Vec<String>> { self.inner.text_tokens_with_prefix(prefix) }
+        fn text_stats(&self) -> tm_core::Result<(u64, u64)> { self.inner.text_stats() }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("count_zero.redb");
+    let db = Db::open(
+        &path,
+        OpenOptions {
+            backend: tiramemsu::Backend::Redb,
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap();
+    db.transact(TxOptions::default(), |tx| {
+        for i in 0..20 {
+            tx.assert(
+                Value::iri(v(&format!("n{i}"))),
+                Value::iri(v("knows")),
+                Value::iri(v(&format!("n{}", i + 1))),
+                Valid::ALWAYS,
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+
+    let store = RedbStore::open(&path, RedbOptions::default()).unwrap();
+    let rd = store.open_read().unwrap();
+    let counting = CountingStore {
+        inner: &rd,
+        term_calls: AtomicUsize::new(0),
+    };
+    let b = tiramemsu::ir::builder::IrBuilder::sparql();
+    let bgp = tiramemsu::ir::Op::join(vec![
+        b.triple("?a", "v:knows", "?b"),
+        b.triple("?b", "v:knows", "?c"),
+    ]);
+    let ir_q = b.query(bgp.aggregate(&[], vec![tiramemsu::ir::Agg::count_star("n")]));
+    let engine = tm_exec::QueryEngine::new(Default::default(), Default::default(), 1024);
+    let prep = engine.prepare(&ir_q, &tiramemsu::ir::Params::new()).unwrap();
+    let res = tm_native::execute(&engine, &counting, tm_exec::CacheMode::Scoped, &prep).unwrap();
+    assert_eq!(res.rows.len(), 1);
+    assert_eq!(
+        counting.term_calls.load(Ordering::Relaxed),
+        0,
+        "count query must perform zero dictionary term() lookups during execute"
+    );
+    assert_eq!(res.stats.dictionary_reads, 0);
+}
+
+// @tg: verifies:: [[openspec:native-query-execution#Zero-overhead execution without explain formatting#Explain still reports full plan steps]] {since: "2026-12-05", level: integration}
+#[cfg(all(feature = "redb", feature = "sparql"))]
+#[test]
+fn native_explain_still_reports_full_plan_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("explain_plan.redb");
+    let db = Db::open(
+        &path,
+        OpenOptions {
+            backend: tiramemsu::Backend::Redb,
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap();
+    db.transact(TxOptions::default(), |tx| {
+        for i in 0..10 {
+            tx.assert(
+                Value::iri(v(&format!("n{i}"))),
+                Value::iri(v("knows")),
+                Value::iri(v(&format!("n{}", i + 1))),
+                Valid::ALWAYS,
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+
+    let ex = db
+        .now()
+        .explain_sparql("SELECT (COUNT(*) AS ?n) WHERE { ?a v:knows ?b . ?b v:knows ?c }")
+        .unwrap();
+    assert!(
+        ex.query_plan.len() >= 2,
+        "expected full join plan steps in explain, got {:?}",
+        ex.query_plan
+    );
+    assert!(
+        ex.query_plan.iter().any(|l| l.contains("scan") && l.contains("knows")),
+        "expected permutation scan and predicate IRI in explain, got {:?}",
+        ex.query_plan
+    );
+}
+
+// @tg: verifies:: [[openspec:native-query-execution#Allocation-free probes and single-sort native paths#Shortest and trail paths match SQLite identically]] {since: "2026-12-05", level: integration}
+#[cfg(all(feature = "redb", feature = "sparql", feature = "cypher"))]
+#[test]
+fn native_shortest_trail_and_correlated_paths_match_sqlite() {
+    let dir = tempfile::tempdir().unwrap();
+    let sql_db = Db::open(dir.path().join("paths_sql.db"), OpenOptions::default()).unwrap();
+    let redb_db = Db::open(
+        dir.path().join("paths_redb.redb"),
+        OpenOptions {
+            backend: tiramemsu::Backend::Redb,
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap();
+
+    let edges = [
+        ("a", "b"), ("b", "c"), ("c", "d"), ("a", "e"), ("e", "d"),
+        ("b", "e"), ("d", "b"), ("a", "c"), ("c", "e"), ("e", "f"),
+    ];
+    for db in [&sql_db, &redb_db] {
+        db.transact(TxOptions::default(), |tx| {
+            for (u, w) in edges {
+                tx.assert(Value::iri(v(u)), Value::iri(v("e")), Value::iri(v(w)), Valid::ALWAYS)?;
+            }
+            for u in ["a", "b", "c"] {
+                tx.assert(Value::iri(v(u)), Value::iri(v("start")), Value::Bool(true), Valid::ALWAYS)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    // Reachability (direct API + correlated SPARQL path)
+    let q_corr = "SELECT ?s ?t WHERE { ?s v:start true . ?s v:e+ ?t } ORDER BY ?s ?t";
+    let s1 = sql_db.now().sparql(q_corr).unwrap().solutions().unwrap().rows.clone();
+    let r1 = redb_db.now().sparql(q_corr).unwrap().solutions().unwrap().rows.clone();
+    assert_eq!(r1, s1);
+
+    // Shortest and trail via Cypher
+    for q in [
+        "MATCH p = shortestPath((a { })-[:e*1..5]->(b)) WHERE a = v:a RETURN b, length(p) AS len ORDER BY len, b",
+        "MATCH (s)-[:start]->(x) MATCH p = (s)-[:e*1..3]->(t) RETURN s, t, length(p) AS len ORDER BY s, t, len",
+    ] {
+        if let Ok(sq) = sql_db.now().cypher(q, &Default::default()) {
+            let rq = redb_db.now().cypher(q, &Default::default()).unwrap();
+            assert_eq!(rq.rows, sq.rows, "mismatch on Cypher path query: {q}");
+        }
+    }
+
+    // Direct View::path for Reachability, ShortestAll, Trail
+    let a = sql_db.now().encode(&Value::iri(v("a"))).unwrap().unwrap();
+    let a_r = redb_db.now().encode(&Value::iri(v("a"))).unwrap().unwrap();
+    for (mode, hops) in [
+        (tiramemsu::PathMode::Reachability, u32::MAX),
+        (tiramemsu::PathMode::AnyShortest, 5),
+        (tiramemsu::PathMode::AllShortest, 5),
+        (tiramemsu::PathMode::Trail, 3),
+    ] {
+        let ps = sql_db.now().path(a, "v:e+", mode, hops).unwrap();
+        let pr = redb_db.now().path(a_r, "v:e+", mode, hops).unwrap();
+        assert_eq!(ps.len(), pr.len(), "row count mismatch for {mode:?}");
+        for (x, y) in ps.iter().zip(&pr) {
+            assert_eq!(
+                sql_db.now().decode(x.end).unwrap(),
+                redb_db.now().decode(y.end).unwrap(),
+                "end mismatch for {mode:?}"
+            );
+            assert_eq!(
+                x.path.as_ref().map(|p| p.hops.len()),
+                y.path.as_ref().map(|p| p.hops.len()),
+                "hop len mismatch for {mode:?}"
+            );
+        }
+    }
+}
+
+// @tg: verifies:: [[openspec:native-query-execution#Worst-case-optimal cyclic joins#Skewed diamond and 4-cycle match SQLite]] {since: "2026-12-05", level: integration}
+#[cfg(all(feature = "redb", feature = "sparql", feature = "cypher"))]
+#[test]
+fn native_csr_lftj_skewed_diamond_four_cycle_and_tailed_match_sqlite() {
+    let dir = tempfile::tempdir().unwrap();
+    let sql_db = Db::open(dir.path().join("cyc_sql.db"), OpenOptions::default()).unwrap();
+    let redb_db = Db::open(
+        dir.path().join("cyc_redb.redb"),
+        OpenOptions {
+            backend: tiramemsu::Backend::Redb,
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap();
+
+    // Skewed hub-and-spoke + parallel edges (multiplicity > 1) + cliques.
+    for db in [&sql_db, &redb_db] {
+        db.transact(TxOptions::default(), |tx| {
+            // Hub node h connected to 40 leaves in both directions
+            for i in 0..40 {
+                let n = Value::iri(v(&format!("s{i}")));
+                tx.assert(Value::iri(v("h")), Value::iri(v("e")), n.clone(), Valid::ALWAYS)?;
+                tx.assert(n, Value::iri(v("e")), Value::iri(v("h")), Valid::ALWAYS)?;
+            }
+            // Small dense core with diamonds, 4-cycles, triangles, and tails
+            let core = [
+                ("c0", "c1"), ("c1", "c2"), ("c2", "c3"), ("c3", "c0"),
+                ("c0", "c2"), ("c1", "c3"), ("c3", "t1"), ("c3", "t2"),
+                ("h", "c0"), ("c2", "h"),
+            ];
+            for (a, b) in core {
+                tx.assert(Value::iri(v(a)), Value::iri(v("e")), Value::iri(v(b)), Valid::ALWAYS)?;
+            }
+            // Parallel edge (multiplicity 2) for bag-semantics test
+            tx.create(Value::iri(v("c0")), Value::iri(v("e")), Value::iri(v("c1")), Valid::ALWAYS)?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    let queries = [
+        // Triangle
+        "SELECT ?a ?b ?c WHERE { ?a v:e ?b . ?b v:e ?c . ?c v:e ?a } ORDER BY ?a ?b ?c",
+        // Diamond
+        "SELECT ?a ?b ?c ?d WHERE { ?a v:e ?b . ?a v:e ?c . ?b v:e ?d . ?c v:e ?d } ORDER BY ?a ?b ?c ?d",
+        // 4-cycle
+        "SELECT ?a ?b ?c ?d WHERE { ?a v:e ?b . ?b v:e ?c . ?c v:e ?d . ?d v:e ?a } ORDER BY ?a ?b ?c ?d",
+        // Tailed triangle
+        "SELECT ?a ?b ?c ?t WHERE { ?a v:e ?b . ?b v:e ?c . ?c v:e ?a . ?c v:e ?t } ORDER BY ?a ?b ?c ?t",
+    ];
+    for q in queries {
+        let sq = sql_db.now().sparql(q).unwrap().solutions().unwrap().rows.clone();
+        let rq = redb_db.now().sparql(q).unwrap().solutions().unwrap().rows.clone();
+        assert_eq!(rq, sq, "SPARQL cyclic mismatch on {q}");
+    }
+
+    // Cypher relationship isomorphism on cyclic 4-cycle & triangle
+    for q in [
+        "MATCH (a)-[:e]->(b)-[:e]->(c)-[:e]->(a) RETURN count(*) AS n",
+        "MATCH (a)-[:e]->(b)-[:e]->(c)-[:e]->(d)-[:e]->(a) RETURN count(*) AS n",
+    ] {
+        let sq = sql_db.now().cypher(q, &Default::default()).unwrap();
+        let rq = redb_db.now().cypher(q, &Default::default()).unwrap();
+        assert_eq!(rq.rows, sq.rows, "Cypher cyclic isomorphism mismatch on {q}");
+    }
+}

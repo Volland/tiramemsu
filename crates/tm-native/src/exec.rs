@@ -60,6 +60,10 @@ pub struct Exec<'a> {
     exists_keys: RefCell<HashMap<(usize, Vec<usize>), IdSet>>,
     /// Explain lines, in order of evaluation.
     pub plan: RefCell<Vec<String>>,
+    /// True only when explain output is requested; false skips explain string
+    /// formatting and dictionary lookups during normal execution.
+    // @tg: implements:: [[openspec:native-query-execution#Zero-overhead execution without explain formatting]] {since: "2026-12-05"}
+    pub collect_plan: bool,
     /// The path engine's hop cap.
     pub path_max_hops: u32,
     /// The path engine's state bound.
@@ -125,6 +129,7 @@ pub fn execute(
 pub fn explain(engine: &QueryEngine, store: &dyn ReadStore, p: &Prepared) -> Result<Explain> {
     let (node, synthetic) = plan(engine, store, CacheMode::Scoped, p)?;
     let mut ex = Exec::new(store, p.query().semantics, synthetic);
+    ex.collect_plan = true;
     ex.parallel_threshold = engine.parallel_threshold();
     ex.datalog = engine.goal_providers();
     if let Some(pe) = engine.path_engine() {
@@ -201,6 +206,7 @@ impl<'a> Exec<'a> {
             exists: RefCell::new(HashMap::new()),
             exists_keys: RefCell::new(HashMap::new()),
             plan: RefCell::new(Vec::new()),
+            collect_plan: false,
             path_max_hops: 15,
             path_max_states: 1_000_000,
             parallel_threshold: 0,
@@ -210,7 +216,15 @@ impl<'a> Exec<'a> {
     }
 
     pub(crate) fn note(&self, s: impl Into<String>) {
-        self.plan.borrow_mut().push(s.into());
+        if self.collect_plan {
+            self.plan.borrow_mut().push(s.into());
+        }
+    }
+
+    pub(crate) fn note_with(&self, f: impl FnOnce() -> String) {
+        if self.collect_plan {
+            self.plan.borrow_mut().push(f());
+        }
     }
 
     /// `[NOT] EXISTS`, correlated on the variables the nested tree shares with
@@ -669,8 +683,10 @@ impl<'a> Exec<'a> {
             }
             None => crate::bgp::eval(self, pats, None, filters)?,
         };
-        for s in steps {
-            self.note(s);
+        if self.collect_plan {
+            for s in steps {
+                self.note(s);
+            }
         }
         Ok(rel)
     }
@@ -895,10 +911,12 @@ impl<'a> Exec<'a> {
                 }
                 (_, Some((i, _))) => {
                     let s = semi.remove(i);
-                    self.note(format!(
-                        "semi-join seed from EXISTS ({} values)",
-                        s.rows.len()
-                    ));
+                    self.note_with(|| {
+                        format!(
+                            "semi-join seed from EXISTS ({} values)",
+                            s.rows.len()
+                        )
+                    });
                     self.bgp_filtered(&comp, Some(&s), &early)?
                 }
                 _ => self.bgp_filtered(&comp, None, &early)?,
@@ -1720,7 +1738,7 @@ impl<'a> Exec<'a> {
         };
         let hits =
             tm_store::search::text_search(self.store, &spec, &q, &TermCache::new(64), false)?;
-        self.note(format!("text recall {:?} ({} hits)", t.query, hits.len()));
+        self.note_with(|| format!("text recall {:?} ({} hits)", t.query, hits.len()));
         let mut rel = recall_rel(
             &t.eid,
             [
@@ -1778,7 +1796,7 @@ impl<'a> Exec<'a> {
             tm_ir::GoalLanguage::Datalog => "datalog",
             tm_ir::GoalLanguage::Elpi => "elpi",
         };
-        self.note(format!("{lang} call {:?} ({} rows)", t.goal, rows.len()));
+        self.note_with(|| format!("{lang} call {:?} ({} rows)", t.goal, rows.len()));
         let mut rel = Rel::default();
         for (_, v) in &t.outputs {
             rel.vars.push(v.clone());
@@ -1825,11 +1843,13 @@ impl<'a> Exec<'a> {
         };
         let res =
             tm_store::search::vector_search(self.store, &spec, &q, &TermCache::new(64), false)?;
-        self.note(format!(
-            "vector recall <{}> ({} hits)",
-            t.model,
-            res.hits.len()
-        ));
+        self.note_with(|| {
+            format!(
+                "vector recall <{}> ({} hits)",
+                t.model,
+                res.hits.len()
+            )
+        });
         let mut rel = recall_rel(
             &t.eid,
             [
