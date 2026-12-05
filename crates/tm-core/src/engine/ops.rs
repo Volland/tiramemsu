@@ -228,10 +228,7 @@ impl Tx<'_> {
         p: ObjectId,
         o: ObjectId,
     ) -> Result<()> {
-        let lineage = matches!(
-            self.iri_of(p)?.as_deref(),
-            Some(vocab::SYS_SUPERSEDES | vocab::SYS_RESTORED_FROM)
-        );
+        let lineage = self.pred_info(p)?.is_lineage;
         for id in [s, o] {
             if let Some(eid) = Eid::from_oid(id) {
                 match self.live(eid)? {
@@ -258,12 +255,12 @@ impl Tx<'_> {
         writer: Writer,
     ) -> Result<Asserted> {
         self.check_positions(s, p, o)?;
-        let p_iri = self.iri_of(p)?.unwrap_or_default();
+        let info = self.pred_info(p)?;
         if writer == Writer::User {
-            reserved::check_predicate(&p_iri, s.tag()?)?;
+            reserved::check_predicate(&info.iri, s.tag()?)?;
         }
         valid.check()?;
-        let flag = Flag::from_iri(&p_iri);
+        let flag = info.flag;
         match flag {
             Some(f) => {
                 self.validate_flag(f, p, s, o)?;

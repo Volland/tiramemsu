@@ -270,6 +270,13 @@ impl TermDict {
         Ok(id)
     }
 
+    /// True when `id` is a dictionary term that was already committed (not in the
+    /// current transaction's uncommitted overlay).
+    pub fn is_committed_term(&self, id: ObjectId) -> bool {
+        let payload = id.unsigned_payload() as i64;
+        !self.overlay_rev.contains_key(&payload)
+    }
+
     /// The term with this id, visible to the running transaction.
     pub fn term(&mut self, exec: &mut dyn Executor, id: i64) -> Result<Option<Term>> {
         if let Some(t) = self.overlay_rev.get(&id) {

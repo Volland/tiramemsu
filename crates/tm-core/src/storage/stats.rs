@@ -2,11 +2,13 @@
 
 use crate::exec::Executor;
 
-/// Counts commits and runs `PRAGMA optimize` when statistics may be stale.
+/// Counts mutated statements and runs `ANALYZE` / `PRAGMA optimize` when
+/// statistics may be stale, scaling the threshold with database size.
 #[derive(Clone, Debug)]
 pub struct Stats {
     every: u64,
-    since: u64,
+    mutated: u64,
+    last_analyzed_statements: u64,
     runs: u64,
     /// A bulk import session suppresses the per-commit trigger.
     deferred: bool,
@@ -16,43 +18,49 @@ pub struct Stats {
 }
 
 impl Stats {
-    /// A counter that optimises every `every` commits (and after bulk loads).
+    /// A counter that optimises once mutated statements reach
+    /// `max(every, last_analyzed_statements / 4)`.
     pub fn new(every: u64) -> Stats {
         Stats {
             every: every.max(1),
-            since: 0,
+            mutated: 0,
+            last_analyzed_statements: 0,
             runs: 0,
             deferred: false,
             due: false,
         }
     }
 
-    /// How many times `PRAGMA optimize` ran after a commit since opening.
+    /// Initialises the analyzed-statement baseline from the existing `triple` table.
+    pub fn init_baseline(&mut self, exec: &mut dyn Executor) {
+        self.last_analyzed_statements = triple_count(exec);
+    }
+
+    /// How many times automatic statistics upkeep ran after a commit since opening.
     pub fn runs(&self) -> u64 {
         self.runs
     }
 
     /// Called after every successful `COMMIT` of a real transaction (never for dry
-    /// runs or speculation). Runs `PRAGMA optimize` on the `every`-th commit, or when
-    /// the commit inserted at least `every` statements (a bulk load). Errors are
-    /// ignored: the transaction has committed and statistics never change results.
+    /// runs or speculation). Runs `ANALYZE`, `PRAGMA optimize`, and refreshes pooled
+    /// readers when mutated statements since the last analysis reach
+    /// `max(every, last_analyzed_statements / 4)`.
     // @lat: [[query#Physical Planning#Join Ordering]]
-    ///
-    /// While statistics are deferred (a bulk import session) no analysis runs: the
-    /// commit only marks statistics due. Once deferral ends without a refresh, the
-    /// next commit runs the upkeep.
-    pub fn after_commit(&mut self, exec: &mut dyn Executor, inserted: usize) {
+    // @tg: implements:: [[openspec:storage-format#Planner statistics are part of the store]] {since: "2026-12-05"}
+    pub fn after_commit(&mut self, exec: &mut dyn Executor, mutated: usize) {
         if self.deferred {
             self.due = true;
             return;
         }
-        self.since += 1;
-        if self.due || self.since >= self.every || inserted as u64 >= self.every {
-            self.since = 0;
+        self.mutated += mutated.max(1) as u64;
+        let threshold = self.every.max(self.last_analyzed_statements / 4);
+        if self.due || self.mutated >= threshold {
+            self.mutated = 0;
             self.due = false;
             self.runs += 1;
             optimize(exec);
             refresh_readers(exec);
+            self.last_analyzed_statements = triple_count(exec);
         }
     }
 
@@ -73,10 +81,28 @@ impl Stats {
         self.due
     }
 
-    /// Records a successful full analysis: statistics are no longer due.
+    /// Records a successful full analysis: statistics are no longer due and the
+    /// growth baseline is updated to `statements`.
+    pub fn refreshed_with(&mut self, statements: u64) {
+        self.due = false;
+        self.mutated = 0;
+        self.last_analyzed_statements = statements;
+    }
+
+    /// Records a successful full analysis without changing the baseline.
     pub fn refreshed(&mut self) {
         self.due = false;
+        self.mutated = 0;
     }
+}
+
+/// Current row count of `triple` (fast B-tree count), or 0 on error.
+pub(crate) fn triple_count(exec: &mut dyn Executor) -> u64 {
+    exec.query_i64("SELECT count(*) FROM triple", &[])
+        .ok()
+        .flatten()
+        .unwrap_or(0)
+        .max(0) as u64
 }
 
 /// Makes other connections reload the planner statistics. SQLite reads

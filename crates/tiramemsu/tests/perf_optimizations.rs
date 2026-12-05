@@ -112,3 +112,166 @@ fn configurable_writer_cache_and_reader_mmap() {
         Some(32 << 20)
     );
 }
+
+// @tg: verifies:: [[openspec:storage-format#Planner statistics are part of the store#Growth-scaled optimize avoids stalls on large databases]] {since: "2026-12-05", level: integration}
+#[test]
+fn growth_scaled_optimize_avoids_stalls_on_large_databases() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("growth.db");
+    let db = Db::open(
+        &path,
+        OpenOptions {
+            optimize_every: 100,
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap();
+    // Bulk-load 10_000 statements and finalize with one ANALYZE (baseline = 10_000).
+    let mut imp = db.bulk_import().unwrap();
+    imp.chunk(|tx| {
+        for i in 0..10_000i64 {
+            tx.assert(
+                Value::iri(v(&format!("n{i}"))),
+                Value::iri(v("p")),
+                Value::Int(i),
+                Valid::ALWAYS,
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let summary = imp.finish();
+    assert!(summary.analyzed);
+    let before = db.optimize_runs().unwrap();
+
+    // 500 single-statement commits are well below 10_000 / 4 = 2_500 -> zero automatic ANALYZE stalls.
+    for i in 0..500i64 {
+        db.transact(TxOptions::default(), |tx| {
+            tx.assert(
+                Value::iri(v(&format!("extra{i}"))),
+                Value::iri(v("p")),
+                Value::Int(i),
+                Valid::ALWAYS,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    }
+    assert_eq!(
+        db.optimize_runs().unwrap(),
+        before,
+        "automatic ANALYZE should not run below the 25% growth threshold"
+    );
+}
+
+// @tg: verifies:: [[openspec:storage-format#Cross-transaction writer caches#Repeated single-statement transactions reuse schema and multi caches]] {since: "2026-12-05", level: integration}
+#[test]
+fn repeated_single_tx_reuses_schema_and_multi_caches() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cache.db");
+    let db = Db::open(&path, OpenOptions::default()).unwrap();
+
+    // Mark v:role as cardinality-one.
+    let flag_eid = db
+        .transact(TxOptions::default(), |tx| {
+            tx.assert(
+                Value::iri(v("role")),
+                Value::iri(tm_core::vocab::SYS_CARDINALITY),
+                Value::iri(tm_core::vocab::SYS_ONE),
+                Valid::ALWAYS,
+            )?;
+            Ok(())
+        })
+        .unwrap()
+        .asserted[0];
+
+    // 20 single-statement transactions replacing v:role on v:alice.
+    for i in 0..20i64 {
+        let rep = db
+            .transact(TxOptions::default(), |tx| {
+                tx.assert(
+                    Value::iri(v("alice")),
+                    Value::iri(v("role")),
+                    Value::Int(i),
+                    Valid::ALWAYS,
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(rep.asserted.len(), 1);
+        if i > 0 {
+            assert_eq!(rep.retracted.len(), 1);
+        }
+    }
+    let alice_id = db.now().encode(&Value::iri(v("alice"))).unwrap();
+    let role_id = db.now().encode(&Value::iri(v("role"))).unwrap();
+    assert_eq!(db.now().triples(alice_id, role_id, None).unwrap().len(), 1);
+
+    // Retract the cardinality-one flag and verify subsequent asserts accumulate.
+    db.transact(TxOptions::default(), |tx| {
+        assert!(tx.retract(flag_eid)?);
+        Ok(())
+    })
+    .unwrap();
+    db.transact(TxOptions::default(), |tx| {
+        tx.assert(
+            Value::iri(v("alice")),
+            Value::iri(v("role")),
+            Value::Int(999),
+            Valid::ALWAYS,
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(db.now().triples(alice_id, role_id, None).unwrap().len(), 2);
+}
+
+// @tg: verifies:: [[openspec:storage-format#Cross-transaction writer caches#External SQLite writer invalidates cached writer metadata]] {since: "2026-12-05", level: integration}
+#[test]
+fn external_sqlite_writer_invalidates_cached_writer_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ext.db");
+    let mut writer_a = Store::open(&RusqliteHost::new(), &path, StoreOptions::default()).unwrap();
+
+    // Populate writer_a's committed schema cache for v:email (no flags yet).
+    writer_a
+        .transact(TxOptions::default(), |tx| {
+            tx.assert(
+                Value::iri(v("alice")),
+                Value::iri(v("email")),
+                Value::str("a@example.com"),
+                Valid::ALWAYS,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // Second independent Store on the same file adds sys:unique = true for v:email.
+    let mut writer_b = Store::open(&RusqliteHost::new(), &path, StoreOptions::default()).unwrap();
+    writer_b
+        .transact(TxOptions::default(), |tx| {
+            tx.assert(
+                Value::iri(v("email")),
+                Value::iri(tm_core::vocab::SYS_UNIQUE),
+                Value::Bool(true),
+                Valid::ALWAYS,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // writer_a must detect PRAGMA data_version advance and reject a duplicate email.
+    let err = writer_a.transact(TxOptions::default(), |tx| {
+        tx.assert(
+            Value::iri(v("bob")),
+            Value::iri(v("email")),
+            Value::str("a@example.com"),
+            Valid::ALWAYS,
+        )?;
+        Ok(())
+    });
+    assert!(
+        matches!(err, Err(tm_core::Error::UniqueViolation { .. })),
+        "expected UniqueViolation after external writer updated schema, got {err:?}"
+    );
+}

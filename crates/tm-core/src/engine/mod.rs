@@ -82,11 +82,44 @@ impl std::fmt::Debug for StoreOptions {
     }
 }
 
+/// Cached predicate metadata (immutable term id -> IRI classification).
+#[derive(Clone, Debug)]
+pub(crate) struct PredInfo {
+    pub(crate) iri: Arc<str>,
+    pub(crate) flag: Option<schema::Flag>,
+    pub(crate) is_lineage: bool,
+}
+
+/// Cross-transaction committed writer caches, invalidated when `PRAGMA data_version`
+/// advances due to an external writer.
+// @tg: implements:: [[openspec:storage-format#Cross-transaction writer caches]] {since: "2026-12-05"}
+#[derive(Debug, Default)]
+struct WriterCache {
+    data_version: Option<i64>,
+    schema: HashMap<ObjectId, PredicateSchema>,
+    multi_seen: HashSet<ObjectId>,
+    in_graph: Option<Option<ObjectId>>,
+    pred_info: HashMap<ObjectId, PredInfo>,
+}
+
+impl WriterCache {
+    fn sync_data_version(&mut self, exec: &mut dyn Executor) {
+        let dv = exec.query_i64("PRAGMA data_version", &[]).ok().flatten();
+        if dv.is_none() || self.data_version != dv {
+            self.schema.clear();
+            self.multi_seen.clear();
+            self.in_graph = None;
+            self.data_version = dv;
+        }
+    }
+}
+
 /// The writer side of a database: one executor, the term dictionary, the clock and
 /// the statistics upkeep. Not thread-safe by itself; the facade puts it behind a mutex.
 pub struct Store {
     exec: Box<dyn Executor>,
     dict: TermDict,
+    cache: WriterCache,
     clock: Arc<dyn Clock>,
     stats: Stats,
     caps: Capabilities,
@@ -139,13 +172,16 @@ impl Store {
     }
 
     /// Wraps an already opened and initialised writer executor.
-    pub fn from_executor(exec: Box<dyn Executor>, path: &Path, opts: StoreOptions) -> Store {
+    pub fn from_executor(mut exec: Box<dyn Executor>, path: &Path, opts: StoreOptions) -> Store {
         let caps = exec.capabilities();
+        let mut stats = Stats::new(opts.optimize_every);
+        stats.init_baseline(exec.as_mut());
         Store {
             exec,
             dict: TermDict::new(opts.term_cache_capacity),
+            cache: WriterCache::default(),
             clock: opts.clock,
-            stats: Stats::new(opts.optimize_every),
+            stats,
             caps,
             path: path.to_path_buf(),
         }
@@ -170,7 +206,8 @@ impl Store {
     /// statistics. Clears [`Store::statistics_due`] on success.
     pub fn optimize(&mut self) -> Result<()> {
         storage::stats::analyze(self.exec.as_mut())?;
-        self.stats.refreshed();
+        let n = storage::stats::triple_count(self.exec.as_mut());
+        self.stats.refreshed_with(n);
         Ok(())
     }
 
@@ -333,21 +370,32 @@ impl Store {
             return self.run_speculative(opts, f, |tx, _| Ok(tx.report()));
         }
         self.exec.begin_immediate()?;
+        self.cache.sync_data_version(self.exec.as_mut());
         let res = catch_unwind(AssertUnwindSafe(|| {
-            let mut tx = Tx::begin(self.exec.as_mut(), &mut self.dict, &*self.clock, opts)?;
+            let mut tx = Tx::begin(
+                self.exec.as_mut(),
+                &mut self.dict,
+                &mut self.cache,
+                &*self.clock,
+                opts,
+            )?;
             f(&mut tx)?;
             tx.finish_commit()
         }));
         match res {
-            Ok(Ok(report)) => {
+            Ok(Ok((report, commit_cache))) => {
                 if let Err(e) = self.exec.commit() {
                     let _ = self.exec.rollback();
                     self.dict.rollback();
                     return Err(e);
                 }
                 self.dict.commit();
-                let inserted = report.asserted.len();
-                self.stats.after_commit(self.exec.as_mut(), inserted);
+                commit_cache.apply(&mut self.cache);
+                let mutated = report.asserted.len()
+                    + report.retracted.len()
+                    + report.memberships.len()
+                    + report.memberships_retracted.len();
+                self.stats.after_commit(self.exec.as_mut(), mutated);
                 Ok(report)
             }
             Ok(Err(e)) => {
@@ -387,6 +435,7 @@ impl Store {
         after: impl FnOnce(&mut Tx<'_>, ()) -> Result<R>,
     ) -> Result<R> {
         self.exec.begin_immediate()?;
+        self.cache.sync_data_version(self.exec.as_mut());
         if let Err(e) = self.exec.savepoint(SPEC_SAVEPOINT) {
             let _ = self.exec.rollback();
             return Err(e);
@@ -394,7 +443,13 @@ impl Store {
         let mut c0 = None;
         let mut c1 = None;
         let res = catch_unwind(AssertUnwindSafe(|| {
-            let mut tx = Tx::begin(self.exec.as_mut(), &mut self.dict, &*self.clock, opts)?;
+            let mut tx = Tx::begin(
+                self.exec.as_mut(),
+                &mut self.dict,
+                &mut self.cache,
+                &*self.clock,
+                opts,
+            )?;
             c0 = Some(tx.c0);
             // Capture counters before propagating a callback panic: ids that the
             // caller saw during speculation must remain burned after rollback.
@@ -464,11 +519,34 @@ impl Store {
     }
 }
 
+/// Overlay cache updates collected during a transaction and applied only on commit.
+struct CommitCache {
+    schema_invalidated: bool,
+    schema_overlay: HashMap<ObjectId, PredicateSchema>,
+    multi_overlay: HashSet<ObjectId>,
+    in_graph: Option<Option<ObjectId>>,
+}
+
+impl CommitCache {
+    fn apply(self, committed: &mut WriterCache) {
+        if self.schema_invalidated {
+            committed.schema = self.schema_overlay;
+        } else {
+            committed.schema.extend(self.schema_overlay);
+        }
+        committed.multi_seen.extend(self.multi_overlay);
+        if let Some(ig) = self.in_graph {
+            committed.in_graph = Some(ig);
+        }
+    }
+}
+
 /// The write handle of one transaction. Every operation runs inside the writer's
 /// SQLite transaction; a failed operation fails the whole transaction.
 pub struct Tx<'a> {
     exec: &'a mut dyn Executor,
     dict: &'a mut TermDict,
+    committed: &'a mut WriterCache,
     t: u64,
     instant: i64,
     c0: Counters,
@@ -482,6 +560,7 @@ pub struct Tx<'a> {
     memberships_retracted: Vec<(Eid, RetKind)>,
     /// The id of `sys:inGraph` once known (`Some(None)`: not interned yet).
     in_graph: Option<Option<ObjectId>>,
+    schema_invalidated: bool,
     schema_cache: HashMap<ObjectId, PredicateSchema>,
     multi_seen: HashSet<ObjectId>,
     ext: Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>,
@@ -552,6 +631,7 @@ impl<'a> Tx<'a> {
     fn begin(
         exec: &'a mut dyn Executor,
         dict: &'a mut TermDict,
+        committed: &'a mut WriterCache,
         clock: &dyn Clock,
         opts: TxOptions,
     ) -> Result<Tx<'a>> {
@@ -565,9 +645,11 @@ impl<'a> Tx<'a> {
             "INSERT INTO tx(t, instant) VALUES (?1, ?2)",
             &[SqlValue::Integer(t as i64), SqlValue::Integer(instant)],
         )?;
+        let in_graph = committed.in_graph;
         Ok(Tx {
             exec,
             dict,
+            committed,
             t,
             instant,
             c0,
@@ -579,7 +661,8 @@ impl<'a> Tx<'a> {
             superseded: Vec::new(),
             memberships: Vec::new(),
             memberships_retracted: Vec::new(),
-            in_graph: None,
+            in_graph,
+            schema_invalidated: false,
             schema_cache: HashMap::new(),
             multi_seen: HashSet::new(),
             ext: None,
@@ -595,12 +678,19 @@ impl<'a> Tx<'a> {
         }
     }
 
-    fn finish_commit(self) -> Result<TxReport> {
+    fn finish_commit(self) -> Result<(TxReport, CommitCache)> {
         let mut c = self.counters();
         c.last_t = self.t as i64;
         c.last_instant = self.instant;
         c.store(&self.c0, self.exec)?;
-        Ok(self.report())
+        let report = self.report();
+        let commit_cache = CommitCache {
+            schema_invalidated: self.schema_invalidated,
+            schema_overlay: self.schema_cache,
+            multi_overlay: self.multi_seen,
+            in_graph: self.in_graph,
+        };
+        Ok((report, commit_cache))
     }
 
     /// Attaches a host object to this transaction (the facade attaches its query
@@ -727,6 +817,44 @@ impl<'a> Tx<'a> {
         self.dict.iri(self.exec, id)
     }
 
+    /// Cached predicate IRI and flag/lineage classification (no repeated String clones).
+    pub(crate) fn pred_info(&mut self, p: ObjectId) -> Result<PredInfo> {
+        if let Some(info) = self.committed.pred_info.get(&p) {
+            return Ok(info.clone());
+        }
+        let iri_str = self.dict.iri(self.exec, p)?.unwrap_or_default();
+        let flag = schema::Flag::from_iri(&iri_str);
+        let is_lineage = matches!(
+            iri_str.as_str(),
+            vocab::SYS_SUPERSEDES | vocab::SYS_RESTORED_FROM
+        );
+        let info = PredInfo {
+            iri: Arc::from(iri_str),
+            flag,
+            is_lineage,
+        };
+        // Only cache committed dictionary terms; uncommitted overlay terms stay uncached.
+        if self.dict.is_committed_term(p) {
+            self.committed.pred_info.insert(p, info.clone());
+        }
+        Ok(info)
+    }
+
+    pub(crate) fn cached_schema(&self, p: ObjectId) -> Option<&PredicateSchema> {
+        if let Some(s) = self.schema_cache.get(&p) {
+            return Some(s);
+        }
+        if !self.schema_invalidated {
+            return self.committed.schema.get(&p);
+        }
+        None
+    }
+
+    pub(crate) fn invalidate_schema_cache(&mut self) {
+        self.schema_invalidated = true;
+        self.schema_cache.clear();
+    }
+
     /// Checks that a dictionary id names an existing term of its tag.
     fn check_known(&mut self, id: ObjectId, pos: Position) -> Result<()> {
         let tag = id.tag()?;
@@ -794,8 +922,8 @@ impl<'a> Tx<'a> {
         self.asserted.push(eid);
         self.record_multi(eid, s, p, o)?;
         self.index_text(eid, o)?;
-        if self.is_flag_predicate(p)? {
-            self.schema_cache.clear();
+        if self.pred_info(p)?.flag.is_some() {
+            self.invalidate_schema_cache();
         }
         Ok(())
     }
@@ -803,7 +931,7 @@ impl<'a> Tx<'a> {
     /// Records `p` in `pred_multi` when another row with the same `(s, p, o)` exists.
     // @lat: [[storage#Multi-Eid Predicates]]
     fn record_multi(&mut self, eid: Eid, s: ObjectId, p: ObjectId, o: ObjectId) -> Result<()> {
-        if self.multi_seen.contains(&p) {
+        if self.multi_seen.contains(&p) || self.committed.multi_seen.contains(&p) {
             return Ok(());
         }
         let dup = self
@@ -864,23 +992,27 @@ impl<'a> Tx<'a> {
 
     /// Sets `t_ret`/`ret_kind` on a live row. Returns false if it was not live.
     fn retract_row(&mut self, eid: Eid, kind: RetKind) -> Result<bool> {
-        let n = self.exec.execute(
-            "UPDATE triple SET t_ret = ?1, ret_kind = ?2 WHERE eid = ?3 AND t_ret IS NULL",
+        let p_raw = self.exec.query_i64(
+            "UPDATE triple SET t_ret = ?1, ret_kind = ?2 WHERE eid = ?3 AND t_ret IS NULL RETURNING p",
             &[
                 SqlValue::Integer(self.t as i64),
                 SqlValue::Integer(kind as i64),
                 SqlValue::Integer(eid.oid().raw()),
             ],
         )?;
-        if n > 0 {
-            if self.is_membership(eid)? {
-                self.memberships_retracted.push((eid, kind));
-            } else {
-                self.retracted.push((eid, kind));
-            }
-            self.schema_cache.clear();
+        let Some(p_raw) = p_raw else {
+            return Ok(false);
+        };
+        let p = ObjectId::from_raw(p_raw);
+        if self.in_graph_id()? == Some(p) {
+            self.memberships_retracted.push((eid, kind));
+        } else {
+            self.retracted.push((eid, kind));
         }
-        Ok(n > 0)
+        if self.pred_info(p)?.flag.is_some() {
+            self.invalidate_schema_cache();
+        }
+        Ok(true)
     }
 
     /// The id of `sys:inGraph`, `None` while it has never been interned.
@@ -891,25 +1023,5 @@ impl<'a> Tx<'a> {
         let id = self.sys_lookup(vocab::SYS_IN_GRAPH)?;
         self.in_graph = Some(id);
         Ok(id)
-    }
-
-    /// True when statement `eid` is a graph membership (its predicate is `sys:inGraph`).
-    fn is_membership(&mut self, eid: Eid) -> Result<bool> {
-        let Some(ig) = self.in_graph_id()? else {
-            return Ok(false);
-        };
-        Ok(self
-            .exec
-            .query_i64(
-                "SELECT p FROM triple WHERE eid = ?1",
-                &[SqlValue::Integer(eid.oid().raw())],
-            )?
-            .is_some_and(|p| p == ig.raw()))
-    }
-
-    fn is_flag_predicate(&mut self, p: ObjectId) -> Result<bool> {
-        Ok(self
-            .iri_of(p)?
-            .is_some_and(|i| vocab::SCHEMA_FLAGS.contains(&i.as_str())))
     }
 }
