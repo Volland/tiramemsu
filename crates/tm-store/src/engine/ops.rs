@@ -100,6 +100,91 @@ impl Tx<'_> {
         Ok(self.write(s, p, o, valid, false, Writer::Engine)?.eid())
     }
 
+    /// Inserts a merged statement without cardinality replacement or unique checks.
+    #[doc(hidden)]
+    pub fn insert_merged(
+        &mut self,
+        s: impl IntoObject,
+        p: impl IntoObject,
+        o: impl IntoObject,
+        valid: Valid,
+        idempotent: bool,
+        allow_dead_refs: bool,
+    ) -> Result<Asserted> {
+        let (s, p, o) = (
+            s.into_object(self)?,
+            p.into_object(self)?,
+            o.into_object(self)?,
+        );
+        self.write_no_cardinality(s, p, o, valid, idempotent, allow_dead_refs)
+    }
+
+    pub(crate) fn write_no_cardinality(
+        &mut self,
+        s: ObjectId,
+        p: ObjectId,
+        o: ObjectId,
+        valid: Valid,
+        idempotent: bool,
+        allow_dead_refs: bool,
+    ) -> Result<Asserted> {
+        self.check_positions(s, p, o)?;
+        let info = self.pred_info(p)?;
+        valid.check()?;
+        match info.flag {
+            Some(f) => {
+                self.validate_flag(f, p, s, o)?;
+                self.validate_schema_change(f, s, o, None)?;
+            }
+            None => {
+                self.check_value_type(p, o)?;
+                self.check_subject_type(p, s)?;
+            }
+        }
+        let next = Eid::new(self.c.next_stmt as u64);
+        if s == next.oid() || o == next.oid() {
+            return Err(Error::SelfReference(next));
+        }
+        if !allow_dead_refs {
+            self.check_statement_references(s, p, o)?;
+        }
+        if idempotent {
+            if let Some(e) = self.find_overlapping(s, p, o, valid)? {
+                return Ok(Asserted::Existing(e));
+            }
+        }
+        let eid = self.alloc_eid()?;
+        if s == eid.oid() || o == eid.oid() {
+            return Err(Error::SelfReference(eid));
+        }
+        self.insert_row(eid, s, p, o, valid)?;
+        Ok(Asserted::New(eid))
+    }
+
+    /// Appends a row to `merge_map` inside this transaction.
+    #[doc(hidden)]
+    pub fn put_merge_map(&mut self, row: &tm_core::MergeMapRow) -> Result<()> {
+        self.store.insert_merge_map(row)
+    }
+
+    /// Sets `merge_cursor` for `fork` inside this transaction.
+    #[doc(hidden)]
+    pub fn set_merge_cursor(&mut self, fork: &str, last_child_t: i64) -> Result<()> {
+        self.store.set_merge_cursor(fork, last_child_t)
+    }
+
+    /// Appends a row to `merge_source` inside this transaction.
+    #[doc(hidden)]
+    pub fn put_merge_source(&mut self, row: &tm_core::MergeSourceRow) -> Result<()> {
+        self.store.insert_merge_source(row)
+    }
+
+    /// Appends a row to `rebase_map` inside this transaction.
+    #[doc(hidden)]
+    pub fn put_rebase_map(&mut self, row: &tm_core::RebaseMapRow) -> Result<()> {
+        self.store.insert_rebase_map(row)
+    }
+
     /// Asserts a metadata statement about this transaction: `(tx p o)`.
     pub fn meta(&mut self, p: impl IntoObject, o: impl IntoObject) -> Result<Eid> {
         let s = self.t().oid();
@@ -213,6 +298,11 @@ impl Tx<'_> {
         let info = self.pred_info(p)?;
         if writer == Writer::User {
             reserved::check_predicate(&info.iri, s.tag()?)?;
+            if s.tag()? == Tag::Iri {
+                if let Some(s_iri) = self.iri_of(s)? {
+                    reserved::check_subject(&s_iri)?;
+                }
+            }
         }
         valid.check()?;
         let flag = info.flag;

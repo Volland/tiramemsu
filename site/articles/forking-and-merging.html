@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forking and merging agent memory: what is built, what it costs, what comes next: tiramemsu</title>
+<meta name="description" content="Forks of an agent memory as copy-on-write files: how they work, a real session, what a fork costs from 100 thousand to 10 million statements, and the design for merge-back, rebase and sync that is not built yet.">
+<link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="../"><img src="../assets/logo.svg" alt="">Tiramemsu</a>
+  <nav class="menu"><a href="../#features">Features</a><a href="../#start">Quick start</a><a href="./" aria-current="page">Articles</a><a href="../datalog/">Datalog</a><a href="../elpi/">ELPI</a><a href="../paper/">Papers</a><a href="https://github.com/Volland/tiramemsu">GitHub</a></nav>
+</div></header>
+
+<article class="post">
+<h1>Forking and merging agent memory</h1>
+<p class="meta">Tiramemsu articles · 5 December 2026 · extended</p>
+
+<p><strong>Status, so that nothing here is misread.</strong> Forking, squash merge-back and rebase are all built and shipped in 0.14.0 on both SQLite and redb, with integration tests, property tests, CLI/MCP/bridge/Node/Python surfaces, and benchmarks. Peer sync (<code>add-memory-merge</code>) remains an OpenSpec design in <code>lat.md/branching.md</code>, and cross-fork erasure waits for <code>add-crypto-shredding</code>. Where a number or an output appears, it comes from a run. Where code is marked <em>proposed</em>, it is not built yet.</p>
+
+<p>This is the long version of <a href="branches-and-merge.html">Branches for agent memory</a>, the design review we published on 4 December. That article asked for criticism before code. This one adds what has since been built and measured, including a result we did not expect and have not fixed.</p>
+
+<ul class="toc">
+  <li><a href="#why">Why agent memory needs a way sideways</a></li>
+  <li><a href="#session">A fork, in a real session</a></li>
+  <li><a href="#how">How a fork works</a></li>
+  <li><a href="#cost">What a fork costs</a></li>
+  <li><a href="#agents">Agents work in a branch</a></li>
+  <li><a href="#merge">Merge-back (built)</a></li>
+  <li><a href="#example">A worked example</a></li>
+  <li><a href="#rebase">Rebase (built)</a></li>
+  <li><a href="#policy">Who may merge</a></li>
+  <li><a href="#sync">Sync between peers (design)</a></li>
+  <li><a href="#erasure">Erasure across forks</a></li>
+  <li><a href="#rejected">What we rejected</a></li>
+  <li><a href="#open">What is left</a></li>
+</ul>
+
+<h2 id="why">Why agent memory needs a way sideways</h2>
+<p>Release 0.13 gave an agent a way back: tag a moment, diff two moments, revert. It did not give it a way sideways. While an agent tries something, the memory <em>is</em> the experiment: every other reader sees it and every other writer waits for it. A branch fixes that. The work happens in a copy, the real memory keeps working, and someone decides later what comes back.</p>
+<ul>
+  <li><strong>Risky imports.</strong> Load a large source, look at what it did to the facts you had, then decide.</li>
+  <li><strong>Exploration.</strong> Pursue two hypotheses at once, each in its own copy, and keep the one that held.</li>
+  <li><strong>Reasoning runs.</strong> Materialize a rule set against real data without the conclusions showing up in answers before anyone has checked them.</li>
+  <li><strong>Review.</strong> Let an agent work unsupervised, then have a person or a policy approve what it learned.</li>
+</ul>
+<p>Other tools reached the same conclusion. LangGraph forks a run from any checkpoint, E2B forks sandboxes and Neon sells database branches as agent checkpoints. What most of them lack is the way back: a branch is kept or thrown away, and its changes do not merge into the original. For memory the way back is the point, because the reason to let an agent explore is to keep what it found. The question is not whether we can copy a database. It is whether a copy&#8217;s changes can return without anything being replaced behind anyone&#8217;s back.</p>
+
+<h3>What the store will not give up</h3>
+<ul>
+  <li><strong>Never forget.</strong> No row is deleted or rewritten, so a merge cannot move a pointer or drop the losing side. It has to be an ordinary transaction that asserts and retracts.</li>
+  <li><strong>Every statement has an id,</strong> and layers, provenance and citations point at it (<code>urn:tiramemsu:stmt:42</code>). A merge must not leave a citation pointing at the wrong statement.</li>
+  <li><strong>Grounded memory.</strong> A live statement never rests on a retracted one. A merge has to keep that true even when the two sides disagree.</li>
+  <li><strong>Reads come first.</strong> Every scan already filters by transaction time and valid time. We did not want a third filter, &#8220;which branch am I on&#8221;, on every query.</li>
+</ul>
+<p>The last point decides the shape: <strong>a branch is a separate file.</strong> There are no branch heads inside a file, and decision D18 (no persistent branches inside a file) stays. Isolation comes from the file system, and the read path is untouched.</p>
+
+<h2 id="session">A fork, in a real session</h2>
+<p>The following was run with the <code>tm</code> binary built from the repository. The memory holds two facts about Alice. We fork it, then both files change: the fork learns where Alice lives, the parent learns about Bob.</p>
+<pre><code>$ tm create memory.tm
+created memory.tm (sqlite)
+$ tm import memory.tm base.nt
+imported 2 statements (2 new) in 1 transactions
+
+$ tm fork memory.tm forks/plan-a.tm --label plan-a --expires-in 604800
+forked forks/plan-a.tm at tx 1 (clone); fork 8de95662-57ac-4c59-8377-b17dc48d2f16
+
+$ tm import forks/plan-a.tm extra.nt      <span class="c"># fork: alice livesIn lisbon</span>
+$ tm import memory.tm later.nt            <span class="c"># parent: bob worksAt acme</span>
+
+$ tm forks memory.tm
+8de95662-57ac-4c59-8377-b17dc48d2f16  active     plan-a                   (tx 2)</code></pre>
+<p>The two files now disagree about the world, and neither has seen the other&#8217;s change. The fork holds Alice&#8217;s residence and no Bob:</p>
+<pre><code>$ tm query forks/plan-a.tm --sparql 'SELECT ?s ?p ?o WHERE { ?s ?p ?o } ORDER BY ?s ?p ?o'
+&lt;urn:v:alice&gt; | &lt;urn:v:livesIn&gt; | &lt;urn:v:lisbon&gt;
+&lt;urn:v:alice&gt; | &lt;urn:v:prefers&gt; | "email"
+&lt;urn:v:alice&gt; | &lt;urn:v:worksAt&gt; | &lt;urn:v:acme&gt;
+(3 rows)</code></pre>
+<p>The parent holds Bob and, because lineage is made of statements, the record of the fork itself:</p>
+<pre><code>$ tm query memory.tm --sparql 'SELECT ?s ?p ?o WHERE { ?s ?p ?o } ORDER BY ?s ?p ?o'
+&lt;urn:tiramemsu:fork:8de95662-…&gt; | &lt;urn:tiramemsu:sys:forkExpires&gt; | "2026-12-12T12:17:58.339"^^xsd:dateTime
+&lt;urn:tiramemsu:fork:8de95662-…&gt; | &lt;urn:tiramemsu:sys:forkLabel&gt;   | "plan-a"
+&lt;urn:v:alice&gt;                     | &lt;urn:v:prefers&gt;                 | "email"
+&lt;urn:v:alice&gt;                     | &lt;urn:v:worksAt&gt;                 | &lt;urn:v:acme&gt;
+&lt;urn:v:bob&gt;                       | &lt;urn:v:worksAt&gt;                 | &lt;urn:v:acme&gt;
+&lt;urn:tiramemsu:tx:2&gt;              | &lt;urn:tiramemsu:sys:forkedTo&gt;    | &lt;urn:tiramemsu:fork:8de95662-…&gt;
+(6 rows)</code></pre>
+<p>Labels are names a person or an agent will type, so they are checked, and a label is unique among live forks:</p>
+<pre><code>$ tm fork memory.tm forks/x.tm --label plan-a
+LabelInUse: fork label plan-a is in use
+$ tm fork memory.tm forks/y.tm --label ../x
+InvalidArgument: invalid argument: fork label "../x": use 1-64 of letters, digits, '.', '_' and '-', not starting with '.'</code></pre>
+
+<h2 id="how">How a fork works</h2>
+<h3>Identity</h3>
+<p>A copied file cannot be told from its source. Both will allocate statement 101 next, for different statements, and any later merge would see conflicts that are not real. So every file now has an identity: a small <code>lineage</code> table, created by a format migration that touches no graph row, holds the file&#8217;s UUID. In a fork it also holds the parent&#8217;s UUID, the parent transaction the fork was taken at (<code>fork_t</code>), the transaction after which the fork&#8217;s own work starts (<code>base_t</code>) and the high-water marks, the highest statement, node and blank-node numbers the parent had allocated.</p>
+<p>The marks are the key to merging later. In a fork, every id at or below the marks is the parent&#8217;s own id, because the fork is a copy. Every id above is new. Both backends hold the same rows, and converting a forked SQLite file to redb keeps them (tested).</p>
+
+<h3>The copy</h3>
+<p><code>Db::fork</code> takes the writer lock and makes the file durable. On SQLite it checkpoints the write-ahead log with <code>TRUNCATE</code>, takes <code>BEGIN IMMEDIATE</code> and checks that the log is empty, starting again if a commit slipped in, up to a timeout. On redb it syncs pending commits. It then clones the file, with <code>clonefile</code> on macOS or a <code>FICLONE</code> reflink on Linux, or copies it in full where the file system cannot clone, unless you asked for <code>--copy clone</code>, which fails instead. The clone gets a new UUID and its parent record under a temporary name and is renamed into place, so <strong>no file with the parent&#8217;s UUID ever appears at the destination.</strong> Finally the parent records the fork as a lineage statement, in a transaction of its own.</p>
+
+<h3>Failure cases, all tested</h3>
+<ul>
+  <li><strong>A crash before the rename</strong> leaves no file at the destination.</li>
+  <li><strong>A crash after the rename but before the parent records it</strong> leaves a child the parent does not list. Merge-back will refuse it as <code>UnknownFork</code>, and <code>tm forks --orphans DIR</code> lists such files. They are reported, never merged.</li>
+  <li><strong>A file copied with <code>cp</code></strong> keeps its source&#8217;s UUID. Any merge between the two fails with <code>SameIdentity</code> instead of producing false conflicts.</li>
+  <li><strong>A fork under a write load</strong> holds exactly the transactions up to <code>fork_t</code>, with a second connection writing and a third holding a read snapshot.</li>
+  <li><strong>A revert in the parent does not make it forget a fork.</strong> Lineage statements are bookkeeping, like tags: a diff leaves them out and a revert neither retracts nor restores them.</li>
+  <li><strong>A user cannot forge lineage.</strong> Subjects under <code>urn:tiramemsu:fork:</code> are engine-owned.</li>
+</ul>
+
+<h3>Forking from a moment</h3>
+<p><code>--at TAG</code> starts a fork from a checkpoint. It clones the present and reverts the clone to the tag in the clone&#8217;s first transaction, and that rewind is not the fork&#8217;s work: <code>base_t</code> is set after it, so a later merge-back will not carry the revert home.</p>
+
+<h3>Lifetime</h3>
+<p>A fork may carry an expiry. <code>tm forks</code> lists each fork as <em>active</em>, <em>expired</em>, <em>merged</em> or <em>discarded</em>, and with the child open it reports how far each side has moved. <code>tm discard-fork</code> records a discard and deletes the file only if you say where it is, and refuses a fork with unmerged transactions without <code>--force</code>. <code>tm prune-forks</code> deletes the files of forks discarded or expired for longer than a grace period. A label can be reused after a discard.</p>
+
+<h2 id="cost">What a fork costs</h2>
+<p>We measured <code>Db::fork</code> from 10&#8309; to 10&#8311; statements on both backends, idle and with a second thread committing in a loop (<code>cargo run --release -p tm-bench --example fork</code>, report in <code>bench/fork/README.md</code>). One run per cell, one Mac, release build.</p>
+<p><strong>SQLite, idle.</strong> 8.6 ms at 10&#8309; statements, 8.8 ms at 10&#8310;, 23 ms at 10&#8311;. The cost barely grows with the memory, because the file is cloned and not read. This is the result we hoped for.</p>
+<p><strong>SQLite, under writes.</strong> At 10&#8310; the fork took 6.2 s and a writer was held up for 1.3 s. At 10&#8311; it took 13.7 s and a writer waited 13.4 s. The fork has to find a moment when the log is empty, and with a writer committing all the time that moment is slow to arrive, and the lock is held while it waits. This is the worst number for agent use, where forks happen while the memory is busy.</p>
+<p><strong>redb.</strong> Before closing the handle around the clone, the time grew with the file: 0.9 s at 10&#8309;, 13 s at 10&#8310; (a 2.3 GB file) and 129 s at 10&#8311;. A probe at 10&#8310; showed the sync at 5&#8211;18 ms and the clone under 13 ms, while the first open of the new file inside <code>fork</code> took 13.7&#8211;16.2 s because redb repaired a file cloned while open. Closing the redb file cleanly around the clone (<code>RedbStore::with_closed</code>) confirmed the cause and cut idle redb clones to 53 ms at 10&#8309; (17&#215; faster) and 1.07 s at 10&#8310; (12&#215; faster); SQLite writer wait at 10&#8310; under writes also dropped from 1.34 s to 3.8 ms.</p>
+<ul>
+  <li>The benchmark&#8217;s <code>Full</code> rows are not a physical copy here. 275 MB in 19 ms is faster than the disk, so macOS seems to clone inside the standard copy. The clone-versus-copy comparison needs a file system that cannot clone.</li>
+  <li>The write load is one thread committing one statement at a time. It is a stress test, not a model of an agent.</li>
+  <li>Forking an idle SQLite memory is cheap at any size we tried. Forking a large redb memory, or a busy SQLite one, is not, and we will not call forks cheap until those two are fixed.</li>
+</ul>
+
+<h2 id="agents">Agents work in a branch</h2>
+<p>Over MCP every memory tool takes a <code>branch</code>, a fork&#8217;s label or UUID. The server runs the call on that fork and names the fork in the response. Anything else, a path included, is <code>UnknownFork</code>, so an agent cannot point the server at an arbitrary file. The <code>fork</code> tool needs a label and puts the file in the server&#8217;s fork directory under a generated name. The limits are the point:</p>
+<ul>
+  <li><code>--max-forks</code> (default 16) refuses a new fork with <code>ForkLimit</code>.</li>
+  <li><code>--fork-ttl</code> caps the lifetime an agent may ask for, so an agent cannot extend its own expiry.</li>
+  <li><code>discard_fork</code> records a discard and deletes nothing. The server deletes only its own discarded or expired fork files, after <code>--fork-grace</code>, at start and before each fork.</li>
+  <li><code>fork</code> and <code>discard_fork</code> are left out in read-only mode.</li>
+</ul>
+<p>An agent can therefore throw a sandbox away, and two agents can work in two branches side by side, without either being able to write the parent.</p>
+
+<h2 id="merge">Merge-back (built)</h2>
+<p>Merge-back takes a child&#8217;s net change since the fork, or since its last merge-back, and applies it to the parent as one ordinary transaction. Each rule answers a way a naive merge goes wrong.</p>
+<ul>
+  <li><strong>Inherited ids stay, new ids are mapped (D65).</strong> A child that retracts statement 12, below the marks, is talking about the parent&#8217;s statement 12. A child that creates statement 101 gets a fresh parent id, because the parent may have used 101 since, and references are rewritten in the same pass. The mapping is kept in an append-only <code>merge_map</code>, so a second merge-back of the same child does not insert anything twice.</li>
+  <li><strong>Only the net change (D66).</strong> The child&#8217;s change is read with the checkpoint diff, which touches only rows with an event in the range. A statement created and retracted in the child is left out, and a child that retracted an inherited fact and then reverted cancels out. A fork where an agent tried something, regretted it and reverted merges as nothing.</li>
+  <li><strong>Nothing is replaced silently (D67).</strong> Say <code>v:age</code> takes one value. Alice is 30 before the fork. The child sets 31 and the parent, meanwhile, sets 32. Replaying the child&#8217;s write would retract 32 as an ordinary cardinality replacement, and the only trace would be that a later merge happened to win. Merge-back inserts without replacement and lets you choose: <em>KeepBoth</em> (default; both live, conflict reported), <em>PreferParent</em> (31 recorded and retracted) or <em>PreferChild</em> (32 retracted). A unique value cannot keep both, so a clash fails the merge unless you set a preference.</li>
+  <li><strong>Late arrivals are kept but not live (D68).</strong> The child annotated statement 12, and the parent retracted 12 meanwhile. Inserting the note live would break grounded memory. Dropping it would lose work without a trace. Merge-back inserts it and retracts it as a cascade in the same transaction, and reports it.</li>
+  <li><strong>Existing content is mapped, not inserted (D83).</strong> A child statement whose content is already live in the parent maps to the parent&#8217;s statement and is not duplicated.</li>
+  <li><strong>Tags and transaction metadata stay home (D69).</strong> Child tag names would collide with the parent&#8217;s and child transaction numbers mean nothing there. Provenance is kept instead: an append-only <code>merge_source</code> records, for each merged statement, which fork, which child statement and transaction, when, and the author and reason the child recorded. Provenance cannot be forged, because the subject namespace is reserved.</li>
+  <li><strong>Derivations are reused (D70).</strong> Derived statements merge through the same <code>derive</code> call that made them, with remapped supports, which already returns an existing conclusion when the support set matches.</li>
+  <li><strong>Every merge-back can be undone (D72, D85).</strong> Before applying, merge-back tags the parent&#8217;s previous transaction (<code>merge-back/plan-a/1</code> by default), and <code>undo_merge_back</code> is the inverse of one merge.</li>
+  <li><strong>A merge can be partial (D86).</strong> A graph or predicate filter applies whole closures only and leaves the cursor, so a later merge-back applies the rest.</li>
+</ul>
+
+<h2 id="example">A worked example</h2>
+<p>With the Python wrapper (the same operations exist in Rust, Node, the JSON bridge, <code>tm merge-back</code> and MCP), the Alice conflict flow runs like this:</p>
+<pre><code>info  = db.fork("forks/fix-ages.tm", label="fix-ages")
+child = Database.open(info["path"])
+
+<span class="c"># child: 30 -&gt; 31 and a note on inherited stmt 12; parent: 30 -&gt; 32 and drops stmt 12</span>
+report = db.preview_merge_back(info["path"])
+<span class="c"># report["insertedTotal"]:  2 (age 31 + note)
+# report["cascadedTotal"]:  1 (the note, whose base stmt 12 is retracted in parent)
+# report["conflictsTotal"]: 1 (alice age 31 vs 32)
+# report["clean"]:          False</span>
+
+db.merge_back(info["path"], on_conflict="prefer-child", expect=report["digest"])
+<span class="c"># tags merge-back/fix-ages/&lt;t&gt;, retracts 32, inserts 31, keeps the note in history</span></code></pre>
+<p>The preview is the real merge run inside a transaction that is rolled back, the way revert previews work. It carries a SHA-256 digest of what it read and of every effect, and an apply that expects that digest fails with <code>PreviewStale</code> if anything moved in between (D78), so an approval is bound to what was reviewed.</p>
+<p><strong>What merge-back costs</strong> (<code>cargo run --release -p tm-bench --example merge_back -- --sizes 10000,100000</code>, report in <code>bench/merge-back/README.md</code>): at 10&#8308; child changes, SQLite takes 250 ms to preview and digest, 278 ms to apply (265 ms max concurrent writer wait) and 145 ms to undo; redb takes 141 ms / 324 ms (170 ms wait) / 112 ms. At 10&#8309; child changes, SQLite takes 2.68 s preview / 2.79 s apply / 1.55 s undo, and redb takes 1.44 s preview / 1.63 s apply / 0.97 s undo.</p>
+
+<h2 id="rebase">Rebase (built)</h2>
+<p>A fork that lives for days drifts, and without a way to catch up every disagreement waits for merge-back, where a reviewer settles conflicts the agent never saw. Rebase replays the fork&#8217;s work onto the parent&#8217;s present state.</p>
+<p>It does not pull the parent&#8217;s new statements into the fork. After the fork, the parent&#8217;s new statements and the fork&#8217;s own both got ids above the marks, and a pull would need a second id map and a way to tell pulled from created. <strong>Rebase forks the parent again and replays the old fork&#8217;s net change into the new fork</strong> with the merge-back rules (D75). The parent gets <code>(new sys:rebasedFrom old)</code>, the old fork is listed as <em>rebased</em>, and merging it fails with <code>ForkRebased</code>, so the same work cannot come home twice.</p>
+<ul>
+  <li><strong>Conflicts land in the branch (D76).</strong> In the Alice example the new fork has 31 and 32 both live, and the report lists the clash. The parent is untouched. The agent settles it with an ordinary write, so a later merge-back carries one answer. Because rebase writes no belief into the parent, an agent may rebase with the permission it needs to fork.</li>
+  <li><strong>Inherited ids never change. Ids the fork created do (D77),</strong> as git gives commits new hashes. The new fork keeps a <code>rebase_map</code> and <code>resolve_rebased</code> translates an old citation to its new statement.</li>
+  <li><strong>Provenance names the first writer.</strong> After any number of rebases the parent still knows who wrote a statement and when.</li>
+  <li><strong>Undo is cheap.</strong> The old file is never written. Discard the new fork and the old one is active again.</li>
+</ul>
+
+<h2 id="policy">Who may merge</h2>
+<p>Agents should explore freely and should not rewrite shared memory on their own, so merging is gated by a policy that belongs to the host or the server and is never an agent&#8217;s argument (D79).</p>
+<ul>
+  <li>Any agent may fork and preview.</li>
+  <li>A merge-back applies automatically only when its preview is <em>clean</em>: no conflicts, no failed schema, Datalog or ELPI checks, no retraction of a parent statement and no cascade into one (D71). Corrections are bounded and deletions are reviewed.</li>
+  <li>Anything else becomes a merge request recorded in the parent as lineage (<code>sys:mergeRequested</code>) and waits for a reviewer, who applies it with an explicit conflict preference. A refusal is recorded too and reaches the agent (D80).</li>
+  <li>Over MCP <code>preview_merge_back</code> is always available. <code>merge_back</code> appears only with <code>--allow-merge</code>, applies only clean previews and is refused in read-only mode, the pattern of <code>--allow-revert</code>.</li>
+</ul>
+
+<h2 id="sync">Sync between peers (design, not built)</h2>
+<p>Some memories are not sandboxes: an agent on a laptop and on a server, or a team of agents, keep learning separately and keep exchanging. For them, re-minting ids is wrong. A statement cited as <code>stmt:42</code> in one file must mean the same statement in the other, and changes must pass through a third peer.</p>
+<p>Sync uses the <em>origin bits</em> reserved in every allocated id. Local ids stay origin 0 on disk and foreign statements carry their origin, shown as <code>urn:tiramemsu:stmt:2.7</code>, so every cited IRI keeps working. The data model is already close to a CRDT: content never changes, ids are never reused and a retraction is set once. A sync merge is the union of statements plus the earliest retraction of each, which does not depend on order or number.</p>
+<p>Twelve bits give 4 095 origins and they cannot be recycled, which is why sync is a separate mode (D62). A deployment that forked once per task would run out, and a sandbox only ever talks to its parent, so it needs no global name. An origin number comes from the parent&#8217;s file (D73), with the ranges a fork inherited recorded, so shared history is not claimed twice. A squash-merged fork cannot later become a peer, and a peer is not squash-merged.</p>
+<p>Convergence is stated carefully. Late arrivals converge, because insert-then-cascade gives the same state in either order. A merge runs the receiving file&#8217;s constraints at commit, so peers with the same constraints converge and peers with different ones can differ. Single-valued predicates are a read policy across origins: conflicts are listed with each value&#8217;s origin, and a view may rank origins to show one.</p>
+
+<h2 id="erasure">Erasure across forks</h2>
+<p>Crypto-shredding, planned, destroys a per-subject key so that a subject&#8217;s values become unreadable while every row stays. A fork copies the parent&#8217;s keys, so destroying the key in the parent leaves a readable copy in every earlier fork. One file cannot fix that, so the design makes it visible: <code>erase_subject</code> will report every live fork that still holds the subject&#8217;s key (D74), merge-back will re-seal child values under the parent&#8217;s key, and sealed values compare by ciphertext, so an erased copy and an intact one are the same content and not a conflict. This task is blocked until sealing lands.</p>
+
+<h2 id="rejected">What we rejected</h2>
+<ul>
+  <li><strong>Branch heads inside one file.</strong> Every scan, on both engines and in the planner, would need a branch filter.</li>
+  <li><strong>Thin branches</strong>, the parent at time <em>t</em> plus a delta file. Every read would combine two stores, which is branches-inside-a-file with extra steps.</li>
+  <li><strong>An origin number for every fork.</strong> It runs out.</li>
+  <li><strong>Last writer wins.</strong> The losing value is a belief someone held, and should show as a disagreement.</li>
+  <li><strong>Speculation as a branch.</strong> <code>db.with(&#8230;)</code> runs a change and throws it away. Turning it into a reviewable proposal is a later phase.</li>
+  <li><strong>Rebase as an in-place pull.</strong> It brings back the second id map.</li>
+  <li><strong>Adopting an unmanaged copy as a fork.</strong> We would have to guess where the files diverged, so they are refused.</li>
+</ul>
+
+<h2 id="open">What is left</h2>
+<p><strong>Built:</strong> <code>add-memory-fork</code>, <code>add-memory-merge-back</code> and <code>add-memory-rebase</code> are built on SQLite and redb with full scenario and property test suites across Rust, JSON bridge, CLI, MCP, Node and Python. Remaining items for these three are a fork benchmark on a file system that cannot clone, and the sealed-value / cross-fork erasure tasks (blocked on <code>add-crypto-shredding</code>).</p>
+<p><strong>Next up:</strong> <code>add-memory-merge</code> (peer sync over reserved origin bits).</p>
+<p>The questions we would most like answered before writing it:</p>
+<ul>
+  <li>How strict is &#8220;clean&#8221;? Today any retraction of a parent statement sends a merge to review, including a correction the agent was asked to make.</li>
+  <li>Should child tags be dropped (the design) or brought back with a prefix such as <code>plan-a/baseline</code>?</li>
+  <li>Should the old fork be deleted automatically once its rebased successor is merged?</li>
+  <li>Should <code>KeepBoth</code> conflicts also be written as review statements, so a reviewer finds them without the merge report?</li>
+  <li>Should <code>origin_precedence</code> also resolve unique values in sync reads?</li>
+</ul>
+<p>The specifications are in the repository: <code>add-memory-fork</code>, <code>add-memory-merge-back</code>, <code>add-memory-rebase</code> and <code>add-memory-merge</code>, each with a proposal, a design, requirements with scenarios and tasks. Comments are welcome as GitHub issues, or on Bluesky and Mastodon below.</p>
+<p>Background: <a href="how-checkpoints-work.html">how checkpoints work</a>, the diff that merge-back is built on, and <a href="memory-checkpoints.html">checkpoints for agent memory</a>.</p>
+</article>
+
+<footer><div class="wrap">
+  <span>Tiramemsu · MIT OR Apache-2.0 · <a href="https://github.com/Volland/tiramemsu">github.com/Volland/tiramemsu</a></span>
+  <span><a href="https://bsky.app/profile/tiramemsu.com" rel="me">Bluesky @tiramemsu.com</a> · <a href="https://fosstodon.org/@vpavlyshyn" rel="me">Mastodon @vpavlyshyn@fosstodon.org</a></span>
+  <span><a href="../">Home</a> · <a href="./">All articles</a></span>
+  <span><a href="../impressum.html">Impressum</a> · <a href="../datenschutz.html">Datenschutz</a> · <a href="../agb.html">AGB</a></span>
+</div></footer>
+</body>
+</html>

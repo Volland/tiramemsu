@@ -15,8 +15,9 @@ use crate::exec::{Executor, Host, HostOptions, SqlValue};
 /// Format 3 adds the derived saved-answer tables ([`DDL_SAVED_ANSWERS`]); format 4
 /// validates statement addition and retraction dates ([`DDL_DATE_GUARDS`]); format 5
 /// adds the append-only `embedding` table of vector recall ([`DDL_EMBEDDING`]); format 6
-/// adds the `lineage` table with the file's UUID ([`DDL_LINEAGE`]).
-pub const FORMAT_VERSION: i64 = 6;
+/// adds the `lineage` table with the file's UUID ([`DDL_LINEAGE`]); format 7 adds
+/// `merge_map`, `merge_cursor`, `merge_source` and `rebase_map` ([`DDL_MERGE_BACK`]).
+pub const FORMAT_VERSION: i64 = 7;
 
 /// The format-1 DDL: tables, indexes, the `event` view and the invariant triggers.
 // @lat: [[storage#Schema]]
@@ -36,6 +37,10 @@ pub const DDL_EMBEDDING: &str = include_str!("ddl_embedding.sql");
 /// The format-6 DDL: the `lineage` table of file identity and fork records.
 // @lat: [[branching#Files Have An Identity And A Lineage]]
 pub const DDL_LINEAGE: &str = include_str!("ddl_lineage.sql");
+
+/// The format-7 DDL: the `merge_map`, `merge_cursor`, `merge_source` and `rebase_map` tables.
+// @lat: [[branching#Squash Keeps Inherited Ids And Maps New Ones]]
+pub const DDL_MERGE_BACK: &str = include_str!("ddl_merge_back.sql");
 
 /// Names reserved by format 1 for later milestones (never created by format 1).
 pub const RESERVED_NAMES: [&str; 2] = ["seal_key", "term_fts"];
@@ -173,7 +178,14 @@ pub fn open_tuned(
     opts: &HostOptions,
     tuning: &SqliteTuning,
 ) -> Result<Box<dyn Executor>> {
-    open_with_tuning(host, path, opts, tuning, migrate::MIGRATIONS, FORMAT_VERSION)
+    open_with_tuning(
+        host,
+        path,
+        opts,
+        tuning,
+        migrate::MIGRATIONS,
+        FORMAT_VERSION,
+    )
 }
 
 /// [`open`] with an explicit migration list and supported version (tests only).

@@ -32,22 +32,24 @@ mod datalog_enforce;
 #[cfg(feature = "datalog")]
 mod datalog_materialize;
 mod db;
-mod fork;
 #[cfg(feature = "elpi")]
 mod elpi;
 #[cfg(all(feature = "elpi", feature = "exec"))]
 mod elpi_call;
 #[cfg(feature = "elpi")]
 mod elpi_materialize;
+mod fork;
 mod import;
 #[cfg(any(feature = "n3", feature = "datalog", feature = "elpi"))]
 mod materialize;
+mod merge_back;
 #[cfg(feature = "n3")]
 // @tg: implements:: [[openspec:optional-query-frontends#Optional N3 reasoning feature]] {since: "2026-10-28"}
 mod n3;
 #[cfg(feature = "n3")]
 mod n3_materialize;
 mod pool;
+mod rebase;
 mod review;
 #[cfg(all(feature = "sparql", feature = "cypher"))]
 mod saved;
@@ -69,19 +71,21 @@ pub use datalog_call::{watch_datalog_calls, watched_datalog_calls};
 #[cfg(feature = "datalog")]
 pub use datalog_materialize::{MaterializeProgramOptions, MaterializeProgramReport};
 pub use db::{Db, OpenOptions, Summary};
-pub use fork::{
-    check_label, CopyMethod, CopyMode, DiscardOptions, ForkEntry, ForkInfo, ForkOptions, ForkState,
-    ForkStatus, Identity, ParentRecord,
-};
 #[cfg(feature = "elpi")]
 pub use elpi::{ElpiProgram, TxElpi};
 #[cfg(feature = "elpi")]
 pub use elpi_materialize::{MaterializeElpiOptions, MaterializeElpiReport};
+pub use fork::{
+    check_label, CopyMethod, CopyMode, DiscardOptions, ForkEntry, ForkFile, ForkInfo, ForkOptions,
+    ForkState, ForkStatus, Identity, ParentRecord,
+};
 pub use import::{BulkImport, ImportProgress, ImportSummary};
+pub use merge_back::TxMergeBack;
 #[cfg(feature = "n3")]
 pub use n3::TxN3;
 #[cfg(feature = "n3")]
 pub use n3_materialize::{MaterializeOptions, MaterializeReport};
+pub use rebase::{RebaseOptions, RebaseReport};
 pub use review::{BundlePreview, PreviewScope};
 #[cfg(all(feature = "sparql", feature = "cypher"))]
 pub use saved::{
@@ -90,6 +94,12 @@ pub use saved::{
 };
 #[cfg(feature = "sparql")]
 pub use sparql::{SparqlOptions, SparqlResult};
+pub use tm_core::{
+    DerivedMode, MapKind, MergeBackOptions, MergeBackReport, MergeConflict, MergeConflictKind,
+    MergeFilter, MergeMapRow, MergePolicy, MergeRequest, MergeSourceOp, MergeSourceRow,
+    MergedStatement, OnConflict, RebaseMapRow, RetractedStatement, ReviewReason, ReviewReasonKind,
+    SkippedBookkeeping, TagBefore, UndoMergeReport,
+};
 pub use tm_core::{DiffOptions, RevertOptions, RevertReport, TxRef};
 pub use view::View;
 #[cfg(feature = "exec")]

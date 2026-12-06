@@ -690,6 +690,13 @@ impl EvidenceReader {
             );
         }
         if let Some(author) = self.author {
+            let merged_iris =
+                crate::merge_back::merged_from_iris(&crate::sqlstore::SqlStore::new(exec), eid)?;
+            for stx_iri in merged_iris {
+                if let Some(id) = TermReader::encode(exec, &Value::iri(stx_iri))? {
+                    txs.push(id);
+                }
+            }
             let mut seen = std::collections::BTreeSet::new();
             for t in txs {
                 seen.extend(self.objects(exec, t, author)?);

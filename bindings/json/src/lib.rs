@@ -36,11 +36,11 @@
 // @lat: [[api#Bindings]]
 
 mod checkpoint;
-mod fork;
 #[cfg(feature = "datalog")]
 pub mod datalog;
 #[cfg(feature = "elpi")]
 pub mod elpi;
+pub mod fork;
 #[cfg(feature = "n3")]
 pub mod n3;
 mod read;
@@ -172,6 +172,11 @@ impl BindError {
                 Error::UnknownFork { .. } => "UnknownFork",
                 Error::LabelInUse { .. } => "LabelInUse",
                 Error::ForkHasUnmergedWork { .. } => "ForkHasUnmergedWork",
+                Error::ForkExpired { .. } => "ForkExpired",
+                Error::MergeConflictUnresolved { .. } => "MergeConflictUnresolved",
+                Error::PreviewStale { .. } => "PreviewStale",
+                Error::ForkRebased { .. } => "ForkRebased",
+                Error::ForkHasForks { .. } => "ForkHasForks",
                 Error::TagExists { .. } => "TagExists",
                 Error::TagNotFound { .. } => "TagNotFound",
                 Error::InvalidTag { .. } => "InvalidTag",
@@ -198,6 +203,37 @@ impl BindError {
                 "program": program,
                 "constraint": constraint,
                 "violations": violations.iter().map(read::violation_json).collect::<Vec<_>>(),
+            }),
+            BindError::Db(Error::MergeConflictUnresolved {
+                predicate,
+                value,
+                parent_eid,
+                child_eid,
+            }) => json!({
+                "code": self.code(),
+                "message": self.to_string(),
+                "predicate": predicate.raw(),
+                "value": value.raw(),
+                "parentEid": parent_eid.n(),
+                "childEid": child_eid.n(),
+            }),
+            BindError::Db(Error::PreviewStale { expected, actual }) => json!({
+                "code": self.code(),
+                "message": self.to_string(),
+                "expected": expected,
+                "actual": actual,
+            }),
+            BindError::Db(Error::ForkRebased { uuid, into }) => json!({
+                "code": self.code(),
+                "message": self.to_string(),
+                "uuid": uuid,
+                "into": into,
+            }),
+            BindError::Db(Error::ForkHasForks { uuid, children }) => json!({
+                "code": self.code(),
+                "message": self.to_string(),
+                "uuid": uuid,
+                "children": children,
             }),
             _ => json!({ "code": self.code(), "message": self.to_string() }),
         }
@@ -597,9 +633,24 @@ impl Database {
                     None => checkpoint::run(&self.db, op, args),
                 }
             }
-            "identity" | "forks" | "forkStatus" | "fork" | "discardFork" => {
-                fork::run(&self.db, op, args)
-            }
+            "identity"
+            | "forks"
+            | "forkStatus"
+            | "fork"
+            | "discardFork"
+            | "previewMergeBack"
+            | "mergeBack"
+            | "mergeBackIfClean"
+            | "requestMergeBack"
+            | "mergeRequests"
+            | "declineMergeBack"
+            | "mergeSource"
+            | "resolveMerged"
+            | "resolveRebased"
+            | "previewRebase"
+            | "rebase"
+            | "previewUndoMergeBack"
+            | "undoMergeBack" => fork::run(&self.db, op, args),
             "with" => tx::with(&self.db, args),
             "optimize" => {
                 self.db.optimize()?;

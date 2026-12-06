@@ -128,18 +128,36 @@ pub const SYS_FORKED_AT: &str = "urn:tiramemsu:sys:forkedAt";
 pub const SYS_MERGED_BACK: &str = "urn:tiramemsu:sys:mergedBack";
 /// `(fork sys:discarded true)`: the fork was thrown away (engine-owned).
 pub const SYS_DISCARDED: &str = "urn:tiramemsu:sys:discarded";
+/// `(fork sys:mergeRequested "<digest>")`: a pending merge-back request (engine-owned).
+pub const SYS_MERGE_REQUESTED: &str = "urn:tiramemsu:sys:mergeRequested";
+/// `(fork sys:mergeDeclined "<reason>")`: a declined merge-back request (engine-owned).
+pub const SYS_MERGE_DECLINED: &str = "urn:tiramemsu:sys:mergeDeclined";
+/// `(fork sys:mergeUndone tx)`: an undone merge-back transaction (engine-owned).
+pub const SYS_MERGE_UNDONE: &str = "urn:tiramemsu:sys:mergeUndone";
+/// `(tx sys:mergeApproval "auto"|"reviewed")`: how a merge-back was approved (engine-owned).
+pub const SYS_MERGE_APPROVAL: &str = "urn:tiramemsu:sys:mergeApproval";
+/// `(new_fork sys:rebasedFrom old_fork)`: a rebase lineage link (engine-owned).
+pub const SYS_REBASED_FROM: &str = "urn:tiramemsu:sys:rebasedFrom";
 /// Every lineage predicate. Statements with one of these are bookkeeping: a
 /// revert neither retracts nor restores them and a diff leaves them out.
-pub const SYS_LINEAGE: [&str; 6] = [
+pub const SYS_LINEAGE: [&str; 11] = [
     SYS_FORKED_TO,
     SYS_FORK_LABEL,
     SYS_FORK_EXPIRES,
     SYS_FORKED_AT,
     SYS_MERGED_BACK,
     SYS_DISCARDED,
+    SYS_MERGE_REQUESTED,
+    SYS_MERGE_DECLINED,
+    SYS_MERGE_UNDONE,
+    SYS_MERGE_APPROVAL,
+    SYS_REBASED_FROM,
 ];
 /// The IRI prefix of a fork: `urn:tiramemsu:fork:<uuid>`.
 pub const FORK_IRI_PREFIX: &str = "urn:tiramemsu:fork:";
+/// `tm:mergedFrom`: virtual predicate relating a merged statement to its source
+/// transaction IRI `<urn:tiramemsu:fork:UUID/tx/N>`.
+pub const TM_MERGED_FROM: &str = "urn:tiramemsu:tm:mergedFrom";
 /// `sys:derivedFrom`: the support link `(D sys:derivedFrom e)` of a derived belief
 /// `D` (engine-owned; written only by `Tx::derive`).
 pub const SYS_DERIVED_FROM: &str = "urn:tiramemsu:sys:derivedFrom";

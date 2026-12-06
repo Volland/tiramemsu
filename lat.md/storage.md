@@ -225,12 +225,13 @@ High-churn state (`lastSeen`, counters, per-turn scores) lives in `volatile(s, k
 
 Migrations must respect [[time-model#Never Forget]]. They may add columns, indexes and tables, but never drop or rewrite triples.
 
-- **Current:** format 6. The migrations are [[crates/tm-core/src/storage/migrate.rs#MIGRATIONS]], applied in order by `run_migrations` inside the open transaction; a file newer than the build fails with `FormatVersion`.
+- **Current:** format 7. The migrations are [[crates/tm-core/src/storage/migrate.rs#MIGRATIONS]], applied in order by `run_migrations` inside the open transaction; a file newer than the build fails with `FormatVersion`.
 - **Format 2** inserts the `meta` rows `text_index = 0` and `text_stale = 0` of [[storage#Text Index]]. It runs on every host, creates no FTS5 table and touches no `triple`, `term` or `tx` row.
 - **Format 3** creates the empty derived tables of [[storage#Saved Answers]] and reads or writes no graph row.
 - **Format 4** adds the triggers `triple_add_date` and `triple_ret_date` ([[crates/tm-core/src/storage/mod.rs#DDL_DATE_GUARDS]]). A statement's dates must name the latest transaction in `tx`, strictly above the committed `meta.last_t` watermark; insertion and retraction in the same transaction are allowed. Historical rows are preserved, including references that were already non-conformant, and older engines refuse the newer format.
 - **Format 5** creates the empty, append-only table of [[storage#Embeddings]] with its no-update and no-delete triggers. It needs no host capability and reads or writes no graph row.
 - **Format 6** creates the `lineage` table of [[branching#Files Have An Identity And A Lineage]] and inserts the file's `self` row with a fresh v4 UUID, built from SQLite's `randomblob` in a column default so every host can run it. It reads or writes no graph row. Fork records (`parent`) are written only by `fork`.
+- **Format 7** adds the merge-back and rebase tables (`merge_map`, `merge_cursor`, `merge_source`, `rebase_map`, plus append-only triggers on `merge_map`, `merge_source` and `rebase_map`, and the `merge_source_merge_t` index, in `crates/tm-core/src/storage/ddl_merge_back.sql`). It reads or writes no graph row.
 - A new file is created as format 1 and migrated forward like an old file, so fresh and migrated files have the same schema.
 - The bump is what keeps the derived index honest: a format-1 build, which would write strings without indexing them, refuses a format-2 file with `FormatVersion` instead of letting `term_fts` drift.
 
@@ -248,6 +249,7 @@ F2 --> F3 : v2_to_v3\n(no graph row read or written)
 state "Format 4" as F4 : + date guard triggers\n(triple_add_date, triple_ret_date)
 state "Format 5" as F5 : + embedding (append-only vectors,\nsource data supplied by the caller)
 state "Format 6" as F6 : + lineage (file UUID, fork record)
+state "Format 7" as F7 : + merge_map, merge_cursor, merge_source, rebase_map
 F3 --> F4 : v3_to_v4
 F4 --> F5 : v4_to_v5\n(no graph row read or written)
 F5 --> F6 : v5_to_v6\n(no graph row read or written)
@@ -326,7 +328,7 @@ CREATE INDEX embedding_bits ON embedding(model, eid, bits);  -- covering index f
 
 ## redb Layout
 
-The second backend keeps the same logical rows in one redb file (layout 2, `tm-redb`): every integer is the one SQLite stores, encoded big-endian with the sign bit flipped so that byte order is numeric order.
+The second backend keeps the same logical rows in one redb file (layout 3, `tm-redb`): every integer is the one SQLite stores, encoded big-endian with the sign bit flipped so that byte order is numeric order.
 
 Keys and values are byte strings compared with `memcmp`, so redb can shorten the separators of its internal nodes. Decisions are in [[backends#Six Live Permutations]] and [[backends#Same Logical Database]]; the code is [[crates/tm-redb/src/store.rs#RedbStore]].
 
@@ -338,8 +340,9 @@ Keys and values are byte strings compared with `memcmp`, so redb can shorten the
 | `log_add`, `log_ret` | `(t, eid)` | — |
 | `term`, `term_key` | id / encoded `(tag, dt, lang, lex)` | encoded term / id |
 | `tx`, `tx_instant` | t / instant | instant / t |
-| `meta`, `info` | counter or format key | value; `info` holds `engine = tiramemsu`, `layout = 2` |
+| `meta`, `info` | counter or format key | value; `info` holds `engine = tiramemsu`, `layout = 3` |
 | `lineage` | role (`self`, `parent`) | encoded [[crates/tm-core/src/lineage.rs#LineageRow]]: UUID, creation instant and, in a fork, the parent record |
+| `merge_map`, `merge_cursor`, `merge_source`, `merge_source_tx`, `rebase_map` | `(fork, kind, id)` / `fork` / `(eid, merge_t, op, fork, child_eid)` | squash merge-back id maps, cursors, provenance rows and rebase id maps ([[branching#Squash Keeps Inherited Ids And Maps New Ones]]) |
 | `pred_multi`, `pred_stats` | predicate | — / live statements, distinct live subjects, distinct live objects |
 | `volatile`, `embedding` | `(s, key)` / `(model, eid)` | value / `t`, sign bits, vector |
 | `text_doc`, `text_token`, `text_post` | value / token / `token 0 value` | token count and language / document frequency / positions |
@@ -351,7 +354,7 @@ Keys and values are byte strings compared with `memcmp`, so redb can shorten the
 - **Text index:** postings with token positions, document lengths and frequencies in redb tables, written in the statement's transaction. Matching and `bm25()` follow FTS5 exactly ([[crates/tm-store/src/search.rs#match_values]]), so recall is identical on both backends.
 - **Zero-copy values:** fixed-width values are read as `&[u8; N]`, which redb stores under the same type name as `[u8; N]`, so the file format is unchanged; the owned array type decodes byte by byte and was the largest cost of a scan.
 - **Readers:** a view is one redb read transaction whose `ReadOnlyTable` handles open lazily via `OnceLock`; query entry points share one MVCC snapshot across settings, planning, execution, and decoding. There is no pool and no wait for the writer. Compaction (`Db::compact`) needs no other open transaction and uses redb's `CompactionMode::Balanced`: pages move to the front and the file is truncated, but partly filled pages are not repacked.
-- **Layout 2** adds `lineage` ([[branching#Files Have An Identity And A Lineage]]). A layout-1 file is upgraded in place on open, in one write transaction: the table and the file's `self` row are added, `meta.format_version` moves from 5 to 6 (the trait engine refuses any other value) and `info.layout` becomes 2. No graph row is touched, and a crash leaves the file in layout 1. The UUID comes from the `getrandom` crate.
+- **Layout 2 → 3:** layout 2 added `lineage` ([[branching#Files Have An Identity And A Lineage]]). Layout 3 adds `merge_map`, `merge_cursor`, `merge_source`, `merge_source_tx` and `rebase_map` (`meta.format_version` moves to 7, `info.layout` becomes 3). Layout-1 and layout-2 files upgrade in place on open inside one write transaction without touching any graph row. The UUID for layout-1 upgrades comes from the `getrandom` crate.
 - **redb version:** redb 5 since 0.13.0 (releases 0.8.0–0.12.0 shipped 4.4.0). Every table is a byte string, `&[u8; N]`, `&str`, an integer or `()`, never an `Option` or a custom `Value`, so redb 5's new `Option` encoding does not affect the layout. Files from earlier releases open unchanged, still at layout 1; a file written by redb 4.4 is kept as a test fixture (OpenSpec change `upgrade-redb`). The file is opened read-write in redb's default `ExclusiveWriter` mode, so a second process, of this or an older release, is refused.
 - **Durability:** `OpenOptions::durability` ([[backends#Durability Modes]]): `Normal` commits non-durably and a flusher makes the file durable within `flush_interval` (50 ms) or every `flush_commits` (1000) commits; `Immediate` fsyncs every commit; `None` only on `Db::sync` and close. A crash returns the file to its last durable commit.
 

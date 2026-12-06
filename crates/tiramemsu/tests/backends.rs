@@ -685,7 +685,9 @@ fn sqlite_lineage(p: &Path) -> Vec<LineageTuple> {
         .prepare("SELECT role, uuid, fork_t, base_t, hw_stmt FROM lineage ORDER BY role")
         .unwrap();
     let rows = st
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
         .unwrap();
     rows.map(Result::unwrap).collect()
 }
@@ -697,7 +699,13 @@ fn redb_lineage(p: &Path) -> Vec<LineageTuple> {
         .into_iter()
         .filter_map(|role| {
             s.lineage(role).unwrap().map(|r| {
-                (role.as_str().to_string(), r.uuid, r.fork_t, r.base_t, r.hw_stmt)
+                (
+                    role.as_str().to_string(),
+                    r.uuid,
+                    r.fork_t,
+                    r.base_t,
+                    r.hw_stmt,
+                )
             })
         })
         .collect()

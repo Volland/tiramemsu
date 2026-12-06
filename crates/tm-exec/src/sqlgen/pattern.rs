@@ -114,6 +114,37 @@ impl Gen<'_> {
                 a
             }
         };
+        if v.pred == crate::virtual_pred::VirtualPred::MergedFrom {
+            let m = self.alias('m');
+            r.items.push(Item {
+                sql: format!(
+                    "(SELECT DISTINCT ms.eid AS eid, ((tr.id << 4) | 0) AS src_id \
+                     FROM merge_source ms \
+                     JOIN term tr ON tr.tag = 0 \
+                      AND tr.lex = ('urn:tiramemsu:fork:' || ms.fork || '/tx/' || ms.child_t) \
+                     WHERE ms.op IN (0, 1)) AS {m}"
+                ),
+                on: None,
+            });
+            r.conds.push(format!("{m}.eid = {a}.eid"));
+            match &v.object {
+                PObj::Column(c) => {
+                    let ph = self.params.push(SqlValue::Integer(*c));
+                    r.conds.push(format!("{m}.src_id = {ph}"));
+                }
+                PObj::Var(o) => {
+                    let expr = format!("{m}.src_id");
+                    match r.col(o) {
+                        Some(c) => {
+                            let prev = c.sql.clone();
+                            r.conds.push(format!("{expr} = {prev}"));
+                        }
+                        None => r.set(o, Col::term(expr, false)),
+                    }
+                }
+            }
+            return Ok(r);
+        }
         if let Some(nn) = v.pred.not_null(&a) {
             r.conds.push(nn);
         }

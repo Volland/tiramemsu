@@ -1176,6 +1176,7 @@ impl Exec<'_> {
                 .v_to
                 .map_or(V::Null, |v| V::Integer((v << 15) | DATETIME_Z_LOW)),
             P::RetractKind => r.ret_kind.map_or(V::Null, |k| V::Integer((k << 4) | 5)),
+            P::MergedFrom => V::Null,
         })
     }
 }
@@ -1200,5 +1201,6 @@ pub fn virtual_column(
         P::ValidFrom => r.v_from,
         P::ValidTo => r.v_to,
         P::RetractKind => r.ret_kind,
+        P::MergedFrom => None,
     }
 }

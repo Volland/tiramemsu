@@ -273,9 +273,16 @@ pub fn inspect(
                 .filter(|o| o.tag_bits() == Tag::Tx as u8)
                 .map(|o| TxId(o.unsigned_payload()))
                 .collect();
-            let txs: Vec<ObjectId> = std::iter::once(r.t_add.oid())
+            let mut txs: Vec<ObjectId> = std::iter::once(r.t_add.oid())
                 .chain(confirmed_by.iter().map(|t| t.oid()))
                 .collect();
+            let merged_iris =
+                crate::merge_back::merged_from_iris(&crate::sqlstore::SqlStore::new(exec), r.eid)?;
+            for stx_iri in merged_iris {
+                if let Some(id) = TermReader::encode(exec, &Value::iri(stx_iri))? {
+                    txs.push(id);
+                }
+            }
             let mut tx_meta = |p: Option<ObjectId>| -> Result<Vec<ObjectId>> {
                 let mut seen = BTreeSet::new();
                 let mut list = Vec::new();

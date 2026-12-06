@@ -39,6 +39,8 @@ host_test! {
                 "embedding",
                 // format 6: file identity and fork lineage
                 "lineage",
+                // format 7: merge-back and rebase
+                "merge_map", "merge_cursor", "merge_source", "rebase_map",
             ])
         );
         assert_eq!(
@@ -47,6 +49,7 @@ host_test! {
                 "term_key", "term_num", "tx_instant", "live_spo", "live_pos", "live_osp",
                 "hist_spo", "hist_pos", "hist_osp", "valid_p", "log_add", "log_ret",
                 "saved_answer_dep_eid", "embedding_model_eid", "embedding_bits",
+                "merge_source_merge_t",
             ])
         );
         assert_eq!(names(&raw, "view"), set(&["event"]));
@@ -57,10 +60,19 @@ host_test! {
         ] {
             assert!(triggers.contains(t), "{t}");
         }
-        for t in ["embedding_no_delete", "embedding_no_update"] {
+        for t in [
+            "embedding_no_delete",
+            "embedding_no_update",
+            "merge_map_no_delete",
+            "merge_map_no_update",
+            "merge_source_no_delete",
+            "merge_source_no_update",
+            "rebase_map_no_delete",
+            "rebase_map_no_update",
+        ] {
             assert!(triggers.contains(t), "{t}");
         }
-        assert_eq!(triggers.len(), 13);
+        assert_eq!(triggers.len(), 19);
     }
 }
 
@@ -103,7 +115,7 @@ fn interrupted_creation_leaves_no_half_initialised_file() {
             &[],
         )
         .unwrap();
-    assert_eq!(n, Some(10));
+    assert_eq!(n, Some(14));
 }
 
 host_test! {
@@ -144,6 +156,7 @@ host_test! {
             .chain(storage::split_statements(storage::DDL_DATE_GUARDS))
             .chain(storage::split_statements(storage::DDL_EMBEDDING))
             .chain(storage::split_statements(storage::DDL_LINEAGE))
+            .chain(storage::split_statements(storage::DDL_MERGE_BACK))
             .map(|s| s.trim_end_matches(';').trim().to_string())
             .collect();
         assert_eq!(stored, expected);
@@ -518,7 +531,7 @@ fn foreign_and_empty_files() {
     let mut s = Store::open(&MinimalHost::new(), &no_tables, StoreOptions::default()).unwrap();
     assert_eq!(
         s.executor().query_i64("SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'", &[]).unwrap(),
-        Some(10)
+        Some(14)
     );
 }
 
@@ -717,7 +730,7 @@ host_test! {
 }
 
 // A format-5 file gains a `self` identity and keeps every graph row.
-// @tg: verifies:: [[openspec:memory-fork#Every file has an identity]] {level: integration}
+// @tg: verifies:: [[openspec:memory-fork#Every file has an identity#Migration creates an identity]] {level: integration}
 host_test! {
     fn migration_creates_an_identity(db) {
         db.tx(|tx| {
@@ -725,11 +738,15 @@ host_test! {
             Ok(())
         });
         db.close();
-        // make the file look like format 5: no lineage table
+        // make the file look like format 5: no lineage or merge-back tables
         {
             let raw = db.raw();
             raw.execute_batch(
-                "DROP TABLE lineage;
+                "DROP TABLE rebase_map;
+                 DROP TABLE merge_source;
+                 DROP TABLE merge_cursor;
+                 DROP TABLE merge_map;
+                 DROP TABLE lineage;
                  UPDATE meta SET value = 5 WHERE key = 'format_version';",
             )
             .unwrap();

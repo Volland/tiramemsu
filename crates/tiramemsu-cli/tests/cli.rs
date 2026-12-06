@@ -665,7 +665,8 @@ fn fork_list_and_discard() {
         let made: serde_json::Value =
             serde_json::from_str(&ok(&["fork", &f, &c, "--label", "plan-a", "--json"])).unwrap();
         let uuid = made["uuid"].as_str().unwrap().to_string();
-        let listed: serde_json::Value = serde_json::from_str(&ok(&["forks", &f, "--json"])).unwrap();
+        let listed: serde_json::Value =
+            serde_json::from_str(&ok(&["forks", &f, "--json"])).unwrap();
         assert_eq!(listed[0]["label"], "plan-a", "{backend}");
         assert_eq!(listed[0]["state"], "active");
         assert!(ok(&["forks", &f]).contains("plan-a"));
@@ -678,5 +679,137 @@ fn fork_list_and_discard() {
         assert!(!dir.path().join("plan-a.db").exists());
         let after: serde_json::Value = serde_json::from_str(&ok(&["forks", &f, "--json"])).unwrap();
         assert_eq!(after[0]["state"], "discarded");
+    }
+}
+
+#[test]
+fn orphans_and_prune() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = p(dir.path(), "mem.db");
+    let forks = dir.path().join("forks");
+    std::fs::create_dir(&forks).unwrap();
+    ok(&["create", &f]);
+    // a copy of the parent from before the fork stands in for the parent that
+    // crashed before it recorded the fork
+    let before = p(dir.path(), "before.db");
+    std::fs::copy(&f, &before).unwrap();
+    let kept = p(&forks, "kept.db");
+    let gone = p(&forks, "gone.db");
+    ok(&["fork", &f, &kept]);
+    let made: serde_json::Value =
+        serde_json::from_str(&ok(&["fork", &f, &gone, "--json"])).unwrap();
+    ok(&["discard-fork", &f, made["uuid"].as_str().unwrap()]);
+    assert!(ok(&["forks", &before, "--orphans", forks.to_str().unwrap()]).contains("kept.db"));
+    assert!(ok(&["forks", &f, "--orphans", forks.to_str().unwrap()]).contains("no orphans"));
+    let dry = ok(&[
+        "prune-forks",
+        &f,
+        forks.to_str().unwrap(),
+        "--grace",
+        "0",
+        "--dry-run",
+    ]);
+    assert!(
+        dry.contains("would delete") && dry.contains("gone.db") && !dry.contains("kept.db"),
+        "{dry}"
+    );
+    assert!(forks.join("gone.db").exists());
+    ok(&["prune-forks", &f, forks.to_str().unwrap(), "--grace", "0"]);
+    assert!(!forks.join("gone.db").exists());
+    assert!(forks.join("kept.db").exists());
+}
+
+#[test]
+fn merge_back_requests_decline_and_undo_cli() {
+    for backend in ["sqlite", "redb"] {
+        let dir = tempfile::tempdir().unwrap();
+        let f = p(dir.path(), "parent.db");
+        let c = p(dir.path(), "child.db");
+        ok(&["create", &f, "--backend", backend]);
+        let nt1 = p(dir.path(), "a.nt");
+        std::fs::write(&nt1, "<urn:a> <urn:p> \"base\" .\n").unwrap();
+        ok(&["import", &f, &nt1]);
+        let made: serde_json::Value =
+            serde_json::from_str(&ok(&["fork", &f, &c, "--label", "work", "--json"])).unwrap();
+        let uuid = made["uuid"].as_str().unwrap().to_string();
+
+        let nt2 = p(dir.path(), "b.nt");
+        std::fs::write(&nt2, "<urn:a> <urn:q> \"from-child\" .\n").unwrap();
+        ok(&["import", &c, &nt2]);
+
+        // Dry run preview
+        let dry: serde_json::Value =
+            serde_json::from_str(&ok(&["merge-back", &f, &c, "--dry-run", "--json"])).unwrap();
+        assert_eq!(dry["insertedTotal"], 1, "{backend}");
+        assert_eq!(dry["applied"], false);
+        let digest = dry["digest"].as_str().unwrap().to_string();
+
+        // Apply with --expect
+        let applied: serde_json::Value =
+            serde_json::from_str(&ok(&["merge-back", &f, &c, "--expect", &digest, "--json"]))
+                .unwrap();
+        assert_eq!(applied["applied"], true, "{backend}");
+        assert_eq!(applied["insertedTotal"], 1);
+        let merge_t = applied["mergeT"].as_u64().unwrap().to_string();
+
+        // Merge requests empty now
+        assert!(ok(&["merge-requests", &f]).contains("no pending"));
+
+        // Decline on a fresh request
+        let nt3 = p(dir.path(), "c.nt");
+        std::fs::write(&nt3, "<urn:a> <urn:r> \"more\" .\n").unwrap();
+        ok(&["import", &c, &nt3]);
+        {
+            let parent = tiramemsu::Db::open(&f, tiramemsu::OpenOptions::default()).unwrap();
+            let child = tiramemsu::Db::open(&c, tiramemsu::OpenOptions::default()).unwrap();
+            parent.request_merge_back(&child, Some("check")).unwrap();
+        }
+        let reqs: serde_json::Value =
+            serde_json::from_str(&ok(&["merge-requests", &f, "--json"])).unwrap();
+        assert_eq!(reqs.as_array().unwrap().len(), 1);
+        ok(&["decline-merge", &f, &uuid, "not ready"]);
+        assert!(ok(&["merge-requests", &f]).contains("no pending"));
+
+        // Undo merge dry-run and apply
+        let undo_dry = ok(&["undo-merge", &f, &uuid, &merge_t, "--dry-run"]);
+        assert!(undo_dry.contains("-1 retracted"), "{undo_dry}");
+        let undo_res: serde_json::Value =
+            serde_json::from_str(&ok(&["undo-merge", &f, &uuid, &merge_t, "--json"])).unwrap();
+        assert_eq!(undo_res["retractedTotal"], 1);
+    }
+}
+
+#[test]
+fn rebase_cli_preview_and_apply() {
+    for backend in ["sqlite", "redb"] {
+        let dir = tempfile::tempdir().unwrap();
+        let f = p(dir.path(), "parent.db");
+        let old = p(dir.path(), "old.db");
+        let new = p(dir.path(), "new.db");
+        ok(&["create", &f, "--backend", backend]);
+        let nt1 = p(dir.path(), "a.nt");
+        std::fs::write(&nt1, "<urn:a> <urn:p> \"base\" .\n").unwrap();
+        ok(&["import", &f, &nt1]);
+        ok(&["fork", &f, &old, "--label", "feat"]);
+
+        let nt2 = p(dir.path(), "b.nt");
+        std::fs::write(&nt2, "<urn:alice> <urn:likes> \"tea\" .\n").unwrap();
+        ok(&["import", &old, &nt2]);
+
+        let nt3 = p(dir.path(), "c.nt");
+        std::fs::write(&nt3, "<urn:bob> <urn:likes> \"coffee\" .\n").unwrap();
+        ok(&["import", &f, &nt3]);
+
+        let dry: serde_json::Value =
+            serde_json::from_str(&ok(&["rebase", &f, &old, "--dry-run", "--json"])).unwrap();
+        assert_eq!(dry["applied"], false, "{backend}");
+        assert_eq!(dry["insertedTotal"], 1);
+        assert!(!dir.path().join("new.db").exists());
+
+        let rep: serde_json::Value =
+            serde_json::from_str(&ok(&["rebase", &f, &old, &new, "--json"])).unwrap();
+        assert_eq!(rep["applied"], true, "{backend}");
+        assert_eq!(rep["insertedTotal"], 1);
+        assert!(dir.path().join("new.db").exists());
     }
 }

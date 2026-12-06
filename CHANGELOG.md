@@ -9,6 +9,34 @@ OpenSpec changes in `openspec/changes/archive/`.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-06
+
+Branching for agent memory (`add-memory-fork`, `add-memory-merge-back`, and `openspec/changes/archive/2026-12-06-add-memory-rebase`, decisions D61–D72 and D75–D87 in `lat.md/branching.md`), plus storage and query performance optimizations (`openspec/changes/archive/2026-12-05-optimize-storage-and-query-performance`). SQLite upgrades in place from format 5 → 6 → 7 and redb upgrades in place from layout 1/2 → 3 without touching graph rows.
+
+### Added
+
+- **File identity and copy-on-write forks:** `Db::identity`, `Db::fork` (reflink/clonefile or full copy, optional label, expiry and `--at` checkpoint start), `Db::forks`, `Db::fork_status`, `Db::discard_fork`, `Db::scan_forks`, and lineage history statements (`sys:forkedTo`, `sys:forkLabel`, `sys:forkExpires`, `sys:forkedAt`, `sys:mergedBack`, `sys:discarded`).
+- **Squash merge-back:** `TxMergeBack::merge_back`, `Db::merge_back`, `Db::preview_merge_back` (with canonical SHA-256 approval digest and `PreviewStale` guard), `Db::merge_back_if_clean` with `MergePolicy`, `Db::request_merge_back`, `Db::merge_requests`, `Db::decline_merge_back`, `Db::undo_merge_back`, `Db::preview_undo_merge_back`, partial `MergeFilter` with referential closure, `View::merge_source`, and `View::resolve_merged` (including pre-rebase ids).
+- **Queryable merge provenance:** source transaction metadata written onto `<urn:tiramemsu:fork:UUID/tx/N>`, virtual predicate `tm:mergedFrom` across SQL, native redb, SPARQL, and Cypher (`tiramemsu.mergedFrom(r)`), source authors/sources in conflict and recall evidence, and `ReservedNamespace` protection on `urn:tiramemsu:fork:` subjects.
+- **Rebase:** `Db::rebase`, `Db::preview_rebase`, `RebaseOptions`, `RebaseReport`, `View::resolve_rebased`, `ForkState::Rebased`, `ForkStatus.stranded`, label/expiry transfer, composed `rebase_map` across multiple rebases, and original author provenance preservation.
+- **Surfaces:**
+  - JSON bridge ops `identity`, `forks`, `forkStatus`, `fork`, `discardFork`, `previewMergeBack`, `mergeBack`, `mergeBackIfClean`, `requestMergeBack`, `mergeRequests`, `declineMergeBack`, `mergeSource`, `resolveMerged`, `previewUndoMergeBack`, `undoMergeBack`, `previewRebase`, `rebase`, `resolveRebased`;
+  - typed Node (`@tiramemsu/node`) and Python (`tiramemsu`) wrappers;
+  - CLI `tm fork|forks|discard-fork|prune-forks|merge-back|merge-requests|decline-merge|undo-merge|rebase`;
+  - MCP `branch` parameter on every memory tool, `forks`, `fork`, `discard_fork`, `preview_merge_back`, `merge_requests`, `request_merge_back`, `preview_rebase`, `rebase`, opt-in `merge_back` (`--allow-merge`, `--merge-policy <file>`) and `undo_merge_back` (`--allow-revert`), with bounded reports (`limit` default 50) and `--max-forks`/`--fork-ttl`/`--fork-grace` lifecycle limits.
+- **Errors:** `SameIdentity`, `ForkFailed`, `UnknownFork`, `LabelInUse`, `ForkHasUnmergedWork`, `ForkExpired`, `MergeConflictUnresolved`, `PreviewStale`, `ForkRebased`, `ForkHasForks`.
+
+### Changed
+
+- **Storage format 7 (SQLite) and layout 3 (redb):** adds `lineage` (format 6 / layout 2) and `merge_map`, `merge_cursor`, `merge_source`, `rebase_map` (format 7 / layout 3) with append-only triggers; `convert` preserves all branching tables across backends.
+- **Storage & query performance:** sharded concurrent term/encode caches, scaled SQLite reader pool, SQLite writer `temp_store = MEMORY` + page cache + reader `mmap_size`, redb lazy table opening, held write tables, buffered predicate stats, single-snapshot native queries, CSR LFTJ trie, and `RedbStore::with_closed` for 12–17× faster redb clone forks.
+- **MCP `tools/list`:** includes `forks`, `fork`, `discard_fork`, `preview_merge_back`, `merge_requests`, `request_merge_back`, `preview_rebase`, and `rebase` by default (`merge_back` behind `--allow-merge`, `undo_merge_back` behind `--allow-revert`).
+
+### Not done
+
+- **Erasure across forks:** tasks `7.1` of `add-memory-fork` and `add-memory-merge-back` wait for `add-crypto-shredding`.
+- **Peer sync:** `add-memory-merge` (sync over origin bits) is planned for 0.15.
+
 ## [0.13.0] - 2026-12-02
 
 Memory checkpoints (`openspec/changes/archive/2026-12-02-add-memory-checkpoints`, decisions D54–D60 in `lat.md/checkpoints.md`) and redb 5 (`openspec/changes/archive/2026-12-02-upgrade-redb`). No file format change: tags and restore links are statements under new engine-owned `sys:` predicates, and redb files written by earlier releases open unchanged.

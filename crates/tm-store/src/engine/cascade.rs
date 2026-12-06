@@ -85,4 +85,22 @@ impl Tx<'_> {
         }
         Ok(true)
     }
+
+    /// Retracts `root` with `root_kind` and every dependent in its cascade set
+    /// with `RetKind::Cascade`. Returns the retracted eids (`root` first, empty
+    /// when `root` was already retracted or unknown).
+    #[doc(hidden)]
+    pub fn retract_merged(&mut self, root: Eid, root_kind: RetKind) -> Result<Vec<Eid>> {
+        root.oid().check_origin()?;
+        if self.live(root)? != Some(true) {
+            return Ok(Vec::new());
+        }
+        self.validate_flag_retraction(root)?;
+        let set = self.cascade_set(root)?;
+        for (i, &e) in set.iter().enumerate() {
+            let k = if i == 0 { root_kind } else { RetKind::Cascade };
+            self.retract_row(e, k)?;
+        }
+        Ok(set)
+    }
 }

@@ -142,7 +142,10 @@ fn fork_and_parent_diverge() {
         put(&db, "parent-only", "p", "o");
         put(&child, "child-only", "p", "o");
         let names = |db: &Db| live(db).into_iter().map(|t| t.0).collect::<Vec<_>>();
-        assert!(names(&db).contains(&"urn:tiramemsu:v:parent-only".to_string()), "{b:?}");
+        assert!(
+            names(&db).contains(&"urn:tiramemsu:v:parent-only".to_string()),
+            "{b:?}"
+        );
         assert!(!names(&db).contains(&"urn:tiramemsu:v:child-only".to_string()));
         assert!(names(&child).contains(&"urn:tiramemsu:v:child-only".to_string()));
         assert!(!names(&child).contains(&"urn:tiramemsu:v:parent-only".to_string()));
@@ -183,7 +186,10 @@ fn fork_holds_every_commit_up_to_fork_t_under_load() {
             assert_eq!(child.last_t().unwrap(), info.fork_t);
             let in_child = live(&child).len();
             // 20 base statements, then one per transaction up to fork_t
-            assert_eq!(in_child as u64, info.fork_t, "no later transaction leaked in");
+            assert_eq!(
+                in_child as u64, info.fork_t,
+                "no later transaction leaked in"
+            );
         }
         Err(Error::ForkFailed { .. }) => assert!(!d.path().join("f.db").exists()),
         Err(e) => panic!("{e}"),
@@ -260,10 +266,16 @@ fn fork_at_a_tag_starts_from_it() {
                 },
             )
             .unwrap();
-        assert!(info.base_t > info.fork_t, "{b:?}: the revert is the first transaction");
+        assert!(
+            info.base_t > info.fork_t,
+            "{b:?}: the revert is the first transaction"
+        );
         let child = Db::open(&info.path, OpenOptions::default()).unwrap();
         let names: Vec<_> = live(&child).into_iter().map(|t| t.0).collect();
-        assert!(names.contains(&"urn:tiramemsu:v:alice".to_string()), "{b:?}");
+        assert!(
+            names.contains(&"urn:tiramemsu:v:alice".to_string()),
+            "{b:?}"
+        );
         assert!(!names.contains(&"urn:tiramemsu:v:bob".to_string()), "{b:?}");
         put(&child, "carol", "likes", "milk");
         assert_eq!(db.fork_status(&child).unwrap().ahead, 1, "{b:?}");
@@ -312,7 +324,10 @@ fn users_cannot_forge_lineage() {
                 )
                 .map(|_| ())
             });
-            assert!(matches!(r, Err(Error::ReservedNamespace(_))), "{b:?} {pred}: {r:?}");
+            assert!(
+                matches!(r, Err(Error::ReservedNamespace(_))),
+                "{b:?} {pred}: {r:?}"
+            );
         }
         assert_eq!(db.last_t().unwrap(), t - 1, "nothing was written");
     }
@@ -326,11 +341,14 @@ fn revert_does_not_forget_forks() {
         let (d, p) = tmp("a.db");
         let db = make(&p, b);
         put(&db, "a", "p", "o");
-        db.transact(TxOptions::default(), |tx| tx.tag("old", &TxRef::Now).map(|_| ()))
-            .unwrap();
+        db.transact(TxOptions::default(), |tx| {
+            tx.tag("old", &TxRef::Now).map(|_| ())
+        })
+        .unwrap();
         put(&db, "b", "p", "o");
         let info = forked(&db, d.path(), "f.db", Some("plan-a"));
-        db.revert_to(&TxRef::parse("old"), &RevertOptions::default()).unwrap();
+        db.revert_to(&TxRef::parse("old"), &RevertOptions::default())
+            .unwrap();
         let forks = db.forks().unwrap();
         assert_eq!(forks.len(), 1, "{b:?}");
         assert_eq!(forks[0].uuid, info.uuid);
@@ -376,7 +394,8 @@ fn a_label_is_reusable_after_discard_but_not_before() {
         );
         assert!(matches!(again, Err(Error::LabelInUse { .. })), "{b:?}");
         assert!(!d.path().join("two.db").exists());
-        db.discard_fork(&first.uuid, &DiscardOptions::default()).unwrap();
+        db.discard_fork(&first.uuid, &DiscardOptions::default())
+            .unwrap();
         let second = forked(&db, d.path(), "two.db", Some("plan-a"));
         assert_ne!(second.uuid, first.uuid);
         let forks = db.forks().unwrap();
@@ -448,10 +467,20 @@ fn unmerged_work_is_kept() {
             force: false,
         };
         let r = db.discard_fork(&info.uuid, &opts);
-        assert!(matches!(r, Err(Error::ForkHasUnmergedWork { ahead: 2, .. })), "{b:?}: {r:?}");
+        assert!(
+            matches!(r, Err(Error::ForkHasUnmergedWork { ahead: 2, .. })),
+            "{b:?}: {r:?}"
+        );
         assert!(info.path.exists());
         assert_eq!(db.forks().unwrap()[0].state, ForkState::Active);
-        db.discard_fork(&info.uuid, &DiscardOptions { force: true, ..opts }).unwrap();
+        db.discard_fork(
+            &info.uuid,
+            &DiscardOptions {
+                force: true,
+                ..opts
+            },
+        )
+        .unwrap();
         assert!(!info.path.exists());
         assert_eq!(db.forks().unwrap()[0].state, ForkState::Discarded);
     }
@@ -474,5 +503,88 @@ fn a_plain_copy_is_refused_as_the_same_identity() {
     match db.fork_status(&other) {
         Err(Error::SameIdentity { uuid: u }) => assert_eq!(u, uuid),
         r => panic!("{r:?}"),
+    }
+}
+
+// A fork whose parent never recorded it is refused as unknown.
+// @tg: verifies:: [[openspec:memory-fork#Fork creates a copy with a new identity#Interrupted fork leaves no impostor]] {level: integration}
+// (crash between the child identity and the parent record)
+#[test]
+fn a_fork_the_parent_never_recorded_is_unknown() {
+    for b in backends() {
+        let (d, p) = tmp("a.db");
+        {
+            make(&p, b);
+        }
+        // the parent as it was before the fork: same identity, no record
+        let before = d.path().join("before.db");
+        std::fs::copy(&p, &before).unwrap();
+        let info = {
+            let db = Db::open(&p, OpenOptions::default()).unwrap();
+            forked(&db, d.path(), "f.db", None)
+        };
+        let stale = Db::open(&before, OpenOptions::default()).unwrap();
+        {
+            let child = Db::open(&info.path, OpenOptions::default()).unwrap();
+            assert!(
+                matches!(stale.fork_status(&child), Err(Error::UnknownFork { .. })),
+                "{b:?}"
+            );
+        } // closed: redb holds an exclusive lock on an open file
+        let scan = stale.scan_forks(d.path()).unwrap();
+        assert!(
+            scan.iter()
+                .any(|f| f.uuid == info.uuid && f.entry.is_none()),
+            "{b:?}: orphan reported"
+        );
+        let live = Db::open(&p, OpenOptions::default()).unwrap();
+        assert!(live
+            .scan_forks(d.path())
+            .unwrap()
+            .iter()
+            .all(|f| f.entry.is_some()));
+    }
+}
+
+// A larger file, a writer and an old read snapshot: the fork is whole or absent.
+// @tg: verifies:: [[openspec:memory-fork#Fork creates a copy with a new identity#Fork under a write load]] {level: integration}
+// (10^4 statements)
+#[test]
+fn a_large_file_forks_whole_under_load() {
+    let (d, p) = tmp("a.db");
+    let db = std::sync::Arc::new(make(&p, Backend::Sqlite));
+    db.transact(TxOptions::default(), |tx| {
+        for i in 0..10_000 {
+            tx.assert(v(&format!("s{i}")), v("p"), v("o"), Valid::ALWAYS)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let writer = {
+        let db = db.clone();
+        std::thread::spawn(move || {
+            for i in 0..30 {
+                put(&db, &format!("w{i}"), "p", "o");
+            }
+        })
+    };
+    let snapshot = db.now();
+    let _ = snapshot.triples(None, None, None).unwrap();
+    let r = db.fork(
+        d.path().join("f.db"),
+        &ForkOptions {
+            timeout: std::time::Duration::from_secs(20),
+            ..ForkOptions::default()
+        },
+    );
+    writer.join().unwrap();
+    match r {
+        Ok(info) => {
+            let child = Db::open(&info.path, OpenOptions::default()).unwrap();
+            assert_eq!(child.last_t().unwrap(), info.fork_t);
+            assert_eq!(live(&child).len() as u64, 10_000 + info.fork_t - 1);
+        }
+        Err(Error::ForkFailed { .. }) => assert!(!d.path().join("f.db").exists()),
+        Err(e) => panic!("{e}"),
     }
 }

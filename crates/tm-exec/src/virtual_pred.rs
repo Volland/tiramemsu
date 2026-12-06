@@ -55,6 +55,8 @@ pub enum VirtualPred {
     ValidTo,
     /// `tm:retractKind`.
     RetractKind,
+    /// `tm:mergedFrom`: source transaction IRI(s) of a merged statement.
+    MergedFrom,
 }
 
 impl VirtualPred {
@@ -72,6 +74,7 @@ impl VirtualPred {
             vocab::TM_VALID_FROM => VirtualPred::ValidFrom,
             vocab::TM_VALID_TO => VirtualPred::ValidTo,
             vocab::TM_RETRACT_KIND => VirtualPred::RetractKind,
+            vocab::TM_MERGED_FROM => VirtualPred::MergedFrom,
             _ => return None,
         })
     }
@@ -87,6 +90,7 @@ impl VirtualPred {
             VirtualPred::ValidFrom => "v_from",
             VirtualPred::ValidTo => "v_to",
             VirtualPred::RetractKind => "ret_kind",
+            VirtualPred::MergedFrom => "eid",
         }
     }
 
@@ -119,6 +123,7 @@ impl VirtualPred {
                 format!("(({a}.{c} << 15) | {DATETIME_Z_LOW})")
             }
             VirtualPred::RetractKind => format!("(({a}.{c} << 4) | 5)"),
+            VirtualPred::MergedFrom => format!("{a}.eid"),
         }
     }
 
@@ -143,6 +148,7 @@ impl VirtualPred {
             | VirtualPred::ValidFrom
             | VirtualPred::ValidTo => (tag == Tag::DateTime).then_some(id.instant()),
             VirtualPred::RetractKind => (tag == Tag::Int).then_some(id.signed_payload()),
+            VirtualPred::MergedFrom => (tag == Tag::Iri).then_some(id.raw()),
         }
     }
 

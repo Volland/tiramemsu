@@ -17,23 +17,30 @@ use redb::{
 };
 use tm_core::storage::FORMAT_VERSION;
 use tm_core::term::TermKey;
-use tm_core::{Clock, Error, LineageRow, Result, RetKind, Role, SystemClock};
+use tm_core::{
+    Clock, Error, LineageRow, MapKind, MergeMapRow, MergeSourceOp, MergeSourceRow, RebaseMapRow,
+    Result, RetKind, Role, SystemClock,
+};
 use tm_store::{
     store::duplicate, Backend, EmbeddingRow, Pattern, ReadStore, RowIter, Scope, StmtRow, TermRow,
     TextDoc, VolatileRow, WriteStore, WriteTxn,
 };
 
-use crate::keys::{at, enc, prefix_end, Prefix};
+use crate::keys::{at, dec, enc, prefix_end, Prefix};
 use crate::rows::*;
 use crate::tables::*;
 
 /// The layout version this build writes and reads.
-pub const LAYOUT: &str = "2";
+pub const LAYOUT: &str = "3";
 
 /// The layout of files written before file identity existed. They are upgraded in
-/// place on open: the `lineage` table is added with the file's `self` row and the
-/// logical format in `meta` moves from 5 to 6. No graph row is read or written.
+/// place on open: `lineage` (with `self`) and the merge-back/rebase tables are
+/// added and `meta.format_version` advances to `FORMAT_VERSION`. No graph row is
+/// read or written.
 const LAYOUT_1: &str = "1";
+
+/// Layout 2 (file identity, before merge-back/rebase tables). Upgraded in place on open.
+const LAYOUT_2: &str = "2";
 
 /// When commits become durable (`OpenOptions::durability` in the facade).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -118,6 +125,11 @@ fn create_tables(w: &WriteTransaction) -> Result<()> {
     w.open_table(VOLATILE).map_err(st)?;
     w.open_table(EMBEDDING).map_err(st)?;
     w.open_table(LINEAGE).map_err(st)?;
+    w.open_table(MERGE_MAP).map_err(st)?;
+    w.open_table(MERGE_CURSOR).map_err(st)?;
+    w.open_table(MERGE_SOURCE).map_err(st)?;
+    w.open_table(MERGE_SOURCE_TX).map_err(st)?;
+    w.open_table(REBASE_MAP).map_err(st)?;
     w.open_table(TEXT_DOC).map_err(st)?;
     w.open_table(TEXT_TOKEN).map_err(st)?;
     w.open_table(TEXT_POST).map_err(st)?;
@@ -144,18 +156,26 @@ fn insert_identity(w: &WriteTransaction) -> Result<()> {
     Ok(())
 }
 
-/// Layout 1 to 2, in one write transaction: the `lineage` table with the file's
-/// identity, the logical format in `meta` from 5 to 6 (the trait engine refuses any
-/// other value), and the layout marker. A crash leaves the file in layout 1.
+/// Upgrades layout 1 or 2 to layout 3 in one write transaction: creates any
+/// missing tables (`lineage`, `merge_map`, `merge_cursor`, `merge_source`,
+/// `merge_source_tx`, `rebase_map`), writes a `self` identity if absent, advances
+/// `meta.format_version` to `FORMAT_VERSION`, and sets `info.layout = LAYOUT`.
 // @tg: implements:: [[openspec:memory-fork#Every file has an identity]]
-fn upgrade_layout_1(db: &Database) -> Result<()> {
+fn upgrade_layout(db: &Database, from_layout_1: bool) -> Result<()> {
     let w = db.begin_write().map_err(st)?;
-    w.open_table(LINEAGE).map_err(st)?;
-    insert_identity(&w)?;
+    if from_layout_1 {
+        w.open_table(LINEAGE).map_err(st)?;
+        insert_identity(&w)?;
+    }
+    w.open_table(MERGE_MAP).map_err(st)?;
+    w.open_table(MERGE_CURSOR).map_err(st)?;
+    w.open_table(MERGE_SOURCE).map_err(st)?;
+    w.open_table(MERGE_SOURCE_TX).map_err(st)?;
+    w.open_table(REBASE_MAP).map_err(st)?;
     {
         let mut meta = w.open_table(META).map_err(st)?;
         let found = meta.get("format_version").map_err(st)?.map(|v| v.value());
-        if found == Some(FORMAT_VERSION - 1) {
+        if matches!(found, Some(5 | 6)) {
             meta.insert("format_version", FORMAT_VERSION).map_err(st)?;
         }
     }
@@ -219,11 +239,12 @@ impl RedbStore {
         };
         match layout.as_deref() {
             Some(LAYOUT) => {}
-            Some(LAYOUT_1) => upgrade_layout_1(&db)?,
+            Some(LAYOUT_1) => upgrade_layout(&db, true)?,
+            Some(LAYOUT_2) => upgrade_layout(&db, false)?,
             other => {
                 return Err(Error::FormatVersion {
                     found: other.and_then(|l| l.parse().ok()).unwrap_or(-1),
-                    supported: LAYOUT.parse().unwrap_or(2),
+                    supported: LAYOUT.parse().unwrap_or(3),
                 })
             }
         }
@@ -274,6 +295,35 @@ impl RedbStore {
     /// Makes every committed transaction durable.
     pub fn sync(&self) -> Result<()> {
         sync_inner(&self.inner)
+    }
+
+    /// Runs `f` on the database file while it is closed, then reopens it.
+    ///
+    /// redb marks a file it has open for writing as needing repair until it is
+    /// closed cleanly, so a copy of a live file is repaired by a scan of the
+    /// whole file the first time it is opened. A copy taken here is clean.
+    /// Every reader and writer waits for the lock while `f` runs, and the file is
+    /// made durable first.
+    ///
+    /// # Errors
+    ///
+    /// A storage error from the sync, the close or the reopen, or from `f`.
+    // @tg: implements:: [[openspec:memory-fork#Fork clones where it can]]
+    pub fn with_closed<R>(&self, f: impl FnOnce(&Path) -> Result<R>) -> Result<R> {
+        self.sync()?;
+        let mut guard = self.inner.db.write().expect("redb database lock");
+        let placeholder = Database::builder()
+            .create_with_backend(redb::backends::InMemoryBackend::new())
+            .map_err(st)?;
+        // dropping the old handle closes the file and clears its repair flag
+        drop(std::mem::replace(&mut *guard, placeholder));
+        let out = f(&self.inner.path);
+        let reopened = Database::builder()
+            .set_cache_size(self.inner.opts.cache_size)
+            .open(&self.inner.path)
+            .map_err(st)?;
+        *guard = reopened;
+        out
     }
 
     /// Reclaims free pages. Fails while a reader or writer is open.
@@ -429,11 +479,7 @@ fn begin_write_txn(inner: &Inner) -> Result<WriteTransaction> {
     if inner.writing.swap(true, Ordering::AcqRel) {
         return Err(Error::storage("a write transaction is already open"));
     }
-    let begun = inner
-        .db
-        .read()
-        .expect("redb database lock")
-        .begin_write();
+    let begun = inner.db.read().expect("redb database lock").begin_write();
     match begun {
         Ok(t) => Ok(t),
         Err(e) => {
@@ -487,10 +533,7 @@ impl Backend for RedbStore {
     }
 
     // @tg: implements:: [[openspec:redb-storage#Held write tables and allocation-free keys]] {since: "2026-12-05"}
-    fn write_with(
-        &self,
-        f: &mut dyn FnMut(&mut dyn WriteStore) -> Result<bool>,
-    ) -> Result<()> {
+    fn write_with(&self, f: &mut dyn FnMut(&mut dyn WriteStore) -> Result<bool>) -> Result<()> {
         let txn = begin_write_txn(&self.inner)?;
         let _guard = WritingGuard(&self.inner);
         let outcome = {
@@ -542,6 +585,11 @@ pub struct RedbRead {
     volatile: OnceLock<ReadOnlyTable<&'static [u8], &'static [u8; 16]>>,
     embedding: OnceLock<ReadOnlyTable<&'static [u8], &'static [u8]>>,
     lineage: OnceLock<ReadOnlyTable<&'static str, &'static [u8]>>,
+    merge_map: OnceLock<ReadOnlyTable<&'static [u8], i64>>,
+    merge_cursor: OnceLock<ReadOnlyTable<&'static str, i64>>,
+    merge_source: OnceLock<ReadOnlyTable<&'static [u8], &'static [u8; 16]>>,
+    merge_source_tx: OnceLock<ReadOnlyTable<&'static [u8], &'static [u8; 16]>>,
+    rebase_map: OnceLock<ReadOnlyTable<&'static [u8], i64>>,
     text_doc: OnceLock<ReadOnlyTable<i64, &'static [u8]>>,
     text_token: OnceLock<ReadOnlyTable<&'static str, u64>>,
     text_post: OnceLock<ReadOnlyTable<&'static [u8], &'static [u8]>>,
@@ -566,6 +614,11 @@ impl RedbRead {
             volatile: OnceLock::new(),
             embedding: OnceLock::new(),
             lineage: OnceLock::new(),
+            merge_map: OnceLock::new(),
+            merge_cursor: OnceLock::new(),
+            merge_source: OnceLock::new(),
+            merge_source_tx: OnceLock::new(),
+            rebase_map: OnceLock::new(),
             text_doc: OnceLock::new(),
             text_token: OnceLock::new(),
             text_post: OnceLock::new(),
@@ -815,7 +868,11 @@ impl ReadStore for RedbRead {
         }
         if pat == Pattern::ANY {
             return match scope {
-                Scope::All => Ok(self.get_table(&self.stmt, STMT)?.len().map_err(st)?.min(cap)),
+                Scope::All => Ok(self
+                    .get_table(&self.stmt, STMT)?
+                    .len()
+                    .map_err(st)?
+                    .min(cap)),
                 Scope::Live => Ok(self
                     .get_table(&self.live[0], LIVE[0].0)?
                     .len()
@@ -926,6 +983,64 @@ impl ReadStore for RedbRead {
         v.map(|v| LineageRow::decode(v.value())).transpose()
     }
 
+    fn merge_map_get(&self, fork: &str, kind: MapKind, child_id: i64) -> Result<Option<i64>> {
+        let k = id_map_key(fork, kind, child_id);
+        Ok(self
+            .get_table(&self.merge_map, MERGE_MAP)?
+            .get(k.as_slice())
+            .map_err(st)?
+            .map(|v| v.value()))
+    }
+
+    fn merge_map_for_fork(&self, fork: &str) -> Result<Vec<MergeMapRow>> {
+        merge_map_rows_for_fork(self.get_table(&self.merge_map, MERGE_MAP)?, fork)
+    }
+
+    fn merge_map_all(&self) -> Result<Vec<MergeMapRow>> {
+        merge_map_rows_all(self.get_table(&self.merge_map, MERGE_MAP)?)
+    }
+
+    fn merge_cursor(&self, fork: &str) -> Result<Option<i64>> {
+        Ok(self
+            .get_table(&self.merge_cursor, MERGE_CURSOR)?
+            .get(fork)
+            .map_err(st)?
+            .map(|v| v.value()))
+    }
+
+    fn merge_cursor_all(&self) -> Result<Vec<(String, i64)>> {
+        merge_cursor_rows_all(self.get_table(&self.merge_cursor, MERGE_CURSOR)?)
+    }
+
+    fn merge_source_for_eid(&self, eid: i64) -> Result<Vec<MergeSourceRow>> {
+        merge_source_rows_for_eid(self.get_table(&self.merge_source, MERGE_SOURCE)?, eid)
+    }
+
+    fn merge_source_for_tx(&self, fork: &str, merge_t: i64) -> Result<Vec<MergeSourceRow>> {
+        merge_source_rows_for_tx(
+            self.get_table(&self.merge_source_tx, MERGE_SOURCE_TX)?,
+            fork,
+            merge_t,
+        )
+    }
+
+    fn merge_source_all(&self) -> Result<Vec<MergeSourceRow>> {
+        merge_source_rows_all(self.get_table(&self.merge_source, MERGE_SOURCE)?)
+    }
+
+    fn rebase_map_get(&self, fork: &str, kind: MapKind, old_id: i64) -> Result<Option<i64>> {
+        let k = id_map_key(fork, kind, old_id);
+        Ok(self
+            .get_table(&self.rebase_map, REBASE_MAP)?
+            .get(k.as_slice())
+            .map_err(st)?
+            .map(|v| v.value()))
+    }
+
+    fn rebase_map_all(&self) -> Result<Vec<RebaseMapRow>> {
+        rebase_map_rows_all(self.get_table(&self.rebase_map, REBASE_MAP)?)
+    }
+
     fn embedding(&self, model: i64, eid: i64) -> Result<Option<EmbeddingRow>> {
         Ok(self
             .get_table(&self.embedding, EMBEDDING)?
@@ -1002,6 +1117,11 @@ struct RedbWriteSession<'txn> {
     volatile: RefCell<Option<Table<'txn, &'static [u8], &'static [u8; 16]>>>,
     embedding: RefCell<Option<Table<'txn, &'static [u8], &'static [u8]>>>,
     lineage: RefCell<Option<Table<'txn, &'static str, &'static [u8]>>>,
+    merge_map: RefCell<Option<Table<'txn, &'static [u8], i64>>>,
+    merge_cursor: RefCell<Option<Table<'txn, &'static str, i64>>>,
+    merge_source: RefCell<Option<Table<'txn, &'static [u8], &'static [u8; 16]>>>,
+    merge_source_tx: RefCell<Option<Table<'txn, &'static [u8], &'static [u8; 16]>>>,
+    rebase_map: RefCell<Option<Table<'txn, &'static [u8], i64>>>,
     text_doc: RefCell<Option<Table<'txn, i64, &'static [u8]>>>,
     text_token: RefCell<Option<Table<'txn, &'static str, u64>>>,
     text_post: RefCell<Option<Table<'txn, &'static [u8], &'static [u8]>>>,
@@ -1027,6 +1147,11 @@ impl<'txn> RedbWriteSession<'txn> {
             volatile: RefCell::new(None),
             embedding: RefCell::new(None),
             lineage: RefCell::new(None),
+            merge_map: RefCell::new(None),
+            merge_cursor: RefCell::new(None),
+            merge_source: RefCell::new(None),
+            merge_source_tx: RefCell::new(None),
+            rebase_map: RefCell::new(None),
             text_doc: RefCell::new(None),
             text_token: RefCell::new(None),
             text_post: RefCell::new(None),
@@ -1334,6 +1459,58 @@ impl ReadStore for RedbWriteSession<'_> {
         v.map(|v| LineageRow::decode(v.value())).transpose()
     }
 
+    fn merge_map_get(&self, fork: &str, kind: MapKind, child_id: i64) -> Result<Option<i64>> {
+        let k = id_map_key(fork, kind, child_id);
+        let t = self.get_table(&self.merge_map, MERGE_MAP)?;
+        let out = t.get(k.as_slice()).map_err(st)?.map(|v| v.value());
+        Ok(out)
+    }
+
+    fn merge_map_for_fork(&self, fork: &str) -> Result<Vec<MergeMapRow>> {
+        merge_map_rows_for_fork(&*self.get_table(&self.merge_map, MERGE_MAP)?, fork)
+    }
+
+    fn merge_map_all(&self) -> Result<Vec<MergeMapRow>> {
+        merge_map_rows_all(&*self.get_table(&self.merge_map, MERGE_MAP)?)
+    }
+
+    fn merge_cursor(&self, fork: &str) -> Result<Option<i64>> {
+        let t = self.get_table(&self.merge_cursor, MERGE_CURSOR)?;
+        let out = t.get(fork).map_err(st)?.map(|v| v.value());
+        Ok(out)
+    }
+
+    fn merge_cursor_all(&self) -> Result<Vec<(String, i64)>> {
+        merge_cursor_rows_all(&*self.get_table(&self.merge_cursor, MERGE_CURSOR)?)
+    }
+
+    fn merge_source_for_eid(&self, eid: i64) -> Result<Vec<MergeSourceRow>> {
+        merge_source_rows_for_eid(&*self.get_table(&self.merge_source, MERGE_SOURCE)?, eid)
+    }
+
+    fn merge_source_for_tx(&self, fork: &str, merge_t: i64) -> Result<Vec<MergeSourceRow>> {
+        merge_source_rows_for_tx(
+            &*self.get_table(&self.merge_source_tx, MERGE_SOURCE_TX)?,
+            fork,
+            merge_t,
+        )
+    }
+
+    fn merge_source_all(&self) -> Result<Vec<MergeSourceRow>> {
+        merge_source_rows_all(&*self.get_table(&self.merge_source, MERGE_SOURCE)?)
+    }
+
+    fn rebase_map_get(&self, fork: &str, kind: MapKind, old_id: i64) -> Result<Option<i64>> {
+        let k = id_map_key(fork, kind, old_id);
+        let t = self.get_table(&self.rebase_map, REBASE_MAP)?;
+        let out = t.get(k.as_slice()).map_err(st)?.map(|v| v.value());
+        Ok(out)
+    }
+
+    fn rebase_map_all(&self) -> Result<Vec<RebaseMapRow>> {
+        rebase_map_rows_all(&*self.get_table(&self.rebase_map, REBASE_MAP)?)
+    }
+
     fn embedding(&self, model: i64, eid: i64) -> Result<Option<EmbeddingRow>> {
         Ok(self
             .get_table(&self.embedding, EMBEDDING)?
@@ -1566,6 +1743,60 @@ impl WriteStore for RedbWriteSession<'_> {
         let t = Self::get_table_mut(self.txn, &mut self.lineage, LINEAGE)?;
         t.insert(role.as_str(), row.encode().as_slice())
             .map_err(st)?;
+        Ok(())
+    }
+
+    fn insert_merge_map(&mut self, row: &MergeMapRow) -> Result<()> {
+        let k = id_map_key(&row.fork, row.kind, row.child_id);
+        let t = Self::get_table_mut(self.txn, &mut self.merge_map, MERGE_MAP)?;
+        if t.get(k.as_slice()).map_err(st)?.is_some() {
+            return Err(duplicate(
+                "merge_map",
+                format!("({}, {:?}, {})", row.fork, row.kind, row.child_id),
+            ));
+        }
+        t.insert(k.as_slice(), row.parent_id).map_err(st)?;
+        Ok(())
+    }
+
+    fn set_merge_cursor(&mut self, fork: &str, last_child_t: i64) -> Result<()> {
+        let t = Self::get_table_mut(self.txn, &mut self.merge_cursor, MERGE_CURSOR)?;
+        t.insert(fork, last_child_t).map_err(st)?;
+        Ok(())
+    }
+
+    fn insert_merge_source(&mut self, row: &MergeSourceRow) -> Result<()> {
+        let k = merge_source_key(row);
+        let v = merge_source_val(row);
+        {
+            let t = Self::get_table_mut(self.txn, &mut self.merge_source, MERGE_SOURCE)?;
+            if t.get(k.as_slice()).map_err(st)?.is_some() {
+                return Err(duplicate(
+                    "merge_source",
+                    format!(
+                        "({}, {}, {:?}, {}, {})",
+                        row.eid, row.merge_t, row.op, row.fork, row.child_eid
+                    ),
+                ));
+            }
+            t.insert(k.as_slice(), &v).map_err(st)?;
+        }
+        let tk = merge_source_tx_key(row);
+        let tt = Self::get_table_mut(self.txn, &mut self.merge_source_tx, MERGE_SOURCE_TX)?;
+        tt.insert(tk.as_slice(), &v).map_err(st)?;
+        Ok(())
+    }
+
+    fn insert_rebase_map(&mut self, row: &RebaseMapRow) -> Result<()> {
+        let k = id_map_key(&row.fork, row.kind, row.old_id);
+        let t = Self::get_table_mut(self.txn, &mut self.rebase_map, REBASE_MAP)?;
+        if t.get(k.as_slice()).map_err(st)?.is_some() {
+            return Err(duplicate(
+                "rebase_map",
+                format!("({}, {:?}, {})", row.fork, row.kind, row.old_id),
+            ));
+        }
+        t.insert(k.as_slice(), row.new_id).map_err(st)?;
         Ok(())
     }
 
@@ -1868,6 +2099,60 @@ impl ReadStore for RedbWrite {
         v.map(|v| LineageRow::decode(v.value())).transpose()
     }
 
+    fn merge_map_get(&self, fork: &str, kind: MapKind, child_id: i64) -> Result<Option<i64>> {
+        let k = id_map_key(fork, kind, child_id);
+        Ok(self
+            .table(MERGE_MAP)?
+            .get(k.as_slice())
+            .map_err(st)?
+            .map(|v| v.value()))
+    }
+
+    fn merge_map_for_fork(&self, fork: &str) -> Result<Vec<MergeMapRow>> {
+        merge_map_rows_for_fork(&self.table(MERGE_MAP)?, fork)
+    }
+
+    fn merge_map_all(&self) -> Result<Vec<MergeMapRow>> {
+        merge_map_rows_all(&self.table(MERGE_MAP)?)
+    }
+
+    fn merge_cursor(&self, fork: &str) -> Result<Option<i64>> {
+        Ok(self
+            .table(MERGE_CURSOR)?
+            .get(fork)
+            .map_err(st)?
+            .map(|v| v.value()))
+    }
+
+    fn merge_cursor_all(&self) -> Result<Vec<(String, i64)>> {
+        merge_cursor_rows_all(&self.table(MERGE_CURSOR)?)
+    }
+
+    fn merge_source_for_eid(&self, eid: i64) -> Result<Vec<MergeSourceRow>> {
+        merge_source_rows_for_eid(&self.table(MERGE_SOURCE)?, eid)
+    }
+
+    fn merge_source_for_tx(&self, fork: &str, merge_t: i64) -> Result<Vec<MergeSourceRow>> {
+        merge_source_rows_for_tx(&self.table(MERGE_SOURCE_TX)?, fork, merge_t)
+    }
+
+    fn merge_source_all(&self) -> Result<Vec<MergeSourceRow>> {
+        merge_source_rows_all(&self.table(MERGE_SOURCE)?)
+    }
+
+    fn rebase_map_get(&self, fork: &str, kind: MapKind, old_id: i64) -> Result<Option<i64>> {
+        let k = id_map_key(fork, kind, old_id);
+        Ok(self
+            .table(REBASE_MAP)?
+            .get(k.as_slice())
+            .map_err(st)?
+            .map(|v| v.value()))
+    }
+
+    fn rebase_map_all(&self) -> Result<Vec<RebaseMapRow>> {
+        rebase_map_rows_all(&self.table(REBASE_MAP)?)
+    }
+
     fn embedding(&self, model: i64, eid: i64) -> Result<Option<EmbeddingRow>> {
         let t = self.table(EMBEDDING)?;
         let v = t
@@ -1971,21 +2256,15 @@ impl WriteStore for RedbWrite {
         let lv = live_value(r);
         for (def, order) in LIVE {
             let k = live_key_arr(order, r);
-            self.table(def)?
-                .insert(k.as_slice(), &lv)
-                .map_err(st)?;
+            self.table(def)?.insert(k.as_slice(), &lv).map_err(st)?;
         }
         let hv = hist_value(r);
         for (def, order) in HIST {
             let k = hist_key_arr(order, r);
-            self.table(def)?
-                .insert(k.as_slice(), &hv)
-                .map_err(st)?;
+            self.table(def)?.insert(k.as_slice(), &hv).map_err(st)?;
         }
         let lk = key2(r.t_add, r.eid);
-        self.table(LOG_ADD)?
-            .insert(lk.as_slice(), ())
-            .map_err(st)?;
+        self.table(LOG_ADD)?.insert(lk.as_slice(), ()).map_err(st)?;
         // statistics: one more live statement; a new subject or object of p when
         // the (p, s) or (p, o) prefix holds only this statement
         let (mut live, mut ds, mut dobj) = self.get_stats(r.p)?;
@@ -2020,21 +2299,15 @@ impl WriteStore for RedbWrite {
             .map_err(st)?;
         for (def, order) in LIVE {
             let k = live_key_arr(order, &old);
-            self.table(def)?
-                .remove(k.as_slice())
-                .map_err(st)?;
+            self.table(def)?.remove(k.as_slice()).map_err(st)?;
         }
         let hv = hist_value(&new);
         for (def, order) in HIST {
             let k = hist_key_arr(order, &old);
-            self.table(def)?
-                .insert(k.as_slice(), &hv)
-                .map_err(st)?;
+            self.table(def)?.insert(k.as_slice(), &hv).map_err(st)?;
         }
         let lk = key2(t, eid);
-        self.table(LOG_RET)?
-            .insert(lk.as_slice(), ())
-            .map_err(st)?;
+        self.table(LOG_RET)?.insert(lk.as_slice(), ()).map_err(st)?;
         let (mut live, mut ds, mut dobj) = self.get_stats(old.p)?;
         live = live.saturating_sub(1);
         if self.prefix_count(2, old.p, old.s)? == 0 {
@@ -2089,6 +2362,60 @@ impl WriteStore for RedbWrite {
         let mut t = self.table(LINEAGE)?;
         t.insert(role.as_str(), row.encode().as_slice())
             .map_err(st)?;
+        Ok(())
+    }
+
+    fn insert_merge_map(&mut self, row: &MergeMapRow) -> Result<()> {
+        let k = id_map_key(&row.fork, row.kind, row.child_id);
+        let mut t = self.table(MERGE_MAP)?;
+        if t.get(k.as_slice()).map_err(st)?.is_some() {
+            return Err(duplicate(
+                "merge_map",
+                format!("({}, {:?}, {})", row.fork, row.kind, row.child_id),
+            ));
+        }
+        t.insert(k.as_slice(), row.parent_id).map_err(st)?;
+        Ok(())
+    }
+
+    fn set_merge_cursor(&mut self, fork: &str, last_child_t: i64) -> Result<()> {
+        let mut t = self.table(MERGE_CURSOR)?;
+        t.insert(fork, last_child_t).map_err(st)?;
+        Ok(())
+    }
+
+    fn insert_merge_source(&mut self, row: &MergeSourceRow) -> Result<()> {
+        let k = merge_source_key(row);
+        let v = merge_source_val(row);
+        {
+            let mut t = self.table(MERGE_SOURCE)?;
+            if t.get(k.as_slice()).map_err(st)?.is_some() {
+                return Err(duplicate(
+                    "merge_source",
+                    format!(
+                        "({}, {}, {:?}, {}, {})",
+                        row.eid, row.merge_t, row.op, row.fork, row.child_eid
+                    ),
+                ));
+            }
+            t.insert(k.as_slice(), &v).map_err(st)?;
+        }
+        let tk = merge_source_tx_key(row);
+        let mut tt = self.table(MERGE_SOURCE_TX)?;
+        tt.insert(tk.as_slice(), &v).map_err(st)?;
+        Ok(())
+    }
+
+    fn insert_rebase_map(&mut self, row: &RebaseMapRow) -> Result<()> {
+        let k = id_map_key(&row.fork, row.kind, row.old_id);
+        let mut t = self.table(REBASE_MAP)?;
+        if t.get(k.as_slice()).map_err(st)?.is_some() {
+            return Err(duplicate(
+                "rebase_map",
+                format!("({}, {:?}, {})", row.fork, row.kind, row.old_id),
+            ));
+        }
+        t.insert(k.as_slice(), row.new_id).map_err(st)?;
         Ok(())
     }
 
@@ -2175,4 +2502,226 @@ fn access_path(pat: Pattern, scope: Scope) -> String {
     };
     let name: String = order.iter().map(|i| ['s', 'p', 'o'][*i]).collect();
     format!("{name} {kind}")
+}
+
+fn id_map_key(fork: &str, kind: MapKind, id: i64) -> Vec<u8> {
+    let mut k = Vec::with_capacity(fork.len() + 10);
+    k.extend_from_slice(fork.as_bytes());
+    k.push(0);
+    k.push(kind as u8);
+    k.extend_from_slice(&enc(id));
+    k
+}
+
+fn decode_id_map_key(k: &[u8]) -> Result<(String, MapKind, i64)> {
+    let nul = k
+        .iter()
+        .position(|&b| b == 0)
+        .ok_or_else(|| Error::storage("id_map: malformed key"))?;
+    if k.len() != nul + 10 {
+        return Err(Error::storage("id_map: malformed key length"));
+    }
+    let fork = std::str::from_utf8(&k[..nul])
+        .map_err(|_| Error::storage("id_map: malformed fork uuid"))?
+        .to_string();
+    let kind = MapKind::from_i64(i64::from(k[nul + 1]))
+        .ok_or_else(|| Error::storage("id_map: malformed kind"))?;
+    let id = dec(&k[nul + 2..]);
+    Ok((fork, kind, id))
+}
+
+fn merge_map_rows_for_fork(
+    t: &impl ReadableTable<&'static [u8], i64>,
+    fork: &str,
+) -> Result<Vec<MergeMapRow>> {
+    let mut pre = Vec::with_capacity(fork.len() + 1);
+    pre.extend_from_slice(fork.as_bytes());
+    pre.push(0);
+    let end = prefix_end(&pre).expect("fork prefix ends");
+    let mut out = Vec::new();
+    for e in t.range(pre.as_slice()..end.as_slice()).map_err(st)? {
+        let (k, v) = e.map_err(st)?;
+        let (f, kind, child_id) = decode_id_map_key(k.value())?;
+        out.push(MergeMapRow {
+            fork: f,
+            kind,
+            child_id,
+            parent_id: v.value(),
+        });
+    }
+    Ok(out)
+}
+
+fn merge_map_rows_all(t: &impl ReadableTable<&'static [u8], i64>) -> Result<Vec<MergeMapRow>> {
+    let mut out = Vec::new();
+    for e in t.iter().map_err(st)? {
+        let (k, v) = e.map_err(st)?;
+        let (fork, kind, child_id) = decode_id_map_key(k.value())?;
+        out.push(MergeMapRow {
+            fork,
+            kind,
+            child_id,
+            parent_id: v.value(),
+        });
+    }
+    Ok(out)
+}
+
+fn rebase_map_rows_all(t: &impl ReadableTable<&'static [u8], i64>) -> Result<Vec<RebaseMapRow>> {
+    let mut out = Vec::new();
+    for e in t.iter().map_err(st)? {
+        let (k, v) = e.map_err(st)?;
+        let (fork, kind, old_id) = decode_id_map_key(k.value())?;
+        out.push(RebaseMapRow {
+            fork,
+            kind,
+            old_id,
+            new_id: v.value(),
+        });
+    }
+    Ok(out)
+}
+
+fn merge_cursor_rows_all(t: &impl ReadableTable<&'static str, i64>) -> Result<Vec<(String, i64)>> {
+    let mut out = Vec::new();
+    for e in t.iter().map_err(st)? {
+        let (k, v) = e.map_err(st)?;
+        out.push((k.value().to_string(), v.value()));
+    }
+    Ok(out)
+}
+
+fn merge_source_key(row: &MergeSourceRow) -> Vec<u8> {
+    let mut k = Vec::with_capacity(26 + row.fork.len());
+    k.extend_from_slice(&enc(row.eid));
+    k.extend_from_slice(&enc(row.merge_t));
+    k.push(row.op as u8);
+    k.extend_from_slice(row.fork.as_bytes());
+    k.push(0);
+    k.extend_from_slice(&enc(row.child_eid));
+    k
+}
+
+fn merge_source_tx_key(row: &MergeSourceRow) -> Vec<u8> {
+    let mut k = Vec::with_capacity(26 + row.fork.len());
+    k.extend_from_slice(row.fork.as_bytes());
+    k.push(0);
+    k.extend_from_slice(&enc(row.merge_t));
+    k.push(row.op as u8);
+    k.extend_from_slice(&enc(row.eid));
+    k.extend_from_slice(&enc(row.child_eid));
+    k
+}
+
+fn merge_source_val(row: &MergeSourceRow) -> [u8; 16] {
+    let mut v = [0u8; 16];
+    v[..8].copy_from_slice(&enc(row.child_t));
+    v[8..].copy_from_slice(&enc(row.child_instant));
+    v
+}
+
+fn decode_merge_source(k: &[u8], v: &[u8; 16]) -> Result<MergeSourceRow> {
+    if k.len() < 26 {
+        return Err(Error::storage("merge_source: malformed key"));
+    }
+    let eid = dec(&k[0..8]);
+    let merge_t = dec(&k[8..16]);
+    let op = MergeSourceOp::from_i64(i64::from(k[16]))
+        .ok_or_else(|| Error::storage("merge_source: malformed op"))?;
+    let rest = &k[17..];
+    let nul = rest
+        .iter()
+        .position(|&b| b == 0)
+        .ok_or_else(|| Error::storage("merge_source: malformed fork delimiter"))?;
+    if rest.len() != nul + 9 {
+        return Err(Error::storage("merge_source: malformed key tail"));
+    }
+    let fork = std::str::from_utf8(&rest[..nul])
+        .map_err(|_| Error::storage("merge_source: malformed fork uuid"))?
+        .to_string();
+    let child_eid = dec(&rest[nul + 1..]);
+    Ok(MergeSourceRow {
+        eid,
+        merge_t,
+        op,
+        fork,
+        child_eid,
+        child_t: dec(&v[..8]),
+        child_instant: dec(&v[8..]),
+    })
+}
+
+fn decode_merge_source_tx(k: &[u8], v: &[u8; 16]) -> Result<MergeSourceRow> {
+    let nul = k
+        .iter()
+        .position(|&b| b == 0)
+        .ok_or_else(|| Error::storage("merge_source_tx: malformed key"))?;
+    if k.len() != nul + 26 {
+        return Err(Error::storage("merge_source_tx: malformed key length"));
+    }
+    let fork = std::str::from_utf8(&k[..nul])
+        .map_err(|_| Error::storage("merge_source_tx: malformed fork uuid"))?
+        .to_string();
+    let tail = &k[nul + 1..];
+    let merge_t = dec(&tail[0..8]);
+    let op = MergeSourceOp::from_i64(i64::from(tail[8]))
+        .ok_or_else(|| Error::storage("merge_source_tx: malformed op"))?;
+    let eid = dec(&tail[9..17]);
+    let child_eid = dec(&tail[17..25]);
+    Ok(MergeSourceRow {
+        eid,
+        merge_t,
+        op,
+        fork,
+        child_eid,
+        child_t: dec(&v[..8]),
+        child_instant: dec(&v[8..]),
+    })
+}
+
+fn merge_source_rows_for_eid(
+    t: &impl ReadableTable<&'static [u8], &'static [u8; 16]>,
+    eid: i64,
+) -> Result<Vec<MergeSourceRow>> {
+    let pre = enc(eid);
+    let end = prefix_end(&pre);
+    let mut out = Vec::new();
+    let iter = match end {
+        Some(ref hi) => t.range(pre.as_slice()..hi.as_slice()).map_err(st)?,
+        None => t.range(pre.as_slice()..).map_err(st)?,
+    };
+    for e in iter {
+        let (k, v) = e.map_err(st)?;
+        out.push(decode_merge_source(k.value(), v.value())?);
+    }
+    Ok(out)
+}
+
+fn merge_source_rows_for_tx(
+    t: &impl ReadableTable<&'static [u8], &'static [u8; 16]>,
+    fork: &str,
+    merge_t: i64,
+) -> Result<Vec<MergeSourceRow>> {
+    let mut pre = Vec::with_capacity(fork.len() + 9);
+    pre.extend_from_slice(fork.as_bytes());
+    pre.push(0);
+    pre.extend_from_slice(&enc(merge_t));
+    let end = prefix_end(&pre).expect("fork+merge_t prefix ends");
+    let mut out = Vec::new();
+    for e in t.range(pre.as_slice()..end.as_slice()).map_err(st)? {
+        let (k, v) = e.map_err(st)?;
+        out.push(decode_merge_source_tx(k.value(), v.value())?);
+    }
+    Ok(out)
+}
+
+fn merge_source_rows_all(
+    t: &impl ReadableTable<&'static [u8], &'static [u8; 16]>,
+) -> Result<Vec<MergeSourceRow>> {
+    let mut out = Vec::new();
+    for e in t.iter().map_err(st)? {
+        let (k, v) = e.map_err(st)?;
+        out.push(decode_merge_source(k.value(), v.value())?);
+    }
+    Ok(out)
 }

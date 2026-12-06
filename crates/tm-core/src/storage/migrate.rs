@@ -27,7 +27,8 @@ impl std::fmt::Debug for Migration {
 
 /// The migrations of this build: format 1 to 2 adds the text-index bookkeeping,
 /// format 2 to 3 the saved-answer tables, format 3 to 4 the transaction-date guards,
-/// format 4 to 5 the embedding table, format 5 to 6 the lineage table.
+/// format 4 to 5 the embedding table, format 5 to 6 the lineage table, format 6 to 7
+/// the merge-back and rebase tables.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         from: 1,
@@ -49,7 +50,21 @@ pub const MIGRATIONS: &[Migration] = &[
         from: 5,
         apply: v5_to_v6,
     },
+    Migration {
+        from: 6,
+        apply: v6_to_v7,
+    },
 ];
+
+/// Format 6 to 7: the `merge_map`, `merge_cursor`, `merge_source` and `rebase_map`
+/// tables (OpenSpec changes `add-memory-merge-back` and `add-memory-rebase`). No graph
+/// row is read or written.
+fn v6_to_v7(exec: &mut dyn Executor) -> Result<()> {
+    for stmt in super::split_statements(super::DDL_MERGE_BACK) {
+        exec.execute_batch(&stmt)?;
+    }
+    Ok(())
+}
 
 /// Format 5 to 6: the `lineage` table (OpenSpec change `add-memory-fork`) and the
 /// file's own identity, a v4 UUID. No graph row is read or written. The UUID is

@@ -36,6 +36,7 @@
 <h2>Agents and use cases</h2>
 <p>Putting the memory to work.</p>
 <ul class="list-articles">
+  <li class="card"><h3><a href="forking-and-merging.html">Forking and merging agent memory: what is built, what it costs, what comes next</a></h3><p>The extended version: a real fork session, how identity and the copy-on-write clone work, a benchmark from 10⁵ to 10⁷ statements with the results we did not expect, and the design for merge-back, rebase and sync that is not built yet.</p></li>
   <li class="card"><h3><a href="branches-and-merge.html">Branches for agent memory: fork, review, merge back</a></h3><p>A design for public review, not built yet: forks as copy-on-write files with lineage, a merge-back that never replaces a value silently, rebase onto the parent’s present, peer sync over origin bits, erasure across forks, and the questions still open.</p></li>
   <li class="card"><h3><a href="whats-new-0-13.html">Tiramemsu 0.13: memory you can undo</a></h3><p>The release notes: tag a moment, diff any two moments and revert to a tag without deleting anything, in every package and over MCP, plus redb 5.</p></li>
   <li class="card"><h3><a href="how-checkpoints-work.html">How checkpoints work</a></h3><p>Tags as statements, a diff read from the event log, revert as retract-then-restore with fresh ids, the bookkeeping rule a property test found, previews that burn ids, and one implementation for SQLite and redb.</p></li>

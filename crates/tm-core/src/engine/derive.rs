@@ -76,6 +76,60 @@ impl Tx<'_> {
         Ok(self.derive_links(s, p, o, valid, support)?.0)
     }
 
+    /// Merges a derived statement through `derive` without cardinality
+    /// replacement: reuses an existing live derivation with the exact same
+    /// support set, otherwise inserts without replacing `sys:one` siblings.
+    // @tg: implements:: [[openspec:memory-merge-back#Derivations are reused]]
+    #[doc(hidden)]
+    pub fn derive_merged(
+        &mut self,
+        s: impl IntoObject,
+        p: impl IntoObject,
+        o: impl IntoObject,
+        valid: Valid,
+        support: &[Eid],
+    ) -> Result<Asserted> {
+        let (s, p, o) = (
+            s.into_object(self)?,
+            p.into_object(self)?,
+            o.into_object(self)?,
+        );
+        let support = self.check_support(support)?;
+        valid.check()?;
+        let candidates = self.exec.rows(
+            "SELECT eid FROM triple WHERE s = +?1 AND p = +?2 AND o = +?3 AND t_ret IS NULL \
+             AND (v_from IS NULL OR ?5 IS NULL OR v_from < ?5) \
+             AND (?4 IS NULL OR v_to IS NULL OR ?4 < v_to) ORDER BY eid",
+            &[
+                SqlValue::Integer(s.raw()),
+                SqlValue::Integer(p.raw()),
+                SqlValue::Integer(o.raw()),
+                SqlValue::from(valid.from),
+                SqlValue::from(valid.to),
+            ],
+        )?;
+        for r in candidates {
+            let Some(d) = r[0]
+                .as_i64()
+                .and_then(|e| Eid::from_oid(ObjectId::from_raw(e)))
+            else {
+                continue;
+            };
+            if self.support_set(d)? == support {
+                self.existing.push(d);
+                return Ok(Asserted::Existing(d));
+            }
+        }
+        let d = self
+            .write_no_cardinality(s, p, o, valid, false, false)?
+            .eid();
+        let df = self.sys(vocab::SYS_DERIVED_FROM)?;
+        for e in &support {
+            self.write_no_cardinality(d.oid(), df, e.oid(), Valid::ALWAYS, true, false)?;
+        }
+        Ok(Asserted::New(d))
+    }
+
     /// For predicate `p`: the node `n` of a live key `(n p o)` derived from
     /// exactly the live support set `support`, or a new node whose key is written
     /// through [`Tx::derive`] with `support` (valid always).

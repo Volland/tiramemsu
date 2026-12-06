@@ -1080,3 +1080,63 @@ describe("checkpoints", () => {
     } finally { cleanup(dir); }
   });
 });
+
+// ---- forks, merge-back and rebase ------------------------------------------
+
+describe("forks, merge-back and rebase", () => {
+  it("forks, previews, requests, declines, merges back, undoes and rebases", () => {
+    const { db, dir } = tempDb();
+    try {
+      db.transact((tx) => { tx.assert(alice, worksAt, acme); });
+      const childPath = join(dir, "work.db");
+      const info = db.fork(childPath, { label: "work" });
+      expect(info.forkT).toBe(1);
+      expect(db.forks().map((f) => [f.label, f.state])).toEqual([["work", "active"]]);
+
+      const child = Database.open(childPath);
+      const cTx = child.transact((tx) => { tx.assert(alice, v("likes"), v("tea")); });
+      const childEid = cTx.asserted[0];
+
+      const prev = db.previewMergeBack(childPath);
+      expect(prev.applied).toBe(false);
+      expect(prev.insertedTotal).toBe(1);
+
+      const req = db.requestMergeBack(childPath, "please review");
+      expect(req.digest).toBe(prev.digest);
+      expect(db.mergeRequests()).toHaveLength(1);
+      db.declineMergeBack(info.uuid, "hold on");
+      expect(db.forkStatus(childPath).declined).toBe("hold on");
+      expect(db.mergeRequests()).toHaveLength(0);
+
+      const merged = db.mergeBack(childPath, { expect: prev.digest });
+      expect(merged.applied).toBe(true);
+      expect(merged.insertedTotal).toBe(1);
+      const parentEid = merged.inserted[0].parentEid;
+      expect(db.mergeSource(parentEid)).toHaveLength(1);
+      expect(db.resolveMerged(info.uuid, `urn:tiramemsu:stmt:${childEid}`)?.id).toBeTruthy();
+
+      const undoPrev = db.previewUndoMergeBack(info.uuid, merged.mergeT!);
+      expect(undoPrev.retractedTotal).toBe(1);
+      const undone = db.undoMergeBack(info.uuid, merged.mergeT!);
+      expect(undone.retractedTotal).toBe(1);
+
+      // Rebase flow
+      const oldPath = join(dir, "old.db");
+      const oldInfo = db.fork(oldPath, { label: "feat" });
+      const oldDb = Database.open(oldPath);
+      const oTx = oldDb.transact((tx) => { tx.assert(v("bob"), v("likes"), v("coffee")); });
+      db.transact((tx) => { tx.assert(v("carol"), v("likes"), v("matcha")); });
+
+      const rbPrev = db.previewRebase(oldPath);
+      expect(rbPrev.applied).toBe(false);
+      expect(rbPrev.insertedTotal).toBe(1);
+
+      const newPath = join(dir, "new.db");
+      const rb = db.rebase(oldPath, newPath);
+      expect(rb.applied).toBe(true);
+      const newDb = Database.open(newPath);
+      expect(newDb.resolveRebased(oldInfo.uuid, `urn:tiramemsu:stmt:${oTx.asserted[0]}`)?.id).toBeTruthy();
+      expect(() => db.mergeBack(oldPath)).toThrow(TiramemsuError);
+    } finally { cleanup(dir); }
+  });
+});

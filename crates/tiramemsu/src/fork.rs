@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 use tm_core::lineage::uuid_v4;
 use tm_core::store::{ReadStore, WriteStore};
 use tm_core::{
-    vocab, Error, LineageRow, Result, RevertOptions, Role, TxId, TxOptions, TxRef,
-    Value,
+    vocab, Error, LineageRow, Result, RevertOptions, Role, TxId, TxOptions, TxRef, Value,
 };
 
+use crate::backend::Backend;
 use crate::db::{HeldGuard, Writer};
 use crate::{Db, OpenOptions};
 
@@ -201,8 +201,12 @@ pub struct ForkInfo {
 pub enum ForkState {
     /// Open for work.
     Active,
+    /// Has a pending merge-back request waiting for a reviewer.
+    Pending,
     /// Merged back, with no newer child transaction known to the parent.
     Merged,
+    /// Rebased into a newer fork (active again if the new fork is discarded).
+    Rebased,
     /// Past its expiry and never discarded.
     Expired,
     /// Thrown away.
@@ -226,17 +230,39 @@ pub struct ForkEntry {
     pub merged_back: Option<u64>,
     /// When it was discarded (epoch milliseconds of the discarding transaction).
     pub discarded_at: Option<i64>,
+    /// The newer fork UUID this fork was rebased into (when currently `Rebased`).
+    pub rebased_into: Option<String>,
+    /// The transaction of this fork that was replayed on rebase.
+    pub rebased_t: Option<u64>,
+    /// When it was rebased (epoch milliseconds of the rebasing transaction).
+    pub rebased_at: Option<i64>,
     /// Derived state.
     pub state: ForkState,
 }
 
+/// A database file found by [`Db::scan_forks`] that is a fork of this database.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForkFile {
+    /// The file.
+    pub path: PathBuf,
+    /// The fork's UUID, read from the file.
+    pub uuid: String,
+    /// The parent's record of it, or `None` for an orphan: a fork whose parent
+    /// never recorded it (an interrupted fork).
+    pub entry: Option<ForkEntry>,
+}
+
 /// How far a fork and its parent have moved apart ([`Db::fork_status`]).
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForkStatus {
     /// Child transactions after the base transaction and the last merge-back.
     pub ahead: u64,
     /// Parent transactions after the fork, lineage transactions excluded.
     pub behind: u64,
+    /// Reason of the latest declined merge-back request, if any.
+    pub declined: Option<String>,
+    /// Transactions committed to a rebased fork after the transaction that was replayed.
+    pub stranded: u64,
 }
 
 /// Options of [`Db::discard_fork`].
@@ -354,9 +380,9 @@ impl Db {
             Writer::Kv(_) => {
                 #[cfg(feature = "redb")]
                 if let Some(kv) = self.kv() {
-                    kv.redb.sync()?;
                     let m = marks(&*kv.store.read()?)?;
-                    let method = clone_file(self.path(), tmp, copy)?;
+                    // closed while it is cloned, so the copy needs no repair
+                    let method = kv.redb.with_closed(|p| clone_file(p, tmp, copy))?;
                     return Ok((m, method));
                 }
                 Err(Error::ForkFailed {
@@ -389,7 +415,9 @@ impl Db {
                 }
             }
             Writer::Kv(_) => {
-                let kv = self.kv().ok_or_else(|| Error::storage("no key-value store"))?;
+                let kv = self
+                    .kv()
+                    .ok_or_else(|| Error::storage("no key-value store"))?;
                 let mut t = kv.store.write()?;
                 for (role, row) in rows {
                     t.put_lineage(*role, row)?;
@@ -437,7 +465,11 @@ impl Db {
         }
         if let Some(l) = &opts.label {
             check_label(l)?;
-            if self.live_forks()?.iter().any(|f| f.label.as_deref() == Some(l)) {
+            if self
+                .live_forks()?
+                .iter()
+                .any(|f| f.label.as_deref() == Some(l))
+            {
                 return Err(Error::LabelInUse { label: l.clone() });
             }
         }
@@ -512,9 +544,10 @@ impl Db {
                 reason: format!("rename failed: {e}"),
             });
         }
-        let expires = opts
-            .expires_in
-            .map(|d| self.now_ms().saturating_add(i64::try_from(d.as_millis()).unwrap_or(i64::MAX)));
+        let expires = opts.expires_in.map(|d| {
+            self.now_ms()
+                .saturating_add(i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        });
         let recorded = self.transact(TxOptions::default(), |tx| {
             tx.record_fork(&uuid, opts.label.as_deref(), expires, at)
                 .map(|_| ())
@@ -549,31 +582,143 @@ impl Db {
         self.read_forks()
     }
 
-    /// The forks that are not discarded.
+    /// Removes a database file and any SQLite sidecar files (`-wal`, `-shm`).
+    pub(crate) fn cleanup_db_file(path: &Path) {
+        let _ = std::fs::remove_file(path);
+        for ext in ["-wal", "-shm"] {
+            let mut n = path.as_os_str().to_os_string();
+            n.push(ext);
+            let _ = std::fs::remove_file(PathBuf::from(n));
+        }
+    }
+
+    /// Clones this database to `tmp_dst`, assigns a fresh UUID and parent record
+    /// at the present transaction (`base_t = fork_t`), and returns
+    /// `(new_uuid, fork_t, copy_method)` without writing anything to `self`.
+    pub(crate) fn clone_unrecorded(
+        &self,
+        tmp_dst: &Path,
+        copy: CopyMode,
+        timeout: Duration,
+    ) -> Result<(String, u64, CopyMethod)> {
+        let parent = self.identity()?.uuid;
+        Self::cleanup_db_file(tmp_dst);
+        let ((fork_t, hw), method) = self.copy_for_fork(tmp_dst, copy, timeout)?;
+        let made = (|| -> Result<String> {
+            let child = Db::open(
+                tmp_dst,
+                OpenOptions {
+                    backend: self.backend(),
+                    clock: self.clock_arc(),
+                    ..OpenOptions::default()
+                },
+            )?;
+            let uuid = random_uuid()?;
+            let now = self.now_ms();
+            child.write_lineage(&[
+                (Role::SelfRow, LineageRow::identity(uuid.clone(), now)),
+                (
+                    Role::Parent,
+                    LineageRow {
+                        uuid: parent,
+                        created_instant: now,
+                        fork_t: Some(fork_t),
+                        base_t: Some(fork_t),
+                        hw_stmt: Some(hw[0]),
+                        hw_node: Some(hw[1]),
+                        hw_bnode: Some(hw[2]),
+                    },
+                ),
+            ])?;
+            drop(child);
+            Ok(uuid)
+        })();
+        match made {
+            Ok(uuid) => Ok((uuid, fork_t as u64, method)),
+            Err(e) => {
+                Self::cleanup_db_file(tmp_dst);
+                Err(e)
+            }
+        }
+    }
+
+    /// The forks that are neither discarded nor rebased (those holding a live label).
     fn live_forks(&self) -> Result<Vec<ForkEntry>> {
         Ok(self
             .read_forks()?
             .into_iter()
-            .filter(|f| f.state != ForkState::Discarded)
+            .filter(|f| !matches!(f.state, ForkState::Discarded | ForkState::Rebased))
             .collect())
     }
 
     fn read_forks(&self) -> Result<Vec<ForkEntry>> {
         let now = self.now_ms();
+        // A fork inherits its parent's `sys:forkedTo` statements up to `fork_t`;
+        // only forks recorded *after* `fork_t` belong to this database.
+        let inherited_fork_t = self.identity()?.parent.map_or(0, |p| p.fork_t);
         let view = self.now();
         let pred = |iri: &str| view.encode(&Value::iri(iri));
         let Some(forked_to) = pred(vocab::SYS_FORKED_TO)? else {
             return Ok(Vec::new());
         };
-        let (label_p, exp_p, at_p, merged_p, disc_p) = (
+        let (label_p, exp_p, at_p, merged_p, disc_p, req_p, rebased_p) = (
             pred(vocab::SYS_FORK_LABEL)?,
             pred(vocab::SYS_FORK_EXPIRES)?,
             pred(vocab::SYS_FORKED_AT)?,
             pred(vocab::SYS_MERGED_BACK)?,
             pred(vocab::SYS_DISCARDED)?,
+            pred(vocab::SYS_MERGE_REQUESTED)?,
+            pred(vocab::SYS_REBASED_FROM)?,
         );
+        // First pass: collect discarded forks so we know which `sys:rebasedFrom`
+        // links still come from a non-discarded new fork (R5).
+        let mut discarded_set = std::collections::HashSet::new();
+        if let Some(dp) = disc_p {
+            for tr in view.triples(None, Some(dp), None)? {
+                if let Value::Iri(iri) = view.decode(tr.s)? {
+                    if let Some(u) = tm_core::lineage::fork_uuid(&iri) {
+                        discarded_set.insert(u.to_string());
+                    }
+                }
+            }
+        }
+        // Map old_uuid -> (new_uuid, old_t, rebased_at_ms) for non-discarded successors.
+        let mut rebased_by_old: std::collections::HashMap<String, (String, u64, i64)> =
+            std::collections::HashMap::new();
+        if let Some(rp) = rebased_p {
+            for tr in view.triples(None, Some(rp), None)? {
+                let (Value::Iri(new_iri), Value::Iri(old_iri)) =
+                    (view.decode(tr.s)?, view.decode(tr.o)?)
+                else {
+                    continue;
+                };
+                let (Some(new_u), Some(old_u)) = (
+                    tm_core::lineage::fork_uuid(&new_iri),
+                    tm_core::lineage::fork_uuid(&old_iri),
+                ) else {
+                    continue;
+                };
+                if discarded_set.contains(new_u) {
+                    continue;
+                }
+                let mut old_t = 0u64;
+                if let Some(ap) = at_p {
+                    for ann in view.triples(Some(tr.eid.oid()), Some(ap), None)? {
+                        if let Value::Int(n) = view.decode(ann.o)? {
+                            old_t = n.max(0) as u64;
+                        }
+                    }
+                }
+                let at_ms = self.tx_instant(tr.t_add.0)?.unwrap_or(0);
+                rebased_by_old.insert(old_u.to_string(), (new_u.to_string(), old_t, at_ms));
+            }
+        }
+
         let mut out = Vec::new();
         for tr in view.triples(None, Some(forked_to), None)? {
+            if tr.t_add.0 <= inherited_fork_t {
+                continue;
+            }
             let Value::Iri(iri) = view.decode(tr.o)? else {
                 continue;
             };
@@ -628,10 +773,22 @@ impl Db {
                 Some(t) => self.tx_instant(t)?,
                 None => None,
             };
+            let (rebased_into, rebased_t, rebased_at) = if discarded {
+                (None, None, None)
+            } else if let Some((nu, rt, rms)) = rebased_by_old.get(uuid) {
+                (Some(nu.clone()), Some(*rt), Some(*rms))
+            } else {
+                (None, None, None)
+            };
+            let pending = !about(req_p)?.is_empty();
             let state = if discarded {
                 ForkState::Discarded
+            } else if rebased_into.is_some() {
+                ForkState::Rebased
             } else if expires.is_some_and(|e| e <= now) {
                 ForkState::Expired
+            } else if pending {
+                ForkState::Pending
             } else if merged_back.is_some() {
                 ForkState::Merged
             } else {
@@ -645,10 +802,61 @@ impl Db {
                 expires,
                 merged_back,
                 discarded_at,
+                rebased_into,
+                rebased_t,
+                rebased_at,
                 state,
             });
         }
         out.sort_by_key(|f| f.recorded_in);
+        Ok(out)
+    }
+
+    /// Finds the forks of this database among the files directly inside `dir`.
+    /// Files that are not databases, and databases of other parents, are skipped.
+    ///
+    /// # Errors
+    ///
+    /// An I/O error reading `dir`, or a storage error reading this database.
+    // @tg: implements:: [[openspec:memory-fork#Fork creates a copy with a new identity]] {note: "orphans are reported, never merged"}
+    pub fn scan_forks(&self, dir: &Path) -> Result<Vec<ForkFile>> {
+        let me = self.identity()?.uuid;
+        let listed = self.read_forks()?;
+        let mut out = Vec::new();
+        let rd = std::fs::read_dir(dir).map_err(|e| Error::ForkFailed {
+            reason: format!("cannot read {}: {e}", dir.display()),
+        })?;
+        let mut paths: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        paths.sort();
+        for path in paths {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+            if !path.is_file()
+                || name.is_some_and(|n| {
+                    n.starts_with('.') || n.ends_with("-wal") || n.ends_with("-shm")
+                })
+            {
+                continue;
+            }
+            let Ok(child) = Db::open(
+                &path,
+                OpenOptions {
+                    backend: Backend::Auto,
+                    ..OpenOptions::default()
+                },
+            ) else {
+                continue;
+            };
+            let Ok(id) = child.identity() else { continue };
+            if id.parent.as_ref().map(|p| p.uuid.as_str()) != Some(me.as_str()) {
+                continue;
+            }
+            let entry = listed.iter().find(|f| f.uuid == id.uuid).cloned();
+            out.push(ForkFile {
+                path,
+                uuid: id.uuid,
+                entry,
+            });
+        }
         Ok(out)
     }
 
@@ -670,10 +878,30 @@ impl Db {
             what: theirs.uuid.clone(),
         };
         let parent = theirs.parent.clone().ok_or_else(unknown)?;
-        if parent.uuid != me.uuid || !self.read_forks()?.iter().any(|f| f.uuid == theirs.uuid) {
+        let Some(entry) = self
+            .read_forks()?
+            .into_iter()
+            .find(|f| f.uuid == theirs.uuid)
+        else {
+            return Err(unknown());
+        };
+        if parent.uuid != me.uuid {
             return Err(unknown());
         }
-        let ahead = child.last_t()?.saturating_sub(parent.base_t);
+        let cursor = self
+            .with_read_store(|r| r.merge_cursor(&theirs.uuid))?
+            .map(|t| t.max(0) as u64)
+            .unwrap_or(0);
+        let merged_floor = parent.base_t.max(cursor);
+        let child_last = child.last_t()?;
+        let ahead = child_last.saturating_sub(merged_floor);
+        let stranded = if entry.state == ForkState::Rebased {
+            entry
+                .rebased_t
+                .map_or(0, |rt| child_last.saturating_sub(rt))
+        } else {
+            0
+        };
         // parent transactions after the fork, minus those that only record lineage
         let view = self.now();
         let mut lineage_txs = std::collections::BTreeSet::new();
@@ -688,7 +916,27 @@ impl Db {
         let behind = (parent.fork_t + 1..=last)
             .filter(|t| !lineage_txs.contains(t))
             .count() as u64;
-        Ok(ForkStatus { ahead, behind })
+        let declined = match (
+            view.encode(&Value::iri(tm_core::lineage::fork_iri(&theirs.uuid)))?,
+            view.encode(&Value::iri(vocab::SYS_MERGE_DECLINED))?,
+        ) {
+            (Some(f_id), Some(dec_p)) => view
+                .triples(Some(f_id), Some(dec_p), None)?
+                .last()
+                .map(|tr| view.decode(tr.o))
+                .transpose()?
+                .and_then(|v| match v {
+                    Value::Str(s) => Some(s),
+                    _ => None,
+                }),
+            _ => None,
+        };
+        Ok(ForkStatus {
+            ahead,
+            behind,
+            declined,
+            stranded,
+        })
     }
 
     /// Records that the fork `uuid` was thrown away and, with
@@ -793,7 +1041,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let src = file(d.path(), "a", b"hello");
         let dst = d.path().join("b");
-        assert_eq!(clone_file(&src, &dst, CopyMode::Full).unwrap(), CopyMethod::Full);
+        assert_eq!(
+            clone_file(&src, &dst, CopyMode::Full).unwrap(),
+            CopyMethod::Full
+        );
         assert_eq!(std::fs::read(&dst).unwrap(), b"hello");
     }
 
@@ -830,7 +1081,10 @@ mod tests {
         let src = file(d.path(), "a", b"x");
         let dst = file(d.path(), "b", b"keep");
         for mode in [CopyMode::Auto, CopyMode::Clone, CopyMode::Full] {
-            assert!(matches!(clone_file(&src, &dst, mode), Err(Error::ForkFailed { .. })));
+            assert!(matches!(
+                clone_file(&src, &dst, mode),
+                Err(Error::ForkFailed { .. })
+            ));
             assert_eq!(std::fs::read(&dst).unwrap(), b"keep");
         }
     }

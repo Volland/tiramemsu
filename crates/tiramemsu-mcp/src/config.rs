@@ -24,10 +24,17 @@ pub struct Config {
     /// Build the derived text index at open, so `text_search` works on a file
     /// that has never had it.
     pub text_index: bool,
-    /// List and allow the `revert` tool (OpenSpec change
-    /// `add-memory-checkpoints`); without it agents can checkpoint and diff but
-    /// not revert. Read-only mode refuses `revert` even with it.
+    /// List and allow the `revert` and `undo_merge_back` tools; without it agents
+    /// can checkpoint and diff but not revert. Read-only mode refuses them even with it.
     pub allow_revert: bool,
+    /// List and allow the `merge_back` tool (OpenSpec change `add-memory-merge-back`);
+    /// applies only clean previews under the server's merge policy, recording a
+    /// request otherwise. Read-only mode refuses `merge_back` even with it.
+    pub allow_merge: bool,
+    /// Path to a JSON merge-policy file (`--merge-policy <file>`).
+    pub merge_policy_file: Option<PathBuf>,
+    /// Parsed JSON merge policy (from `--merge-policy` or set directly in tests).
+    pub merge_policy: Option<J>,
     /// Where forks made through the `fork` tool live (default: a `forks`
     /// directory beside the database). Agents never name a path.
     pub fork_dir: Option<PathBuf>,
@@ -59,6 +66,9 @@ impl Config {
             budget: Budget::default(),
             text_index: false,
             allow_revert: false,
+            allow_merge: false,
+            merge_policy_file: None,
+            merge_policy: None,
             fork_dir: None,
             max_forks: DEFAULT_MAX_FORKS,
             fork_ttl_secs: DEFAULT_FORK_TTL_SECS,
@@ -141,6 +151,9 @@ OPTIONS:
     --max-rows <n>            Rows one call may decode (default 10000; 0: none).
     --max-bytes <n>           Decoded bytes one call may produce (default 8388608; 0: none).
     --text-index              Build the text index at open, for text_search.
+    --allow-revert            List and allow the revert and undo_merge_back tools.
+    --allow-merge             List and allow the merge_back tool (clean previews only).
+    --merge-policy <path>     JSON file configuring the server's merge policy.
     --fork-dir <path>         Where the fork tool puts forks (default: forks/ beside the database).
     --max-forks <n>           Forks neither discarded nor merged (default 16).
     --fork-ttl <seconds>      Lifetime of a fork made through MCP (default 604800).
@@ -220,6 +233,16 @@ where
             "--read-only" => config.read_only = true,
             "--text-index" => config.text_index = true,
             "--allow-revert" => config.allow_revert = true,
+            "--allow-merge" => config.allow_merge = true,
+            "--merge-policy" => {
+                let p = PathBuf::from(value(flag)?);
+                let text = std::fs::read_to_string(&p)
+                    .map_err(|e| format!("cannot read --merge-policy {}: {e}", p.display()))?;
+                let parsed: J = serde_json::from_str(&text)
+                    .map_err(|e| format!("invalid JSON in --merge-policy {}: {e}", p.display()))?;
+                config.merge_policy_file = Some(p);
+                config.merge_policy = Some(parsed);
+            }
             "--timeout-ms" => config.budget.timeout_ms = number(flag, value(flag)?)?,
             "--reader-timeout-ms" => config.budget.reader_timeout_ms = number(flag, value(flag)?)?,
             "--max-rows" => config.budget.max_rows = number(flag, value(flag)?)?,
@@ -230,7 +253,12 @@ where
             "--fork-grace" => config.fork_grace_secs = count(flag, value(flag)?)?,
             other => return Err(format!("unknown argument {other:?}")),
         }
-        if inline.is_some() && matches!(flag, "--read-only" | "--text-index" | "--allow-revert") {
+        if inline.is_some()
+            && matches!(
+                flag,
+                "--read-only" | "--text-index" | "--allow-revert" | "--allow-merge"
+            )
+        {
             return Err(format!("{flag} takes no value"));
         }
     }

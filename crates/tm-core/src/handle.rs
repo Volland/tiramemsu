@@ -14,7 +14,10 @@ use crate::engine::{PredicateSchema, Tx};
 use crate::error::{Error, Result};
 use crate::exec::Executor;
 use crate::id::{Eid, ObjectId, TxId};
-use crate::report::{AssertOpts, Asserted, IdUsage, OnExisting, Patch, TxOptions, TxReport, Valid};
+use crate::lineage::{MergeMapRow, MergeSourceRow, RebaseMapRow};
+use crate::report::{
+    AssertOpts, Asserted, IdUsage, OnExisting, Patch, RetKind, TxOptions, TxReport, Valid,
+};
 use crate::store::ReadStore;
 use crate::value::Value;
 use crate::vector::EmbeddingModel;
@@ -23,8 +26,10 @@ use crate::vector::EmbeddingModel;
 pub use crate::{
     bundle::Bundle as __Bundle, bundle::ImportReport as __ImportReport,
     engine::PredicateSchema as __PredicateSchema, error::Result as __Result, id::Eid as __Eid,
-    id::ObjectId as __ObjectId, id::TxId as __TxId, report::AssertOpts as __AssertOpts,
-    report::Asserted as __Asserted, report::IdUsage as __IdUsage, report::Patch as __Patch,
+    id::ObjectId as __ObjectId, id::TxId as __TxId, lineage::MergeMapRow as __MergeMapRow,
+    lineage::MergeSourceRow as __MergeSourceRow, lineage::RebaseMapRow as __RebaseMapRow,
+    report::AssertOpts as __AssertOpts, report::Asserted as __Asserted,
+    report::IdUsage as __IdUsage, report::Patch as __Patch, report::RetKind as __RetKind,
     report::TxOptions as __TxOptions, report::TxReport as __TxReport, report::Valid as __Valid,
     value::Value as __Value, vector::EmbeddingModel as __EmbeddingModel, Obj as __Obj,
 };
@@ -97,6 +102,35 @@ pub trait TxOps {
     fn meta(&mut self, p: Obj, o: Obj) -> Result<Eid>;
     #[doc(hidden)]
     fn write_engine(&mut self, s: Obj, p: Obj, o: Obj, valid: Valid) -> Result<Eid>;
+    #[doc(hidden)]
+    fn insert_merged(
+        &mut self,
+        s: Obj,
+        p: Obj,
+        o: Obj,
+        valid: Valid,
+        idempotent: bool,
+        allow_dead_refs: bool,
+    ) -> Result<Asserted>;
+    #[doc(hidden)]
+    fn derive_merged(
+        &mut self,
+        s: Obj,
+        p: Obj,
+        o: Obj,
+        valid: Valid,
+        support: &[Eid],
+    ) -> Result<Asserted>;
+    #[doc(hidden)]
+    fn retract_merged(&mut self, root: Eid, root_kind: RetKind) -> Result<Vec<Eid>>;
+    #[doc(hidden)]
+    fn put_merge_map(&mut self, row: &MergeMapRow) -> Result<()>;
+    #[doc(hidden)]
+    fn set_merge_cursor(&mut self, fork: &str, last_child_t: i64) -> Result<()>;
+    #[doc(hidden)]
+    fn put_merge_source(&mut self, row: &MergeSourceRow) -> Result<()>;
+    #[doc(hidden)]
+    fn put_rebase_map(&mut self, row: &RebaseMapRow) -> Result<()>;
     fn confirm(&mut self, eid: Eid) -> Result<Eid>;
     fn upsert(&mut self, p: Obj, o: Obj) -> Result<ObjectId>;
     fn derive(&mut self, s: Obj, p: Obj, o: Obj, valid: Valid, support: &[Eid])
@@ -186,6 +220,59 @@ macro_rules! forward_tx_ops {
             valid: $crate::handle::__Valid,
         ) -> $crate::handle::__Result<$crate::handle::__Eid> {
             Self::write_engine(self, s, p, o, valid)
+        }
+        fn insert_merged(
+            &mut self,
+            s: $crate::handle::__Obj,
+            p: $crate::handle::__Obj,
+            o: $crate::handle::__Obj,
+            valid: $crate::handle::__Valid,
+            idempotent: bool,
+            allow_dead_refs: bool,
+        ) -> $crate::handle::__Result<$crate::handle::__Asserted> {
+            Self::insert_merged(self, s, p, o, valid, idempotent, allow_dead_refs)
+        }
+        fn derive_merged(
+            &mut self,
+            s: $crate::handle::__Obj,
+            p: $crate::handle::__Obj,
+            o: $crate::handle::__Obj,
+            valid: $crate::handle::__Valid,
+            support: &[$crate::handle::__Eid],
+        ) -> $crate::handle::__Result<$crate::handle::__Asserted> {
+            Self::derive_merged(self, s, p, o, valid, support)
+        }
+        fn retract_merged(
+            &mut self,
+            root: $crate::handle::__Eid,
+            root_kind: $crate::handle::__RetKind,
+        ) -> $crate::handle::__Result<Vec<$crate::handle::__Eid>> {
+            Self::retract_merged(self, root, root_kind)
+        }
+        fn put_merge_map(
+            &mut self,
+            row: &$crate::handle::__MergeMapRow,
+        ) -> $crate::handle::__Result<()> {
+            Self::put_merge_map(self, row)
+        }
+        fn set_merge_cursor(
+            &mut self,
+            fork: &str,
+            last_child_t: i64,
+        ) -> $crate::handle::__Result<()> {
+            Self::set_merge_cursor(self, fork, last_child_t)
+        }
+        fn put_merge_source(
+            &mut self,
+            row: &$crate::handle::__MergeSourceRow,
+        ) -> $crate::handle::__Result<()> {
+            Self::put_merge_source(self, row)
+        }
+        fn put_rebase_map(
+            &mut self,
+            row: &$crate::handle::__RebaseMapRow,
+        ) -> $crate::handle::__Result<()> {
+            Self::put_rebase_map(self, row)
         }
         fn confirm(
             &mut self,
@@ -809,6 +896,71 @@ impl<'a> TxHandle<'a> {
     /// True when this transaction runs on the storage-trait engine.
     pub fn on_store(&mut self) -> bool {
         self.ops.read_store(&mut |_| Ok(())).is_some()
+    }
+
+    /// Inserts a merged statement without cardinality replacement or unique checks.
+    #[doc(hidden)]
+    pub fn insert_merged(
+        &mut self,
+        s: impl IntoObj,
+        p: impl IntoObj,
+        o: impl IntoObj,
+        valid: Valid,
+        idempotent: bool,
+        allow_dead_refs: bool,
+    ) -> Result<Asserted> {
+        self.ops.insert_merged(
+            s.into_obj(),
+            p.into_obj(),
+            o.into_obj(),
+            valid,
+            idempotent,
+            allow_dead_refs,
+        )
+    }
+
+    /// Merges a derived statement through `derive` without cardinality replacement.
+    #[doc(hidden)]
+    pub fn derive_merged(
+        &mut self,
+        s: impl IntoObj,
+        p: impl IntoObj,
+        o: impl IntoObj,
+        valid: Valid,
+        support: &[Eid],
+    ) -> Result<Asserted> {
+        self.ops
+            .derive_merged(s.into_obj(), p.into_obj(), o.into_obj(), valid, support)
+    }
+
+    /// Retracts `root` with `root_kind` and dependents with `RetKind::Cascade`.
+    #[doc(hidden)]
+    pub fn retract_merged(&mut self, root: Eid, root_kind: RetKind) -> Result<Vec<Eid>> {
+        self.ops.retract_merged(root, root_kind)
+    }
+
+    /// Appends a row to `merge_map`.
+    #[doc(hidden)]
+    pub fn put_merge_map(&mut self, row: &MergeMapRow) -> Result<()> {
+        self.ops.put_merge_map(row)
+    }
+
+    /// Updates `merge_cursor` for `fork`.
+    #[doc(hidden)]
+    pub fn set_merge_cursor(&mut self, fork: &str, last_child_t: i64) -> Result<()> {
+        self.ops.set_merge_cursor(fork, last_child_t)
+    }
+
+    /// Appends a row to `merge_source`.
+    #[doc(hidden)]
+    pub fn put_merge_source(&mut self, row: &MergeSourceRow) -> Result<()> {
+        self.ops.put_merge_source(row)
+    }
+
+    /// Appends a row to `rebase_map`.
+    #[doc(hidden)]
+    pub fn put_rebase_map(&mut self, row: &RebaseMapRow) -> Result<()> {
+        self.ops.put_rebase_map(row)
     }
 
     /// Attaches a host object (the facade attaches its query engine).

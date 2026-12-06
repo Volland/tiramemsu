@@ -114,6 +114,11 @@ impl EvidenceReader {
             );
         }
         if let Some(author) = self.author {
+            for stx_iri in tm_core::merge_back::merged_from_iris(store, eid)? {
+                if let Some(id) = dict::encode(store, &Value::iri(stx_iri))? {
+                    txs.push(id);
+                }
+            }
             let mut seen = BTreeSet::new();
             for t in txs {
                 seen.extend(self.objects(store, t, author)?);

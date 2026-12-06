@@ -16,10 +16,12 @@ pub mod handle;
 pub mod id;
 pub mod lineage;
 pub mod mapping;
+pub mod merge_back;
 pub mod rdf;
 pub mod read;
 pub mod recall;
 pub mod report;
+pub mod sha256;
 pub mod sqlstore;
 pub mod storage;
 pub mod store;
@@ -44,8 +46,16 @@ pub use exec::{
 };
 pub use handle::{IntoObj, Obj, TxHandle, TxOps};
 pub use id::{Eid, ObjectId, Tag, TxId};
-pub use lineage::{LineageRow, Role};
+pub use lineage::{
+    LineageRow, MapKind, MergeMapRow, MergeSourceOp, MergeSourceRow, RebaseMapRow, Role,
+};
 pub use mapping::Vocab;
+pub use merge_back::{
+    DerivedMode, ForkContext, MergeBackOptions, MergeBackReport, MergeConflict, MergeConflictKind,
+    MergeFilter, MergePolicy, MergeRequest, MergedStatement, OnConflict, ReplayTarget,
+    RetractedStatement, ReviewReason, ReviewReasonKind, SkippedBookkeeping, TagBefore,
+    UndoMergeReport,
+};
 pub use recall::{RecallHit, RecallQuery};
 pub use report::{
     Allen, AssertOpts, Asserted, ConstraintBudget, ConstraintViolation, IdUsage, OnExisting, Patch,

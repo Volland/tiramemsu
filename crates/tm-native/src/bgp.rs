@@ -943,7 +943,17 @@ impl<'e, 'a> Bgp<'e, 'a> {
         let parts = &parts_by_k[k];
         let (cur_sc, rest_sc) = scratch.split_at_mut(1);
         if parts.is_empty() {
-            return self.descend(order, k + 1, tries, parts_by_k, rest_sc, cursors, row, out, visited);
+            return self.descend(
+                order,
+                k + 1,
+                tries,
+                parts_by_k,
+                rest_sc,
+                cursors,
+                row,
+                out,
+                visited,
+            );
         }
         let sc = &mut cur_sc[0];
         let mut small_pi = 0usize;
@@ -1000,7 +1010,17 @@ impl<'e, 'a> Bgp<'e, 'a> {
                 cursors[ti] = sc.matched[pi];
             }
             row[s] = v;
-            self.descend(order, k + 1, tries, parts_by_k, rest_sc, cursors, row, out, visited)?;
+            self.descend(
+                order,
+                k + 1,
+                tries,
+                parts_by_k,
+                rest_sc,
+                cursors,
+                row,
+                out,
+                visited,
+            )?;
             row[s] = UNBOUND;
             for (pi, &(ti, _)) in parts.iter().enumerate() {
                 cursors[ti] = sc.saved[pi];

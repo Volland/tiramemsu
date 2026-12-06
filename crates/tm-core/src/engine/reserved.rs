@@ -35,6 +35,19 @@ pub fn check_predicate(p_iri: &str, s_tag: Tag) -> Result<()> {
     Ok(())
 }
 
+/// Checks that a user write may use subject IRI `s_iri`.
+///
+/// Subjects under `urn:tiramemsu:fork:` are engine-owned (lineage and merge-back
+/// source transactions), so user writes with such subjects fail with
+/// `ReservedNamespace`.
+// @tg: implements:: [[openspec:memory-merge-back#Provenance cannot be forged]]
+pub fn check_subject(s_iri: &str) -> Result<()> {
+    if s_iri.starts_with(vocab::FORK_IRI_PREFIX) {
+        return Err(Error::ReservedNamespace(s_iri.to_string()));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,5 +83,10 @@ mod tests {
             Err(Error::ReservedNamespace(m)) if m == vocab::SYS_DERIVED_FROM
         ));
         assert!(check_predicate("urn:tiramemsu:v:name", Tag::Iri).is_ok());
+        assert!(check_subject("urn:tiramemsu:v:alice").is_ok());
+        assert!(matches!(
+            check_subject("urn:tiramemsu:fork:x/tx/1"),
+            Err(Error::ReservedNamespace(s)) if s == "urn:tiramemsu:fork:x/tx/1"
+        ));
     }
 }

@@ -1369,3 +1369,71 @@ class TestCheckpoints:
             with db.transact() as tx:
                 tx.tag("pre")
         assert e.value.code == "TagExists"
+
+
+# ------------------------------------------------------- forks, merge-back, rebase
+
+
+class TestBranching:
+    def test_fork_merge_back_and_rebase(self, tmp_path: Any) -> None:
+        db = Database(str(tmp_path / "parent.db"))
+        with db.transact() as tx:
+            tx.assert_(iri("alice"), iri("worksAt"), iri("acme"))
+
+        child_path = str(tmp_path / "work.db")
+        info = db.fork(child_path, label="work")
+        assert info["forkT"] == 1
+        assert [(f["label"], f["state"]) for f in db.forks()] == [("work", "active")]
+
+        child = Database(child_path)
+        with child.transact() as tx:
+            tx.assert_(iri("alice"), iri("likes"), iri("tea"))
+        assert tx.report is not None
+        child_eid = tx.report.asserted[0]
+
+        prev = db.preview_merge_back(child_path)
+        assert prev["applied"] is False
+        assert prev["insertedTotal"] == 1
+
+        req = db.request_merge_back(child_path, note="please review")
+        assert req["digest"] == prev["digest"]
+        assert len(db.merge_requests()) == 1
+        db.decline_merge_back(info["uuid"], "hold on")
+        assert db.fork_status(child_path)["declined"] == "hold on"
+        assert db.merge_requests() == []
+
+        merged = db.merge_back(child_path, expect=prev["digest"])
+        assert merged["applied"] is True
+        assert merged["insertedTotal"] == 1
+        parent_eid = merged["inserted"][0]["parentEid"]
+        assert len(db.merge_source(parent_eid)) == 1
+        resolved = db.resolve_merged(info["uuid"], f"urn:tiramemsu:stmt:{child_eid}")
+        assert resolved is not None
+
+        undo_prev = db.preview_undo_merge_back(info["uuid"], merged["mergeT"])
+        assert undo_prev["retractedTotal"] == 1
+        undone = db.undo_merge_back(info["uuid"], merged["mergeT"])
+        assert undone["retractedTotal"] == 1
+
+        old_path = str(tmp_path / "old.db")
+        old_info = db.fork(old_path, label="feat")
+        old_db = Database(old_path)
+        with old_db.transact() as tx2:
+            tx2.assert_(iri("bob"), iri("likes"), iri("coffee"))
+        assert tx2.report is not None
+        old_eid = tx2.report.asserted[0]
+        with db.transact() as tx3:
+            tx3.assert_(iri("carol"), iri("likes"), iri("matcha"))
+
+        rb_prev = db.preview_rebase(old_path)
+        assert rb_prev["applied"] is False
+        assert rb_prev["insertedTotal"] == 1
+
+        new_path = str(tmp_path / "new.db")
+        rb = db.rebase(old_path, new_path)
+        assert rb["applied"] is True
+        new_db = Database(new_path)
+        assert new_db.resolve_rebased(old_info["uuid"], f"urn:tiramemsu:stmt:{old_eid}") is not None
+        with pytest.raises(TiramemsuError) as err:
+            db.merge_back(old_path)
+        assert err.value.code == "ForkRebased"

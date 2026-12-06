@@ -98,7 +98,7 @@ pub struct CheckpointIds {
     /// `sys:supersedes`.
     pub supersedes: Option<i64>,
     /// The lineage predicates ([`vocab::SYS_LINEAGE`]), in that order.
-    pub lineage: [Option<i64>; 6],
+    pub lineage: [Option<i64>; vocab::SYS_LINEAGE.len()],
 }
 
 impl CheckpointIds {
@@ -149,6 +149,17 @@ fn eid_of(raw: i64) -> Eid {
     Eid::from_oid(ObjectId::from_raw(raw)).unwrap_or(Eid::new(0))
 }
 
+fn is_fork_subject(store: &dyn ReadStore, s: i64) -> Result<bool> {
+    let oid = ObjectId::from_raw(s);
+    if oid.tag().ok() != Some(Tag::Iri) {
+        return Ok(false);
+    }
+    let term_id = oid.unsigned_payload() as i64;
+    Ok(store
+        .term(term_id)?
+        .is_some_and(|t| t.lex.starts_with(vocab::FORK_IRI_PREFIX)))
+}
+
 /// Bookkeeping: a statement about a transaction (tags, transaction metadata), a
 /// `sys:restoredFrom` link, or a statement that stands on one of those in
 /// subject or object position (an annotation of history). Memoized per eid.
@@ -161,10 +172,10 @@ fn is_bookkeeping(
     if let Some(&b) = memo.get(&r.eid) {
         return Ok(b);
     }
-    let mut b =
-        ObjectId::from_raw(r.s).tag().ok() == Some(Tag::Tx)
-            || Some(r.p) == ids.restored_from
-            || ids.is_lineage(r.p);
+    let mut b = ObjectId::from_raw(r.s).tag().ok() == Some(Tag::Tx)
+        || Some(r.p) == ids.restored_from
+        || ids.is_lineage(r.p)
+        || is_fork_subject(store, r.s)?;
     if !b {
         for id in [r.s, r.o] {
             if ObjectId::from_raw(id).tag().ok() != Some(Tag::Stmt) {
@@ -365,8 +376,8 @@ impl TxHandle<'_> {
         Ok(self.lookup(&Value::iri(iri))?.map(ObjectId::raw))
     }
 
-    fn lineage_ids(&mut self) -> Result<[Option<i64>; 6]> {
-        let mut out = [None; 6];
+    fn lineage_ids(&mut self) -> Result<[Option<i64>; vocab::SYS_LINEAGE.len()]> {
+        let mut out = [None; vocab::SYS_LINEAGE.len()];
         for (slot, iri) in out.iter_mut().zip(vocab::SYS_LINEAGE) {
             *slot = self.sys_id(iri)?;
         }

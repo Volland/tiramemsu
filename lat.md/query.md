@@ -158,6 +158,7 @@ Some predicates are computed from the triple row instead of stored, by [[crates/
 | `tm:addedAt`, `tm:retractedAt` | the `instant` of `t_add`, `t_ret` as `DATETIME` with offset `Z` | SPARQL `?r tm:addedAt ?when`, Cypher `r.addedAt` |
 | `tm:validFrom`, `tm:validTo` | `v_from`, `v_to` as `DATETIME` | SPARQL and Cypher; writable in updates ([[query#Front Ends#SPARQL#Valid Time Writes]]) |
 | `tm:retractKind` | `ret_kind` | History queries |
+| `tm:mergedFrom` | source transaction IRI(s) `<urn:tiramemsu:fork:UUID/tx/N>` from `merge_source` | SPARQL `?r tm:mergedFrom ?t`, Cypher `tiramemsu.mergedFrom(r)` ([[branching#Provenance Is Queryable]]) |
 | volatile keys | `volatile.value` for `(s, key)` | Cypher `n.lastSeen` under `Now` only. See [[storage#Volatile Table]] |
 
 - **Instants:** `tm:addedAt` and `tm:retractedAt` read `tx.instant` with a scalar subquery by the integer primary key `tx.t`, so the pattern stays one `triple` alias and a bound eid still costs no extra scan. A constant date-time compares by instant: `t_add = (SELECT t FROM tx WHERE instant = ?)` seeks the unique `tx_instant` index once. `tm:retractedAt` is absent while the statement is live; under `asOf` it shows a later retraction, as `tm:txRetracted` does.

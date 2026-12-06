@@ -1,4 +1,5 @@
 //! Verification tests for `optimize-storage-and-query-performance`.
+#![cfg(all(feature = "sparql", feature = "cypher"))]
 
 use tiramemsu::{Db, OpenOptions, TxOptions, Valid, Value};
 use tm_core::{vocab::v, Store, StoreOptions};
@@ -18,7 +19,12 @@ fn writer_temp_store_is_memory_and_aborts_cleanly() {
 
     let rep = store
         .transact(TxOptions::default(), |tx| {
-            tx.assert(Value::iri(v("a")), Value::iri(v("p")), Value::Int(1), Valid::ALWAYS)?;
+            tx.assert(
+                Value::iri(v("a")),
+                Value::iri(v("p")),
+                Value::Int(1),
+                Valid::ALWAYS,
+            )?;
             Ok(())
         })
         .unwrap();
@@ -90,12 +96,8 @@ fn configurable_writer_cache_and_reader_mmap() {
 
     // Verify reader connection pragmas configured via configure_reader_with.
     let host = RusqliteHost::new();
-    let mut reader = tm_core::Host::open_reader(
-        &host,
-        &path,
-        &tm_core::HostOptions::default(),
-    )
-    .unwrap();
+    let mut reader =
+        tm_core::Host::open_reader(&host, &path, &tm_core::HostOptions::default()).unwrap();
     tm_core::storage::configure_reader_with(
         reader.as_mut(),
         &tm_core::storage::SqliteTuning {
@@ -315,7 +317,10 @@ fn cypher_property_with_no_volatile_compiles_without_union_all() {
         tp.include_volatile = true;
     }
     let ir_q = b.query(tiramemsu::ir::Op::join(vec![t1, t2, t3]).project(&["fn"]));
-    let ex = db.now().explain_ir(&ir_q, &tiramemsu::ir::Params::new()).unwrap();
+    let ex = db
+        .now()
+        .explain_ir(&ir_q, &tiramemsu::ir::Params::new())
+        .unwrap();
     let sql = ex.sql.as_deref().unwrap_or("");
     assert!(
         !sql.contains("UNION ALL"),
@@ -338,7 +343,11 @@ fn cypher_property_resolves_volatile_fallback_when_present() {
             Value::iri(v("u2")),
             Valid::ALWAYS,
         )?;
-        tx.set_volatile(Value::iri(v("u2")), Value::iri(v("name")), Value::str("VolUser"))?;
+        tx.set_volatile(
+            Value::iri(v("u2")),
+            Value::iri(v("name")),
+            Value::str("VolUser"),
+        )?;
         Ok(())
     })
     .unwrap();
@@ -346,7 +355,10 @@ fn cypher_property_resolves_volatile_fallback_when_present() {
     let q = "MATCH (u)-[:follows]->(f) RETURN f.name AS name";
     let res = db.now().cypher(q, &Default::default()).unwrap();
     assert_eq!(res.rows.len(), 1);
-    assert_eq!(res.rows[0][0], tiramemsu::CypherValue::String("VolUser".into()));
+    assert_eq!(
+        res.rows[0][0],
+        tiramemsu::CypherValue::String("VolUser".into())
+    );
 
     // Asserting a live statement shadows the volatile value.
     db.transact(TxOptions::default(), |tx| {
@@ -361,7 +373,10 @@ fn cypher_property_resolves_volatile_fallback_when_present() {
     .unwrap();
     let res2 = db.now().cypher(q, &Default::default()).unwrap();
     assert_eq!(res2.rows.len(), 1);
-    assert_eq!(res2.rows[0][0], tiramemsu::CypherValue::String("StoredUser".into()));
+    assert_eq!(
+        res2.rows[0][0],
+        tiramemsu::CypherValue::String("StoredUser".into())
+    );
 }
 
 // @tg: verifies:: [[openspec:sql-execution#Per-bind re-preparation avoidance on SQLite#Repeated point and 2-hop queries reuse compiled bytecode]] {since: "2026-12-05", level: integration}
@@ -429,9 +444,8 @@ fn positive_encoding_cache_never_serves_stale_misses() {
 #[test]
 fn concurrent_readers_decode_consistently_across_8_threads() {
     let dir = tempfile::tempdir().unwrap();
-    let db = std::sync::Arc::new(
-        Db::open(dir.path().join("conc.db"), OpenOptions::default()).unwrap(),
-    );
+    let db =
+        std::sync::Arc::new(Db::open(dir.path().join("conc.db"), OpenOptions::default()).unwrap());
     db.transact(TxOptions::default(), |tx| {
         for i in 0..64i64 {
             let u = Value::iri(v(&format!("u{i}")));
@@ -690,7 +704,12 @@ fn redb_scan_each_and_count_match_scan_across_all_bound_masks() {
             for p in ["p", "q"] {
                 for o in ["x", "y"] {
                     let e = tx
-                        .assert(Value::iri(v(s)), Value::iri(v(p)), Value::iri(v(o)), Valid::ALWAYS)?
+                        .assert(
+                            Value::iri(v(s)),
+                            Value::iri(v(p)),
+                            Value::iri(v(o)),
+                            Valid::ALWAYS,
+                        )?
                         .eid();
                     eids.push(e);
                 }
@@ -732,7 +751,10 @@ fn redb_scan_each_and_count_match_scan_across_all_bound_masks() {
                 Ok(ControlFlow::Continue(()))
             })
             .unwrap();
-            assert_eq!(via_each, via_scan, "scan_each mismatch for {scope:?} {pat:?}");
+            assert_eq!(
+                via_each, via_scan,
+                "scan_each mismatch for {scope:?} {pat:?}"
+            );
             assert_eq!(
                 rd.count(pat, scope, u64::MAX).unwrap(),
                 via_scan.len() as u64,
@@ -814,9 +836,19 @@ fn redb_scoped_write_matches_sqlite_on_mixed_history() {
                     Valid::ALWAYS,
                 )?;
                 let e1 = tx
-                    .assert(Value::iri(v("a")), Value::iri(v("role")), Value::str("eng"), Valid::ALWAYS)?
+                    .assert(
+                        Value::iri(v("a")),
+                        Value::iri(v("role")),
+                        Value::str("eng"),
+                        Valid::ALWAYS,
+                    )?
                     .eid();
-                tx.assert(e1, Value::iri(v("note")), Value::str("initial"), Valid::ALWAYS)?;
+                tx.assert(
+                    e1,
+                    Value::iri(v("note")),
+                    Value::str("initial"),
+                    Valid::ALWAYS,
+                )?;
                 tx.set_volatile(Value::iri(v("a")), Value::iri(v("mood")), Value::str("ok"))?;
                 Ok(())
             })
@@ -832,7 +864,12 @@ fn redb_scoped_write_matches_sqlite_on_mixed_history() {
         );
         reps.push(
             db.transact(TxOptions::default(), |tx| {
-                tx.assert(Value::iri(v("a")), Value::iri(v("role")), Value::str("staff"), Valid::ALWAYS)?;
+                tx.assert(
+                    Value::iri(v("a")),
+                    Value::iri(v("role")),
+                    Value::str("staff"),
+                    Valid::ALWAYS,
+                )?;
                 Ok(())
             })
             .unwrap(),
@@ -859,7 +896,9 @@ fn redb_scoped_write_matches_sqlite_on_mixed_history() {
 #[test]
 fn native_count_query_performs_zero_dictionary_lookups() {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use tm_core::store::{Pattern, ReadStore, RowIter, Scope, StmtRow, TermRow, TextDoc, VolatileRow, EmbeddingRow};
+    use tm_core::store::{
+        EmbeddingRow, Pattern, ReadStore, RowIter, Scope, StmtRow, TermRow, TextDoc, VolatileRow,
+    };
     use tm_core::term::TermKey;
     use tm_core::{LineageRow, Role};
     use tm_redb::{RedbOptions, RedbStore};
@@ -869,16 +908,28 @@ fn native_count_query_performs_zero_dictionary_lookups() {
         term_calls: AtomicUsize,
     }
     impl ReadStore for CountingStore<'_> {
-        fn meta(&self, key: &str) -> tm_core::Result<Option<i64>> { self.inner.meta(key) }
+        fn meta(&self, key: &str) -> tm_core::Result<Option<i64>> {
+            self.inner.meta(key)
+        }
         fn term(&self, id: i64) -> tm_core::Result<Option<TermRow>> {
             self.term_calls.fetch_add(1, Ordering::Relaxed);
             self.inner.term(id)
         }
-        fn term_id(&self, key: &TermKey) -> tm_core::Result<Option<i64>> { self.inner.term_id(key) }
-        fn tx_instant(&self, t: i64) -> tm_core::Result<Option<i64>> { self.inner.tx_instant(t) }
-        fn tx_at_or_before(&self, instant: i64) -> tm_core::Result<i64> { self.inner.tx_at_or_before(instant) }
-        fn statement(&self, eid: i64) -> tm_core::Result<Option<StmtRow>> { self.inner.statement(eid) }
-        fn scan(&self, pat: Pattern, scope: Scope) -> tm_core::Result<RowIter<'_>> { self.inner.scan(pat, scope) }
+        fn term_id(&self, key: &TermKey) -> tm_core::Result<Option<i64>> {
+            self.inner.term_id(key)
+        }
+        fn tx_instant(&self, t: i64) -> tm_core::Result<Option<i64>> {
+            self.inner.tx_instant(t)
+        }
+        fn tx_at_or_before(&self, instant: i64) -> tm_core::Result<i64> {
+            self.inner.tx_at_or_before(instant)
+        }
+        fn statement(&self, eid: i64) -> tm_core::Result<Option<StmtRow>> {
+            self.inner.statement(eid)
+        }
+        fn scan(&self, pat: Pattern, scope: Scope) -> tm_core::Result<RowIter<'_>> {
+            self.inner.scan(pat, scope)
+        }
         fn scan_each(
             &self,
             pat: Pattern,
@@ -887,25 +938,66 @@ fn native_count_query_performs_zero_dictionary_lookups() {
         ) -> tm_core::Result<()> {
             self.inner.scan_each(pat, scope, f)
         }
-        fn count(&self, pat: Pattern, scope: Scope, cap: u64) -> tm_core::Result<u64> { self.inner.count(pat, scope, cap) }
-        fn term_count(&self) -> tm_core::Result<Option<u64>> { self.inner.term_count() }
-        fn predicate_stats(&self, p: i64) -> tm_core::Result<Option<(u64, u64, u64)>> { self.inner.predicate_stats(p) }
-        fn access_path(&self, pat: Pattern, scope: Scope) -> Option<String> { self.inner.access_path(pat, scope) }
-        fn added_since(&self, t: i64) -> tm_core::Result<RowIter<'_>> { self.inner.added_since(t) }
-        fn retracted_since(&self, t: i64) -> tm_core::Result<RowIter<'_>> { self.inner.retracted_since(t) }
-        fn pred_multi(&self, p: i64) -> tm_core::Result<bool> { self.inner.pred_multi(p) }
-        fn pred_multi_all(&self) -> tm_core::Result<Vec<i64>> { self.inner.pred_multi_all() }
-        fn volatile(&self, s: i64, key: i64) -> tm_core::Result<Option<VolatileRow>> { self.inner.volatile(s, key) }
-        fn volatile_all(&self) -> tm_core::Result<Vec<(i64, i64, VolatileRow)>> { self.inner.volatile_all() }
-        fn has_volatile_any(&self) -> tm_core::Result<bool> { self.inner.has_volatile_any() }
-        fn embedding(&self, model: i64, eid: i64) -> tm_core::Result<Option<EmbeddingRow>> { self.inner.embedding(model, eid) }
-        fn embeddings_all(&self) -> tm_core::Result<Vec<EmbeddingRow>> { self.inner.embeddings_all() }
-        fn lineage(&self, role: Role) -> tm_core::Result<Option<LineageRow>> { self.inner.lineage(role) }
-        fn embeddings(&self, model: i64) -> tm_core::Result<Box<dyn Iterator<Item = tm_core::Result<EmbeddingRow>> + '_>> { self.inner.embeddings(model) }
-        fn text_doc(&self, value: i64) -> tm_core::Result<Option<TextDoc>> { self.inner.text_doc(value) }
-        fn text_postings(&self, token: &str) -> tm_core::Result<Vec<(i64, Vec<u32>)>> { self.inner.text_postings(token) }
-        fn text_tokens_with_prefix(&self, prefix: &str) -> tm_core::Result<Vec<String>> { self.inner.text_tokens_with_prefix(prefix) }
-        fn text_stats(&self) -> tm_core::Result<(u64, u64)> { self.inner.text_stats() }
+        fn count(&self, pat: Pattern, scope: Scope, cap: u64) -> tm_core::Result<u64> {
+            self.inner.count(pat, scope, cap)
+        }
+        fn term_count(&self) -> tm_core::Result<Option<u64>> {
+            self.inner.term_count()
+        }
+        fn predicate_stats(&self, p: i64) -> tm_core::Result<Option<(u64, u64, u64)>> {
+            self.inner.predicate_stats(p)
+        }
+        fn access_path(&self, pat: Pattern, scope: Scope) -> Option<String> {
+            self.inner.access_path(pat, scope)
+        }
+        fn added_since(&self, t: i64) -> tm_core::Result<RowIter<'_>> {
+            self.inner.added_since(t)
+        }
+        fn retracted_since(&self, t: i64) -> tm_core::Result<RowIter<'_>> {
+            self.inner.retracted_since(t)
+        }
+        fn pred_multi(&self, p: i64) -> tm_core::Result<bool> {
+            self.inner.pred_multi(p)
+        }
+        fn pred_multi_all(&self) -> tm_core::Result<Vec<i64>> {
+            self.inner.pred_multi_all()
+        }
+        fn volatile(&self, s: i64, key: i64) -> tm_core::Result<Option<VolatileRow>> {
+            self.inner.volatile(s, key)
+        }
+        fn volatile_all(&self) -> tm_core::Result<Vec<(i64, i64, VolatileRow)>> {
+            self.inner.volatile_all()
+        }
+        fn has_volatile_any(&self) -> tm_core::Result<bool> {
+            self.inner.has_volatile_any()
+        }
+        fn embedding(&self, model: i64, eid: i64) -> tm_core::Result<Option<EmbeddingRow>> {
+            self.inner.embedding(model, eid)
+        }
+        fn embeddings_all(&self) -> tm_core::Result<Vec<EmbeddingRow>> {
+            self.inner.embeddings_all()
+        }
+        fn lineage(&self, role: Role) -> tm_core::Result<Option<LineageRow>> {
+            self.inner.lineage(role)
+        }
+        fn embeddings(
+            &self,
+            model: i64,
+        ) -> tm_core::Result<Box<dyn Iterator<Item = tm_core::Result<EmbeddingRow>> + '_>> {
+            self.inner.embeddings(model)
+        }
+        fn text_doc(&self, value: i64) -> tm_core::Result<Option<TextDoc>> {
+            self.inner.text_doc(value)
+        }
+        fn text_postings(&self, token: &str) -> tm_core::Result<Vec<(i64, Vec<u32>)>> {
+            self.inner.text_postings(token)
+        }
+        fn text_tokens_with_prefix(&self, prefix: &str) -> tm_core::Result<Vec<String>> {
+            self.inner.text_tokens_with_prefix(prefix)
+        }
+        fn text_stats(&self) -> tm_core::Result<(u64, u64)> {
+            self.inner.text_stats()
+        }
     }
 
     let dir = tempfile::tempdir().unwrap();
@@ -945,7 +1037,9 @@ fn native_count_query_performs_zero_dictionary_lookups() {
     ]);
     let ir_q = b.query(bgp.aggregate(&[], vec![tiramemsu::ir::Agg::count_star("n")]));
     let engine = tm_exec::QueryEngine::new(Default::default(), Default::default(), 1024);
-    let prep = engine.prepare(&ir_q, &tiramemsu::ir::Params::new()).unwrap();
+    let prep = engine
+        .prepare(&ir_q, &tiramemsu::ir::Params::new())
+        .unwrap();
     let res = tm_native::execute(&engine, &counting, tm_exec::CacheMode::Scoped, &prep).unwrap();
     assert_eq!(res.rows.len(), 1);
     assert_eq!(
@@ -993,7 +1087,9 @@ fn native_explain_still_reports_full_plan_steps() {
         ex.query_plan
     );
     assert!(
-        ex.query_plan.iter().any(|l| l.contains("scan") && l.contains("knows")),
+        ex.query_plan
+            .iter()
+            .any(|l| l.contains("scan") && l.contains("knows")),
         "expected permutation scan and predicate IRI in explain, got {:?}",
         ex.query_plan
     );
@@ -1015,16 +1111,34 @@ fn native_shortest_trail_and_correlated_paths_match_sqlite() {
     .unwrap();
 
     let edges = [
-        ("a", "b"), ("b", "c"), ("c", "d"), ("a", "e"), ("e", "d"),
-        ("b", "e"), ("d", "b"), ("a", "c"), ("c", "e"), ("e", "f"),
+        ("a", "b"),
+        ("b", "c"),
+        ("c", "d"),
+        ("a", "e"),
+        ("e", "d"),
+        ("b", "e"),
+        ("d", "b"),
+        ("a", "c"),
+        ("c", "e"),
+        ("e", "f"),
     ];
     for db in [&sql_db, &redb_db] {
         db.transact(TxOptions::default(), |tx| {
             for (u, w) in edges {
-                tx.assert(Value::iri(v(u)), Value::iri(v("e")), Value::iri(v(w)), Valid::ALWAYS)?;
+                tx.assert(
+                    Value::iri(v(u)),
+                    Value::iri(v("e")),
+                    Value::iri(v(w)),
+                    Valid::ALWAYS,
+                )?;
             }
             for u in ["a", "b", "c"] {
-                tx.assert(Value::iri(v(u)), Value::iri(v("start")), Value::Bool(true), Valid::ALWAYS)?;
+                tx.assert(
+                    Value::iri(v(u)),
+                    Value::iri(v("start")),
+                    Value::Bool(true),
+                    Valid::ALWAYS,
+                )?;
             }
             Ok(())
         })
@@ -1033,8 +1147,22 @@ fn native_shortest_trail_and_correlated_paths_match_sqlite() {
 
     // Reachability (direct API + correlated SPARQL path)
     let q_corr = "SELECT ?s ?t WHERE { ?s v:start true . ?s v:e+ ?t } ORDER BY ?s ?t";
-    let s1 = sql_db.now().sparql(q_corr).unwrap().solutions().unwrap().rows.clone();
-    let r1 = redb_db.now().sparql(q_corr).unwrap().solutions().unwrap().rows.clone();
+    let s1 = sql_db
+        .now()
+        .sparql(q_corr)
+        .unwrap()
+        .solutions()
+        .unwrap()
+        .rows
+        .clone();
+    let r1 = redb_db
+        .now()
+        .sparql(q_corr)
+        .unwrap()
+        .solutions()
+        .unwrap()
+        .rows
+        .clone();
     assert_eq!(r1, s1);
 
     // Shortest and trail via Cypher
@@ -1096,20 +1224,42 @@ fn native_csr_lftj_skewed_diamond_four_cycle_and_tailed_match_sqlite() {
             // Hub node h connected to 40 leaves in both directions
             for i in 0..40 {
                 let n = Value::iri(v(&format!("s{i}")));
-                tx.assert(Value::iri(v("h")), Value::iri(v("e")), n.clone(), Valid::ALWAYS)?;
+                tx.assert(
+                    Value::iri(v("h")),
+                    Value::iri(v("e")),
+                    n.clone(),
+                    Valid::ALWAYS,
+                )?;
                 tx.assert(n, Value::iri(v("e")), Value::iri(v("h")), Valid::ALWAYS)?;
             }
             // Small dense core with diamonds, 4-cycles, triangles, and tails
             let core = [
-                ("c0", "c1"), ("c1", "c2"), ("c2", "c3"), ("c3", "c0"),
-                ("c0", "c2"), ("c1", "c3"), ("c3", "t1"), ("c3", "t2"),
-                ("h", "c0"), ("c2", "h"),
+                ("c0", "c1"),
+                ("c1", "c2"),
+                ("c2", "c3"),
+                ("c3", "c0"),
+                ("c0", "c2"),
+                ("c1", "c3"),
+                ("c3", "t1"),
+                ("c3", "t2"),
+                ("h", "c0"),
+                ("c2", "h"),
             ];
             for (a, b) in core {
-                tx.assert(Value::iri(v(a)), Value::iri(v("e")), Value::iri(v(b)), Valid::ALWAYS)?;
+                tx.assert(
+                    Value::iri(v(a)),
+                    Value::iri(v("e")),
+                    Value::iri(v(b)),
+                    Valid::ALWAYS,
+                )?;
             }
             // Parallel edge (multiplicity 2) for bag-semantics test
-            tx.create(Value::iri(v("c0")), Value::iri(v("e")), Value::iri(v("c1")), Valid::ALWAYS)?;
+            tx.create(
+                Value::iri(v("c0")),
+                Value::iri(v("e")),
+                Value::iri(v("c1")),
+                Valid::ALWAYS,
+            )?;
             Ok(())
         })
         .unwrap();
@@ -1126,8 +1276,22 @@ fn native_csr_lftj_skewed_diamond_four_cycle_and_tailed_match_sqlite() {
         "SELECT ?a ?b ?c ?t WHERE { ?a v:e ?b . ?b v:e ?c . ?c v:e ?a . ?c v:e ?t } ORDER BY ?a ?b ?c ?t",
     ];
     for q in queries {
-        let sq = sql_db.now().sparql(q).unwrap().solutions().unwrap().rows.clone();
-        let rq = redb_db.now().sparql(q).unwrap().solutions().unwrap().rows.clone();
+        let sq = sql_db
+            .now()
+            .sparql(q)
+            .unwrap()
+            .solutions()
+            .unwrap()
+            .rows
+            .clone();
+        let rq = redb_db
+            .now()
+            .sparql(q)
+            .unwrap()
+            .solutions()
+            .unwrap()
+            .rows
+            .clone();
         assert_eq!(rq, sq, "SPARQL cyclic mismatch on {q}");
     }
 
@@ -1138,6 +1302,9 @@ fn native_csr_lftj_skewed_diamond_four_cycle_and_tailed_match_sqlite() {
     ] {
         let sq = sql_db.now().cypher(q, &Default::default()).unwrap();
         let rq = redb_db.now().cypher(q, &Default::default()).unwrap();
-        assert_eq!(rq.rows, sq.rows, "Cypher cyclic isomorphism mismatch on {q}");
+        assert_eq!(
+            rq.rows, sq.rows,
+            "Cypher cyclic isomorphism mismatch on {q}"
+        );
     }
 }

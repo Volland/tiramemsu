@@ -757,7 +757,7 @@ export interface Identity {
 }
 
 /** The state of a fork as its parent knows it. */
-export type ForkState = "active" | "merged" | "expired" | "discarded";
+export type ForkState = "active" | "pending" | "merged" | "rebased" | "expired" | "discarded";
 
 /** One fork in `Database.forks()`. */
 export interface ForkEntry {
@@ -767,6 +767,10 @@ export interface ForkEntry {
   at: number | null;
   expires: number | null;
   mergedBack: number | null;
+  discardedAt?: number | null;
+  rebasedInto?: string | null;
+  rebasedT?: number | null;
+  rebasedAt?: number | null;
   state: ForkState;
 }
 
@@ -797,6 +801,249 @@ export interface ForkInfo {
 export interface ForkStatus {
   ahead: number;
   behind: number;
+  declined: string | null;
+  stranded: number;
+}
+
+/** Conflict handling strategy for merge-back. */
+export type OnConflict = "keep-both" | "prefer-parent" | "prefer-child";
+
+/** How child derivations are handled during merge-back. */
+export type DerivedMode = "carry" | "skip";
+
+/** Filter selecting a subset of child statements to merge back. */
+export interface MergeFilter {
+  graphs?: string[];
+  predicates?: string[];
+}
+
+/** Policy defining when a merge-back is clean enough to apply automatically. */
+export interface MergePolicy {
+  autoApply?: boolean;
+  scopeGraphs?: string[];
+  scopePredicates?: string[];
+  maxChanges?: number;
+  maxBehind?: number;
+  maxCorrections?: number;
+}
+
+/** Options for `Database.previewMergeBack` and `Database.mergeBack`. */
+export interface MergeBackOptions {
+  onConflict?: OnConflict;
+  derived?: DerivedMode;
+  tagBefore?: string | boolean | null;
+  through?: number;
+  expect?: string;
+  allowExpired?: boolean;
+  filter?: MergeFilter;
+  policy?: MergePolicy;
+  limit?: number;
+}
+
+/** One statement inserted or matched during merge-back. */
+export interface MergedStatement {
+  childEid: number;
+  parentEid: number;
+  s: Term;
+  p: string;
+  o: Term;
+  validFrom: number | null;
+  validTo: number | null;
+}
+
+/** One statement retracted during merge-back. */
+export interface RetractedStatement {
+  eid: number;
+  kind: string;
+  s: Term;
+  p: string;
+  o: Term;
+}
+
+/** One conflict recorded during merge-back. */
+export interface MergeConflict {
+  kind: string;
+  predicate: string;
+  subject: Term | null;
+  parentEids: number[];
+  childEid: number;
+  mappedEid: number | null;
+  inheritedEid: number | null;
+  resolved: boolean;
+}
+
+/** Reason why a merge-back requires human review under the policy. */
+export interface ReviewReason {
+  kind: string;
+  count: number;
+}
+
+/** Report returned by `previewMergeBack`, `mergeBack`, and `mergeBackIfClean`. */
+export interface MergeBackReport {
+  fork: string;
+  from: number;
+  through: number;
+  mergeT: number | null;
+  tag: string | null;
+  inserted: MergedStatement[];
+  insertedTotal: number;
+  existing: MergedStatement[];
+  existingTotal: number;
+  retracted: RetractedStatement[];
+  retractedTotal: number;
+  alreadyRetracted: number[];
+  alreadyRetractedTotal: number;
+  cascaded: number[];
+  cascadedTotal: number;
+  layersLost: number[];
+  layersLostTotal: number;
+  lateArrivals: MergedStatement[];
+  lateArrivalsTotal: number;
+  conflicts: MergeConflict[];
+  conflictsTotal: number;
+  failures: string[];
+  failuresTotal: number;
+  skipped: {
+    tags: number;
+    txMetadata: number;
+    derivations: number;
+    lineage: number;
+  };
+  unembedded: Array<{ eid: number; model: string }>;
+  unembeddedTotal: number;
+  digest: string;
+  reviewReasons: ReviewReason[];
+  clean: boolean;
+  applied: boolean;
+  needsReview: boolean;
+  approval: string | null;
+  byPredicate: Record<string, number>;
+  byGraph: Record<string, number>;
+}
+
+/** One pending merge-back request in `Database.mergeRequests()`. */
+export interface MergeRequest {
+  fork: string;
+  label: string | null;
+  digest: string;
+  through: number;
+  note: string | null;
+  reviewReasons: ReviewReason[];
+  requestedIn: number;
+  requestedAt: number;
+  stale: boolean;
+}
+
+/** One row from `Database.mergeSource(eid)`. */
+export interface MergeSourceEntry {
+  eid: number | null;
+  mergeT: number;
+  op: string;
+  fork: string;
+  childEid: number | null;
+  childT: number;
+  childInstant: number;
+}
+
+/** Report returned by `previewUndoMergeBack` and `undoMergeBack`. */
+export interface UndoMergeReport {
+  fork: string;
+  mergeT: number;
+  undoT: number | null;
+  retracted: number[];
+  retractedTotal: number;
+  cascaded: number[];
+  cascadedTotal: number;
+  restored: Array<{ originalEid: number; restoredEid: number }>;
+  restoredTotal: number;
+  notRestored: Array<{ originalEid: number; reason: string }>;
+  notRestoredTotal: number;
+}
+
+/** Options for `Database.previewRebase` and `Database.rebase`. */
+export interface RebaseOptions {
+  onConflict?: OnConflict;
+  derived?: DerivedMode;
+  copy?: "auto" | "clone" | "full";
+  timeoutMs?: number;
+  allowExpired?: boolean;
+  label?: string;
+  limit?: number;
+}
+
+/** One id mapping entry returned by `Database.rebase`. */
+export interface RebaseMapEntry {
+  fork: string;
+  kind: string;
+  oldId: number;
+  newId: number;
+  oldIri: string | null;
+  newIri: string | null;
+}
+
+/** Report returned by `previewRebase` and `rebase`. */
+export interface RebaseReport {
+  oldFork: string;
+  newFork: string | null;
+  path: string | null;
+  forkT: number;
+  oldThrough: number;
+  copyMethod: "clone" | "full";
+  applied: boolean;
+  inserted: Array<{
+    oldEid: number;
+    newEid: number;
+    s: Term;
+    p: string;
+    o: Term;
+    validFrom: number | null;
+    validTo: number | null;
+  }>;
+  insertedTotal: number;
+  existing: Array<{
+    oldEid: number;
+    newEid: number;
+    s: Term;
+    p: string;
+    o: Term;
+    validFrom: number | null;
+    validTo: number | null;
+  }>;
+  existingTotal: number;
+  retracted: RetractedStatement[];
+  retractedTotal: number;
+  alreadyRetracted: number[];
+  alreadyRetractedTotal: number;
+  cascaded: number[];
+  cascadedTotal: number;
+  layersLost: number[];
+  layersLostTotal: number;
+  lateArrivals: Array<{
+    oldEid: number;
+    newEid: number;
+    s: Term;
+    p: string;
+    o: Term;
+    validFrom: number | null;
+    validTo: number | null;
+  }>;
+  lateArrivalsTotal: number;
+  conflicts: MergeConflict[];
+  conflictsTotal: number;
+  failures: string[];
+  failuresTotal: number;
+  skipped: {
+    tags: number;
+    txMetadata: number;
+    derivations: number;
+    lineage: number;
+  };
+  unembedded: Array<{ eid: number; model: string }>;
+  unembeddedTotal: number;
+  idMap: RebaseMapEntry[];
+  idMapTotal: number;
+  byPredicate: Record<string, number>;
+  byGraph: Record<string, number>;
 }
 
 /** Options of `Database.discardFork`. */
@@ -2287,6 +2534,87 @@ export class Database {
   /** Records that a fork was thrown away; with `deleteFile`, deletes its file. */
   discardFork(uuid: string, opts?: DiscardForkOptions): void {
     callNative(this._db, "discardFork", { uuid, ...opts });
+  }
+
+  /** Dry-run preview of merging the fork at `path` back into this database. */
+  previewMergeBack(path: string, opts?: MergeBackOptions): MergeBackReport {
+    return callNative(this._db, "previewMergeBack", { path, ...opts }) as MergeBackReport;
+  }
+
+  /** Merges the net change of the fork at `path` back into this database. */
+  mergeBack(path: string, opts?: MergeBackOptions): MergeBackReport {
+    return callNative(this._db, "mergeBack", { path, ...opts }) as MergeBackReport;
+  }
+
+  /** Merges the fork at `path` back only if clean under `policy`; otherwise commits nothing. */
+  mergeBackIfClean(path: string, policy?: MergePolicy, limit?: number): MergeBackReport {
+    return callNative(this._db, "mergeBackIfClean", {
+      path,
+      ...(policy ? { policy } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+    }) as MergeBackReport;
+  }
+
+  /** Records a pending merge-back request for the fork at `path` in lineage. */
+  requestMergeBack(path: string, note?: string, opts?: MergeBackOptions): MergeRequest {
+    return callNative(this._db, "requestMergeBack", {
+      path,
+      ...(note !== undefined ? { note } : {}),
+      ...opts,
+    }) as MergeRequest;
+  }
+
+  /** Lists pending merge-back requests recorded in this database. */
+  mergeRequests(): MergeRequest[] {
+    return callNative(this._db, "mergeRequests", {}) as MergeRequest[];
+  }
+
+  /** Records that a merge-back request for `fork` was declined with `reason`. */
+  declineMergeBack(fork: string, reason: string): void {
+    callNative(this._db, "declineMergeBack", { fork, reason });
+  }
+
+  /** Returns the fork provenance rows recorded for statement `eid`. */
+  mergeSource(eid: number): MergeSourceEntry[] {
+    return callNative(this._db, "mergeSource", { eid }) as MergeSourceEntry[];
+  }
+
+  /** Resolves a child-minted skolem IRI from `fork` to its parent id, or `null`. */
+  resolveMerged(fork: string, iri: string): { id: number; iri: string } | null {
+    return callNative(this._db, "resolveMerged", { fork, iri }) as { id: number; iri: string } | null;
+  }
+
+  /** Dry-run preview of undoing one merge-back transaction `mergeT` of `fork`. */
+  previewUndoMergeBack(fork: string, mergeT: number, limit?: number): UndoMergeReport {
+    return callNative(this._db, "previewUndoMergeBack", {
+      fork,
+      mergeT,
+      ...(limit !== undefined ? { limit } : {}),
+    }) as UndoMergeReport;
+  }
+
+  /** Undoes one merge-back transaction `mergeT` of `fork`. */
+  undoMergeBack(fork: string, mergeT: number, limit?: number): UndoMergeReport {
+    return callNative(this._db, "undoMergeBack", {
+      fork,
+      mergeT,
+      ...(limit !== undefined ? { limit } : {}),
+    }) as UndoMergeReport;
+  }
+
+  /** Dry-run preview of rebasing the fork at `oldPath` onto this parent's present state. */
+  previewRebase(oldPath: string, opts?: RebaseOptions): RebaseReport {
+    return callNative(this._db, "previewRebase", { oldPath, ...opts }) as RebaseReport;
+  }
+
+  /** Rebases the fork at `oldPath` onto this parent's present state at `dst`. */
+  rebase(oldPath: string, dst: string, opts?: RebaseOptions): RebaseReport {
+    return callNative(this._db, "rebase", { oldPath, dst, ...opts }) as RebaseReport;
+  }
+
+  /** Resolves a pre-rebase skolem IRI from `fork` to its id in this rebased fork, or `null`. */
+  resolveRebased(fork: string, iri: string): { id: number; iri: string } | null {
+    return callNative(this._db, "resolveRebased", { fork, iri }) as { id: number; iri: string } | null;
   }
 
   /** `View.reason` on the live database (`now()`). */

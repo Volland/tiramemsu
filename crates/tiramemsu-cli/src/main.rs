@@ -6,11 +6,11 @@
 //! name (`Parse: …`) on stderr and exit 1; usage errors exit 2.
 
 mod checkpoint;
-mod fork;
 #[cfg(feature = "datalog")]
 mod datalog;
 #[cfg(feature = "elpi")]
 mod elpi;
+mod fork;
 #[cfg(feature = "n3")]
 mod n3;
 mod output;
@@ -159,9 +159,31 @@ enum Cmd {
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
+        /// Instead, list the files in DIR that are forks this database never
+        /// recorded (an interrupted fork).
+        #[arg(long, value_name = "DIR")]
+        orphans: Option<PathBuf>,
     },
+    /// Delete the files of forks discarded or expired for longer than a grace period.
+    PruneForks(fork::PruneArgs),
     /// Record that a fork was thrown away; optionally delete its file.
     DiscardFork(fork::DiscardArgs),
+    /// Squash-merge a fork back into its parent (or preview with `--dry-run`).
+    MergeBack(fork::MergeBackArgs),
+    /// List pending merge-back requests recorded in a parent database.
+    MergeRequests {
+        /// The parent database.
+        file: PathBuf,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Decline a pending merge-back request with a reason.
+    DeclineMerge(fork::DeclineMergeArgs),
+    /// Undo one merge-back transaction (or preview with `--dry-run`).
+    UndoMerge(fork::UndoMergeArgs),
+    /// Rebase a fork onto its parent's present state (or preview with `--dry-run`).
+    Rebase(fork::RebaseArgs),
     /// Run N3 rules over memory and print what follows (writes nothing).
     #[cfg(feature = "n3")]
     Reason(n3::ReasonArgs),
@@ -504,8 +526,21 @@ fn run(cmd: Cmd) -> Result<()> {
         Cmd::Diff(a) => checkpoint::diff(|| open(&a.file), &a),
         Cmd::Revert(a) => checkpoint::revert(|| open(&a.file), &a),
         Cmd::Fork(a) => fork::fork(&open(&a.file)?, &a),
-        Cmd::Forks { file, json } => fork::forks(&open(&file)?, json),
+        Cmd::Forks {
+            file,
+            json,
+            orphans,
+        } => match orphans {
+            Some(dir) => fork::orphans(&open(&file)?, &dir),
+            None => fork::forks(&open(&file)?, json),
+        },
+        Cmd::PruneForks(a) => fork::prune(&open(&a.file)?, &a),
         Cmd::DiscardFork(a) => fork::discard(&open(&a.file)?, &a),
+        Cmd::MergeBack(a) => fork::merge_back(&open(&a.parent)?, &open(&a.child)?, &a),
+        Cmd::MergeRequests { file, json } => fork::merge_requests(&open(&file)?, json),
+        Cmd::DeclineMerge(a) => fork::decline_merge(&open(&a.parent)?, &a),
+        Cmd::UndoMerge(a) => fork::undo_merge(&open(&a.parent)?, &a),
+        Cmd::Rebase(a) => fork::rebase(&open(&a.parent)?, &open(&a.old)?, &a),
         Cmd::Compact { file } => {
             let db = open(&file)?;
             let before = db.summary()?.file_size;

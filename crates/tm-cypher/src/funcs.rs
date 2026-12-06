@@ -103,6 +103,7 @@ pub const SCALARS: &[&str] = &[
     "tiramemsu.statementid",
     "tiramemsu.transaction",
     "tiramemsu.retraction",
+    "tiramemsu.mergedfrom",
 ];
 
 /// True for an aggregate function.

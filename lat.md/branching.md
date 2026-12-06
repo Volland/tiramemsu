@@ -4,7 +4,7 @@ openspec: [memory-fork, memory-merge-back, memory-rebase, memory-merge]
 ---
 # Branching
 
-Decisions D61–D88 of the branch-and-merge reviews of 2026-12-03/04: forks of files, merge-back, rebase, later sync. D61, D63, D64, D81 and D82 are built (fork, listing, discard, checkpoint forks, MCP branches); the rest are proposed.
+Decisions D61–D88 of the branch-and-merge reviews of 2026-12-03/04: file forks, squash merge-back, rebase and peer sync. Forks, merge-back and rebase (D61–D72, D75–D87) are built; peer sync and erasure remain proposed.
 
 They restructure phase 2 of git-like memory into four OpenSpec changes, built in order: `add-memory-fork`, `add-memory-merge-back`, `add-memory-rebase` and `add-memory-merge` (now sync only). Phase 1 is [[checkpoints]].
 
@@ -21,7 +21,7 @@ The market sells fork, checkpoint, rollback and diff; merge-back is rare (AWS Au
 
 ## Two Merge Modes
 
-D62 (proposed): merging comes in two modes. **Squash merge-back** brings a child's net change into its parent and mints parent ids; **sync** exchanges change sets between long-lived peers that keep one id per statement.
+D62 (accepted): merging comes in two modes. **Squash merge-back** brings a child's net change into its parent and mints parent ids; **sync** exchanges change sets between long-lived peers that keep one id per statement.
 
 - motivated_by:: [[data-model#ObjectId#Origin Bits]] {weight: primary, since: "2026-12-03", note: "12 bits give 4 095 origins"}
 - motivated_by:: [[branching#A Branch Is A Forked File]] {weight: secondary}
@@ -51,6 +51,10 @@ SQLite checkpoints its WAL (`TRUNCATE`) before taking the lock, because it refus
 
 Built in `crates/tiramemsu/src/fork.rs`: the writer mutex is held while the file is cloned; on SQLite the executor runs the `TRUNCATE` checkpoint outside a transaction, then `BEGIN IMMEDIATE`, and retries within `ForkOptions.timeout` until the `-wal` file is empty. A fork whose lineage commit fails removes its file again. `Db::forks`, `Db::fork_status` and `Db::discard_fork` read and write only the lineage statements; `discard_fork` with `delete_file` needs the file's path because the parent never records it.
 
+On redb the fork closes the file around the clone ([[crates/tm-redb/src/store.rs#RedbStore#with_closed]]), because redb marks a file it has open for writing as needing repair and a clone of a live file would be repaired by a scan of the whole file on its first open. Readers and writers wait while it is closed.
+
+Measured (2026-12-05, `bench/fork/README.md`, `tm-bench --example fork`): before `with_closed`, an idle SQLite fork took 9–25 ms from 10⁵ to 10⁷ statements (13.7 s under writes at 10⁷, writer wait 13.4 s) and a redb fork grew with the file (0.9 s at 10⁵, 13.1 s at 10⁶, 129 s at 10⁷) because of a repair scan on first open. With `with_closed` (re-measured at 10⁵ and 10⁶), idle redb clone forks dropped to 53 ms at 10⁵ (17× faster) and 1.07 s at 10⁶ (12× faster), and SQLite 10⁶ writer wait under writes dropped from 1.34 s to 3.8 ms. On macOS the `Full` mode appears to clone as well, so the benchmark has not yet measured a physical copy.
+
 Rejected:
 
 - **Thin branches** (parent at `t` plus a delta file): every read path and both engines would union two stores, which is what D18 avoids.
@@ -59,7 +63,7 @@ Rejected:
 
 ## Squash Keeps Inherited Ids And Maps New Ones
 
-D65 (proposed): in a child, ids at or below the fork's high-water marks are the parent's own ids. Merge-back applies changes to them by id, and gives every statement, node and blank node created in the child a fresh parent id.
+D65 (accepted): in a child, ids at or below the fork's high-water marks are the parent's own ids. Merge-back applies changes to them by id, and gives every statement, node and blank node created in the child a fresh parent id.
 
 - motivated_by:: [[checkpoints#Revert Retracts Then Restores]] {weight: primary, since: "2026-12-03", note: "references-first insertion with an eid map"}
 - motivated_by:: [[constraints#Never Forget]] {weight: secondary}
@@ -68,7 +72,7 @@ The map from child id to parent id is kept in the parent's `merge_map`, so a sec
 
 ## Merge-Back Applies The Net Change
 
-D66 (proposed): merge-back reads the child's net change since the last merge-back with the diff of [[checkpoints#Diff Reads Only The Changed Rows]], in content mode against inherited statements, so a revert in the child reads as no change.
+D66 (accepted): merge-back reads the child's net change since the last merge-back with the diff of [[checkpoints#Diff Reads Only The Changed Rows]], in content mode against inherited statements, so a revert in the child reads as no change.
 
 - motivated_by:: [[checkpoints#Diff Reads Only The Changed Rows]] {weight: primary, since: "2026-12-03"}
 
@@ -76,7 +80,7 @@ Statements both created and retracted in the child are left out. Retractions kee
 
 ## Concurrent Cardinality Is Not Resolved Silently
 
-D67 (proposed, revised 2026-12-04): merge-back inserts without `sys:one` replacement, so it retracts only what the child retracted. Overlapping values stay live and are reported as conflicts unless `prefer_parent` or `prefer_child` is set.
+D67 (accepted, revised 2026-12-04): merge-back inserts without `sys:one` replacement, so it retracts only what the child retracted. Overlapping values stay live and are reported as conflicts unless `prefer_parent` or `prefer_child` is set.
 
 - motivated_by:: [[constraints#Never Forget]] {weight: primary, since: "2026-12-03"}
 
@@ -86,7 +90,7 @@ The first wording let an inserted value replace parent values the child had inhe
 
 ## Late Arrivals Cascade
 
-D68 (proposed): a merged statement that refers to a statement already retracted in the target is inserted and retracted with kind `Cascade` in the same transaction, and reported.
+D68 (accepted): a merged statement that refers to a statement already retracted in the target is inserted and retracted with kind `Cascade` in the same transaction, and reported.
 
 - motivated_by:: [[constraints#Grounded Memory]] {weight: primary, since: "2026-12-03"}
 
@@ -94,7 +98,7 @@ Refusing it would make sync diverge between peers that merged in different order
 
 ## Bookkeeping Stays Home
 
-D69 (proposed, revised 2026-12-04): tags are not merged, and child metadata is never written onto parent transactions. The parent keeps, per merged statement, the child's UUID, transaction and instant in the append-only `merge_source` table.
+D69 (accepted, revised 2026-12-04): tags are not merged, and child metadata is never written onto parent transactions. The parent keeps, per merged statement, the child's UUID, transaction and instant in the append-only `merge_source` table.
 
 - motivated_by:: [[checkpoints#Bookkeeping Is Left Alone]] {weight: primary, since: "2026-12-03"}
 
@@ -102,7 +106,7 @@ Tag names are unique among live tags, so a child tag would collide with a parent
 
 ## Derivations Are Deduplicated On Merge-Back
 
-D70 (proposed): a child derivation is merged through `derive` with remapped supports, so a conclusion the parent already holds over the same support set is `Existing`, not a duplicate.
+D70 (accepted): a child derivation is merged through `derive` with remapped supports, so a conclusion the parent already holds over the same support set is `Existing`, not a duplicate.
 
 - motivated_by:: [[derived-beliefs#Idempotent Per Support Set]] {weight: primary, since: "2026-12-03"}
 
@@ -110,7 +114,7 @@ Sync cannot do this, because which copy survives would depend on merge order; th
 
 ## Merge-Back Is Policy-Gated
 
-D71 (proposed, revised 2026-12-04): agents may fork, preview and request; a merge-back applies automatically only when its preview is clean under the parent's policy, else it waits for a reviewer. The MCP apply tool needs `--allow-merge`.
+D71 (accepted, revised 2026-12-04): agents may fork, preview and request; a merge-back applies automatically only when its preview is clean under the parent's policy, else it waits for a reviewer. The MCP apply tool needs `--allow-merge`.
 
 - motivated_by:: [[checkpoints#Agents Revert Only By Opt-In]] {weight: primary, since: "2026-12-03"}
 
@@ -118,7 +122,7 @@ A preview is clean when it has no conflicts, no failed checks, no cascade into p
 
 ## Merge-Back Tags The Parent First
 
-D72 (proposed, revised 2026-12-04): every merge-back tags the parent's previous transaction (default `merge-back/<label>/<t>`, with the merge transaction's number), so `revert_to` can undo it.
+D72 (accepted, revised 2026-12-04): every merge-back tags the parent's previous transaction (default `merge-back/<label>/<t>`, with the merge transaction's number), so `revert_to` can undo it.
 
 - motivated_by:: [[checkpoints#A Tag Is A Statement On A Transaction]] {weight: primary, since: "2026-12-03"}
 
@@ -134,7 +138,7 @@ A copied file would otherwise claim every pre-fork id as its own origin and dupl
 
 ## Rebase Re-Forks And Replays
 
-D75 (proposed): rebase forks the parent at its present state and replays the old fork's net change into the new fork with the merge-back rules; it never pulls parent changes into the existing fork file.
+D75 (accepted): rebase forks the parent at its present state and replays the old fork's net change into the new fork with the merge-back rules; it never pulls parent changes into the existing fork file.
 
 - motivated_by:: [[branching#Squash Keeps Inherited Ids And Maps New Ones]] {weight: primary, since: "2026-12-04"}
 - motivated_by:: [[branching#Merge-Back Applies The Net Change]] {weight: secondary, note: "one replay, two targets"}
@@ -143,7 +147,7 @@ Raised in the public review of 2026-12-04: a long-running fork drifts from its p
 
 ## Rebase Settles Conflicts In The Branch
 
-D76 (proposed): rebase applies the merge-back conflict policy to the new fork, so with `KeepBoth` both values stay live in the branch, where the agent or a reviewer resolves them with ordinary writes before merging back.
+D76 (accepted): rebase applies the merge-back conflict policy to the new fork, so with `KeepBoth` both values stay live in the branch, where the agent or a reviewer resolves them with ordinary writes before merging back.
 
 - motivated_by:: [[branching#Concurrent Cardinality Is Not Resolved Silently]] {weight: primary, since: "2026-12-04"}
 
@@ -151,7 +155,7 @@ Rebase writes no belief into the parent, only lineage, so agents may rebase with
 
 ## Rebase Renames What The Fork Created
 
-D77 (proposed): statements, nodes and blank nodes the old fork created get new ids in the new fork, recorded in `rebase_map` and resolvable with `View::resolve_rebased`; inherited ids never change, and provenance keeps naming the first writer.
+D77 (accepted): statements, nodes and blank nodes the old fork created get new ids in the new fork, recorded in `rebase_map` and resolvable with `View::resolve_rebased`; inherited ids never change, and provenance keeps naming the first writer.
 
 - motivated_by:: [[branching#Rebase Re-Forks And Replays]] {weight: primary, since: "2026-12-04"}
 
@@ -159,7 +163,7 @@ Like commit hashes in a git rebase, the fork's own ids are not stable across reb
 
 ## Approval Is Bound To A Digest
 
-D78 (proposed): a merge-back preview carries a SHA-256 digest of the child range read and of every effect; an apply with `expect` fails with `PreviewStale` when what it would commit differs, so a reviewer approves exactly what they saw.
+D78 (accepted): a merge-back preview carries a SHA-256 digest of the child range read and of every effect; an apply with `expect` fails with `PreviewStale` when what it would commit differs, so a reviewer approves exactly what they saw.
 
 - motivated_by:: [[branching#Merge-Back Is Policy-Gated]] {weight: primary, since: "2026-12-04"}
 - motivated_by:: [[checkpoints#Preview Is A Dry Run]] {weight: secondary, note: "a dry run is true only for the state it ran on"}
@@ -170,7 +174,7 @@ Rejected: binding the approval to the parent's last transaction (every unrelated
 
 ## The Policy Is The Parent's
 
-D79 (proposed): `MergePolicy` is a value of the host or the MCP server, never an agent's argument. It bounds what applies without review: a scope, a size, how far the parent moved, and a number of corrections.
+D79 (accepted): `MergePolicy` is a value of the host or the MCP server, never an agent's argument. It bounds what applies without review: a scope, a size, how far the parent moved, and a number of corrections.
 
 - motivated_by:: [[branching#Merge-Back Is Policy-Gated]] {weight: primary, since: "2026-12-04"}
 - motivated_by:: [[constraints#Never Forget]] {weight: secondary, note: "explicit retractions of parent facts always go to a reviewer"}
@@ -181,7 +185,7 @@ A correction is an inherited statement the child retracted by supersede or cardi
 
 ## A Merge Request Is Lineage
 
-D80 (proposed): a merge-back that needs review is recorded in the parent as lineage (`sys:mergeRequested` with the digest, the child transaction, a note and the reasons), and a refusal as `sys:mergeDeclined` with its reason.
+D80 (accepted): a merge-back that needs review is recorded in the parent as lineage (`sys:mergeRequested` with the digest, the child transaction, a note and the reasons), and a refusal as `sys:mergeDeclined` with its reason.
 
 - motivated_by:: [[branching#Files Have An Identity And A Lineage]] {weight: primary, since: "2026-12-04"}
 - motivated_by:: [[branching#Approval Is Bound To A Digest]] {weight: secondary}
@@ -212,7 +216,7 @@ Lineage statements are bookkeeping for `revert_to`, so a revert in the parent ne
 
 ## Shared Content Arrives Once
 
-D83 (proposed): a child-new statement whose content is live in the parent is not inserted; its id is mapped to the parent's statement, it is reported as `existing`, and it still gets a provenance row.
+D83 (accepted): a child-new statement whose content is live in the parent is not inserted; its id is mapped to the parent's statement, it is reported as `existing`, and it still gets a provenance row.
 
 - motivated_by:: [[time-model#Operations#Assert]] {weight: primary, since: "2026-12-04", note: "assert is idempotent over content and overlapping valid time"}
 
@@ -220,7 +224,7 @@ Several agents sent to learn about one thing find the same facts. The parent hol
 
 ## Provenance Is Queryable
 
-D84 (proposed): the metadata of each child transaction that contributed to a merge is kept as statements on a source transaction IRI, and the virtual predicate `tm:mergedFrom` relates a merged statement to it.
+D84 (accepted): the metadata of each child transaction that contributed to a merge is kept as statements on a source transaction IRI, and the virtual predicate `tm:mergedFrom` relates a merged statement to it.
 
 - motivated_by:: [[branching#Bookkeeping Stays Home]] {weight: primary, since: "2026-12-04"}
 - motivated_by:: [[query#Views and Scans#Virtual Predicates]] {weight: secondary, note: "read from a table at no join cost, like tm:txAdded"}
@@ -231,7 +235,7 @@ Rejected: a layer statement per merged statement (doubles the rows of every merg
 
 ## One Merge-Back Can Be Undone
 
-D85 (proposed): `undo_merge_back` is the inverse of one merge transaction: it retracts what that merge inserted, with dependents, and restores what it retracted, as revert restores.
+D85 (accepted): `undo_merge_back` is the inverse of one merge transaction: it retracts what that merge inserted, with dependents, and restores what it retracted, as revert restores.
 
 - motivated_by:: [[branching#Merge-Back Tags The Parent First]] {weight: primary, since: "2026-12-04"}
 - motivated_by:: [[constraints#Grounded Memory]] {weight: secondary, note: "later work built on the undone statements falls with them"}
@@ -240,7 +244,7 @@ With several agents merging into one parent, `revert_to` the tag before the seco
 
 ## Merge-Back Can Be Partial
 
-D86 (proposed): a merge-back with a graph or predicate filter applies whole closures only and leaves the cursor, so a later merge-back applies the rest and skips what is mapped.
+D86 (accepted): a merge-back with a graph or predicate filter applies whole closures only and leaves the cursor, so a later merge-back applies the rest and skips what is mapped.
 
 - motivated_by:: [[branching#Merge-Back Applies The Net Change]] {weight: primary, since: "2026-12-04"}
 
@@ -248,7 +252,7 @@ A reviewer can accept the plain facts and leave the corrections for a second loo
 
 ## Rebase Strands Nothing
 
-D87 (proposed): on rebase the label moves to the new fork, the id map carries earlier rebases forward, a fork with unmerged forks of its own is refused, and late writes to the old fork are reported as stranded.
+D87 (accepted): on rebase the label moves to the new fork, the id map carries earlier rebases forward, a fork with unmerged forks of its own is refused, and late writes to the old fork are reported as stranded.
 
 - motivated_by:: [[branching#Rebase Re-Forks And Replays]] {weight: primary, since: "2026-12-04"}
 - motivated_by:: [[branching#Rebase Renames What The Fork Created]] {weight: secondary}

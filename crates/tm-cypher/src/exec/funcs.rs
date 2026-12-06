@@ -187,6 +187,7 @@ impl Exec<'_> {
                     | "tiramemsu.statementid"
                     | "tiramemsu.transaction"
                     | "tiramemsu.retraction"
+                    | "tiramemsu.mergedfrom"
             ) {
                 return Ok(Val::Null);
             }
@@ -222,6 +223,33 @@ impl Exec<'_> {
                     Some(_) => Val::Null,
                     None => return Err(bad(n, a0.unwrap())),
                 }
+            }
+            "tiramemsu.mergedfrom" => {
+                arity(n, &args, 1, 1)?;
+                let Some(e) = stmt_of(a0.unwrap()) else {
+                    return Err(bad(n, a0.unwrap()));
+                };
+                if virtual_parts(e).is_some() {
+                    return Ok(Val::List(Vec::new()));
+                }
+                let view = self.view();
+                let op = tm_ir::Op::Triple(tm_ir::TriplePattern {
+                    s: tm_ir::TermOrVar::Id(e.oid()),
+                    p: tm_ir::TermOrVar::Const(Value::iri(irv::TM_MERGED_FROM)),
+                    o: tm_ir::TermOrVar::Var(tm_ir::Var::new("m")),
+                    eid: None,
+                    view,
+                    iso_group: None,
+                    include_volatile: false,
+                    graph: tm_ir::GraphSel::default(),
+                });
+                let rows = self.run_op(op)?;
+                let list = rows
+                    .rows
+                    .into_iter()
+                    .filter_map(|mut r| r.pop().flatten().map(Val::Node))
+                    .collect();
+                Val::List(list)
             }
             "tiramemsu.transaction" | "tiramemsu.retraction" => {
                 arity(n, &args, 1, 1)?;

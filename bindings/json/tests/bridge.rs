@@ -1798,7 +1798,10 @@ fn fork_errors_have_bridge_codes() {
         (Error::UnknownFork { what: "w".into() }, "UnknownFork"),
         (Error::LabelInUse { label: "l".into() }, "LabelInUse"),
         (
-            Error::ForkHasUnmergedWork { uuid: "u".into(), ahead: 2 },
+            Error::ForkHasUnmergedWork {
+                uuid: "u".into(),
+                ahead: 2,
+            },
             "ForkHasUnmergedWork",
         ),
     ];
@@ -1813,15 +1816,21 @@ fn fork_errors_have_bridge_codes() {
 #[test]
 fn forks_round_trip_through_the_bridge() {
     let (dir, db) = open();
-    db.call("transact", &json!({ "ops": [
-        { "op": "assert", "s": v("a"), "p": v("p"), "o": v("b") }
-    ]}))
+    db.call(
+        "transact",
+        &json!({ "ops": [
+            { "op": "assert", "s": v("a"), "p": v("p"), "o": v("b") }
+        ]}),
+    )
     .unwrap();
     let me = db.call("identity", &J::Null).unwrap();
     assert!(me["parent"].is_null());
     let dst = dir.path().join("plan-a.db");
     let info = db
-        .call("fork", &json!({ "path": dst.to_str().unwrap(), "label": "plan-a" }))
+        .call(
+            "fork",
+            &json!({ "path": dst.to_str().unwrap(), "label": "plan-a" }),
+        )
         .unwrap();
     assert_eq!(info["forkT"], 1);
     let listed = db.call("forks", &J::Null).unwrap();
@@ -1830,11 +1839,230 @@ fn forks_round_trip_through_the_bridge() {
     let st = db
         .call("forkStatus", &json!({ "path": dst.to_str().unwrap() }))
         .unwrap();
-    assert_eq!((st["ahead"].as_u64(), st["behind"].as_u64()), (Some(0), Some(0)));
+    assert_eq!(
+        (st["ahead"].as_u64(), st["behind"].as_u64()),
+        (Some(0), Some(0))
+    );
     let bad = db
-        .call("fork", &json!({ "path": dir.path().join("x.db").to_str().unwrap(), "label": "../x" }))
+        .call(
+            "fork",
+            &json!({ "path": dir.path().join("x.db").to_str().unwrap(), "label": "../x" }),
+        )
         .unwrap_err();
     assert_eq!(bad.to_json()["code"], "InvalidArgument");
-    db.call("discardFork", &json!({ "uuid": info["uuid"] })).unwrap();
+    db.call("discardFork", &json!({ "uuid": info["uuid"] }))
+        .unwrap();
     assert_eq!(db.call("forks", &J::Null).unwrap()[0]["state"], "discarded");
+}
+
+#[test]
+fn merge_back_errors_and_round_trip_through_bridge() {
+    use tiramemsu::Error;
+    use tiramemsu_json::BindError;
+    let cases = [
+        (
+            Error::ForkExpired {
+                uuid: "u".into(),
+                expired_at: 42,
+            },
+            "ForkExpired",
+        ),
+        (
+            Error::MergeConflictUnresolved {
+                predicate: tiramemsu::ObjectId::from_raw(1),
+                value: tiramemsu::ObjectId::from_raw(2),
+                parent_eid: tiramemsu::Eid::new(1),
+                child_eid: tiramemsu::Eid::new(2),
+            },
+            "MergeConflictUnresolved",
+        ),
+        (
+            Error::PreviewStale {
+                expected: "aaa".into(),
+                actual: "bbb".into(),
+            },
+            "PreviewStale",
+        ),
+    ];
+    for (e, code) in cases {
+        let j = BindError::Db(e).to_json();
+        assert_eq!(j["code"], code);
+        assert!(!j["message"].as_str().unwrap().is_empty());
+    }
+
+    let (dir, db) = open();
+    db.call(
+        "transact",
+        &json!({ "ops": [{ "op": "assert", "s": v("a"), "p": v("p"), "o": "base" }] }),
+    )
+    .unwrap();
+    let child_path = dir.path().join("branch.db");
+    let child_s = child_path.to_str().unwrap();
+    let info = db
+        .call("fork", &json!({ "path": child_s, "label": "b1" }))
+        .unwrap();
+    let fork_uuid = info["uuid"].as_str().unwrap().to_string();
+
+    let child = Database::open(child_s, &J::Null).unwrap();
+    child
+        .call(
+            "transact",
+            &json!({ "ops": [{ "op": "assert", "s": v("a"), "p": v("note"), "o": "from-fork" }] }),
+        )
+        .unwrap();
+
+    // Preview
+    let prev = db
+        .call("previewMergeBack", &json!({ "path": child_s }))
+        .unwrap();
+    assert_eq!(prev["insertedTotal"], 1);
+    assert_eq!(prev["applied"], false);
+    let digest = prev["digest"].as_str().unwrap().to_string();
+
+    // Request, list, decline, re-request
+    let req = db
+        .call(
+            "requestMergeBack",
+            &json!({ "path": child_s, "note": "please check" }),
+        )
+        .unwrap();
+    assert_eq!(req["digest"], digest);
+    assert_eq!(
+        db.call("mergeRequests", &J::Null)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    db.call(
+        "declineMergeBack",
+        &json!({ "fork": fork_uuid, "reason": "needs edit" }),
+    )
+    .unwrap();
+    let st = db.call("forkStatus", &json!({ "path": child_s })).unwrap();
+    assert_eq!(st["declined"], "needs edit");
+    assert_eq!(
+        db.call("mergeRequests", &J::Null)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // Apply with expected digest
+    let applied = db
+        .call("mergeBack", &json!({ "path": child_s, "expect": digest }))
+        .unwrap();
+    assert_eq!(applied["applied"], true);
+    assert_eq!(applied["insertedTotal"], 1);
+    let parent_eid = applied["inserted"][0]["parentEid"].as_u64().unwrap();
+    let merge_t = applied["mergeT"].as_u64().unwrap();
+
+    // Provenance lookup
+    let src = db
+        .call("mergeSource", &json!({ "eid": parent_eid }))
+        .unwrap();
+    assert_eq!(src.as_array().unwrap().len(), 1);
+    assert_eq!(src[0]["fork"], fork_uuid);
+
+    // Preview undo and undo
+    let undo_prev = db
+        .call(
+            "previewUndoMergeBack",
+            &json!({ "fork": fork_uuid, "mergeT": merge_t }),
+        )
+        .unwrap();
+    assert_eq!(undo_prev["retractedTotal"], 1);
+    let undone = db
+        .call(
+            "undoMergeBack",
+            &json!({ "fork": fork_uuid, "mergeT": merge_t }),
+        )
+        .unwrap();
+    assert_eq!(undone["retractedTotal"], 1);
+    assert!(undone["undoT"].as_u64().is_some());
+}
+
+#[test]
+fn rebase_errors_and_round_trip_through_bridge() {
+    use tiramemsu::Error;
+    use tiramemsu_json::BindError;
+    for (e, code) in [
+        (
+            Error::ForkRebased {
+                uuid: "old".into(),
+                into: "new".into(),
+            },
+            "ForkRebased",
+        ),
+        (
+            Error::ForkHasForks {
+                uuid: "u".into(),
+                children: vec!["g".into()],
+            },
+            "ForkHasForks",
+        ),
+    ] {
+        let j = BindError::Db(e).to_json();
+        assert_eq!(j["code"], code);
+        assert!(!j["message"].as_str().unwrap().is_empty());
+    }
+
+    let (dir, db) = open();
+    db.call(
+        "transact",
+        &json!({ "ops": [{ "op": "assert", "s": v("a"), "p": v("p"), "o": "base" }] }),
+    )
+    .unwrap();
+    let old_path = dir.path().join("old.db");
+    let old_s = old_path.to_str().unwrap();
+    let info = db
+        .call("fork", &json!({ "path": old_s, "label": "rb" }))
+        .unwrap();
+    let old_uuid = info["uuid"].as_str().unwrap().to_string();
+
+    let old = Database::open(old_s, &J::Null).unwrap();
+    let tx = old
+        .call(
+            "transact",
+            &json!({ "ops": [{ "op": "assert", "s": v("alice"), "p": v("likes"), "o": "tea", "as": "e" }] }),
+        )
+        .unwrap();
+    let old_eid = tx["refs"]["e"].as_u64().unwrap();
+    let old_iri = format!("urn:tiramemsu:stmt:{old_eid}");
+
+    db.call(
+        "transact",
+        &json!({ "ops": [{ "op": "assert", "s": v("bob"), "p": v("likes"), "o": "coffee" }] }),
+    )
+    .unwrap();
+
+    let prev = db
+        .call("previewRebase", &json!({ "oldPath": old_s }))
+        .unwrap();
+    assert_eq!(prev["applied"], false);
+    assert_eq!(prev["insertedTotal"], 1);
+
+    let new_path = dir.path().join("new.db");
+    let new_s = new_path.to_str().unwrap();
+    let rep = db
+        .call("rebase", &json!({ "oldPath": old_s, "dst": new_s }))
+        .unwrap();
+    assert_eq!(rep["applied"], true);
+    assert_eq!(rep["insertedTotal"], 1);
+
+    let new_db = Database::open(new_s, &J::Null).unwrap();
+    let resolved = new_db
+        .call(
+            "resolveRebased",
+            &json!({ "fork": old_uuid, "iri": old_iri }),
+        )
+        .unwrap();
+    assert!(resolved["id"].as_i64().is_some());
+
+    // Old fork cannot be merged back after rebase
+    let err = db.call("mergeBack", &json!({ "path": old_s })).unwrap_err();
+    assert_eq!(err.code(), "ForkRebased");
 }

@@ -29,7 +29,7 @@
 ## 4. Surfaces
 
 - [x] 4.1 JSON bridge `identity`, `forks`, `forkStatus`, `fork`, `discardFork`; Node and Python wrappers with typed results (mypy `--strict`).
-- [ ] 4.2 (fork, forks and discard-fork done; `--orphans` and `prune-forks` open) `tm fork [--at]`, `tm forks [--orphans <dir>]`, `tm discard-fork [--delete] [--force]`, `tm prune-forks`.
+- [x] 4.2 `tm fork [--at]`, `tm forks [--orphans <dir>]`, `tm discard-fork [--delete] [--force]`, `tm prune-forks`.
 - [x] 4.3 MCP `--fork-dir`, tools `fork` (label required) and `forks` (design F5). Annotate with `@tg: implements:: [[openspec:memory-fork#Agents fork only into the fork directory]]`.
 
 ## 5. Agents in branches
@@ -39,11 +39,11 @@
 
 ## 6. Tests
 
-- [ ] 6.1 `crates/tiramemsu/tests/fork.rs`, on both backends: one test per scenario of `memory-fork`, each with one `@tg: verifies::` comment directly above it.
-- [ ] 6.2 Crash tests: a fork interrupted before the rename leaves no file at `dst`; a fork interrupted between child identity and parent record is refused by merge-back as `UnknownFork`.
-- [ ] 6.3 Concurrency test on SQLite: fork while a second connection writes and a third holds a read snapshot; the fork holds exactly the transactions up to `fork_t`.
+- [x] 6.1 `crates/tiramemsu/tests/fork.rs`, on both backends: one test per scenario of `memory-fork`, each with one `@tg: verifies::` comment directly above it.
+- [x] 6.2 Crash tests: a fork interrupted before the rename leaves no file at `dst`; a fork interrupted between child identity and parent record is refused by merge-back as `UnknownFork`.
+- [x] 6.3 Concurrency test on SQLite: fork while a second connection writes and a third holds a read snapshot; the fork holds exactly the transactions up to `fork_t`.
 - [x] 6.4 MCP tests: `branch` routing, path refusal, the limit, discard, pruning only its own files; one `@tg: verifies::` comment for each scenario of the `mcp-memory-adapter` delta.
-- [ ] 6.5 Benchmark: fork time, writer-lock time and time to first open of the fork for 10⁵ and 10⁷ statements, clone versus full copy, idle and under a write load, both backends.
+- [x] 6.5 Benchmark (`crates/tm-bench/examples/fork.rs`; results in `lat.md/roadmap.md#Benchmarks`): fork time, writer-lock time and time to first open of the fork for 10⁵ and 10⁷ statements, clone versus full copy, idle and under a write load, both backends.
 
 ## 7. Erasure (after `add-crypto-shredding`)
 
@@ -51,4 +51,4 @@
 
 ## 8. Documentation
 
-- [ ] 8.1 `lat.md/branching.md` (mark D61, D63, D64, D81, D82 accepted), `lat.md/storage.md#Format Versioning` and `#redb Layout`, `lat.md/time-model.md#Checkpoints`, `lat.md/api.md` (the `branch` argument and the fork flags); site article; `tg check`, `tg ontology check`, `openspec validate add-memory-fork`.
+- [x] 8.1 `lat.md/branching.md` (mark D61, D63, D64, D81, D82 accepted), `lat.md/storage.md#Format Versioning` and `#redb Layout`, `lat.md/time-model.md#Checkpoints`, `lat.md/api.md` (the `branch` argument and the fork flags); site article; `tg check`, `tg ontology check`, `openspec validate add-memory-fork`.

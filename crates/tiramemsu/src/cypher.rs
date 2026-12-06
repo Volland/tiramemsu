@@ -294,8 +294,7 @@ impl View<'_> {
                     view: v.descriptor(),
                     writable: false,
                 };
-                let prog =
-                    tm_cypher::compile(text, params, &ctx).map_err(|e| e.into_core(text))?;
+                let prog = tm_cypher::compile(text, params, &ctx).map_err(|e| e.into_core(text))?;
                 let mut runner = ViewRunner { view: v };
                 run_reporting(&prog, params, &mut runner, text)
             })

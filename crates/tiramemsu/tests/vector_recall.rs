@@ -462,7 +462,10 @@ fn embeddings_cannot_be_rewritten_or_deleted_and_older_files_migrate() {
     let format = db
         .read_sql("SELECT value FROM meta WHERE key = 'format_version'")
         .unwrap();
-    assert_eq!(format[0][0].as_i64(), Some(tm_core::storage::FORMAT_VERSION));
+    assert_eq!(
+        format[0][0].as_i64(),
+        Some(tm_core::storage::FORMAT_VERSION)
+    );
     let tables = db
         .read_sql("SELECT count(*) FROM sqlite_schema WHERE name = 'embedding'")
         .unwrap();

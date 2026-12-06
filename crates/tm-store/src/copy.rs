@@ -89,6 +89,18 @@ pub fn copy(src: &dyn ReadStore, dst: &mut dyn WriteStore) -> Result<CopyReport>
             dst.put_lineage(role, &row)?;
         }
     }
+    for row in src.merge_map_all()? {
+        dst.insert_merge_map(&row)?;
+    }
+    for (fork, last_t) in src.merge_cursor_all()? {
+        dst.set_merge_cursor(&fork, last_t)?;
+    }
+    for row in src.merge_source_all()? {
+        dst.insert_merge_source(&row)?;
+    }
+    for row in src.rebase_map_all()? {
+        dst.insert_rebase_map(&row)?;
+    }
     for (k, v) in [
         ("next_term", c.next_term),
         ("next_node", c.next_node),

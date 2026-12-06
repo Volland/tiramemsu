@@ -100,9 +100,8 @@ fn probe_triple_card(
             PTerm::Var(_) => None,
         },
     );
-    let cacheable = use_shared_cache
-        && t.view.tx == ResolvedTx::Now
-        && t.view.valid == ValidSel::Unfiltered;
+    let cacheable =
+        use_shared_cache && t.view.tx == ResolvedTx::Now && t.view.valid == ValidSel::Unfiltered;
     if cacheable {
         let lt = match *last_t_slot {
             Some(v) => v,
@@ -136,10 +135,7 @@ fn probe_triple_card(
         format!(" WHERE {}", conds.join(" AND "))
     };
     let sql = format!("SELECT count(*) FROM (SELECT 1 FROM triple AS t{where_sql} LIMIT {lim})");
-    let count = exec
-        .query_i64(&sql, params.values())?
-        .unwrap_or(0)
-        .max(0) as u64;
+    let count = exec.query_i64(&sql, params.values())?.unwrap_or(0).max(0) as u64;
     if cacheable {
         if let Some(lt) = *last_t_slot {
             if let Ok(mut guard) = engine.card_cache().write() {

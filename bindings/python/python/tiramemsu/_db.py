@@ -1795,6 +1795,251 @@ class Database:
             args["path"] = path
         _call(self._native, "discardFork", json.dumps(args))
 
+    # -------------------------------------------------------------- merge-back
+
+    @staticmethod
+    def _merge_args(
+        path: str,
+        *,
+        on_conflict: Optional[str] = None,
+        derived: Optional[str] = None,
+        tag_before: Any = None,
+        through: Optional[int] = None,
+        expect: Optional[str] = None,
+        allow_expired: bool = False,
+        filter: Optional[Dict[str, Any]] = None,
+        policy: Optional[Dict[str, Any]] = None,
+        limit: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {"path": path}
+        if on_conflict is not None:
+            args["onConflict"] = on_conflict
+        if derived is not None:
+            args["derived"] = derived
+        if tag_before is not None:
+            args["tagBefore"] = tag_before
+        if through is not None:
+            args["through"] = through
+        if expect is not None:
+            args["expect"] = expect
+        if allow_expired:
+            args["allowExpired"] = True
+        if filter is not None:
+            args["filter"] = filter
+        if policy is not None:
+            args["policy"] = policy
+        if limit is not None:
+            args["limit"] = limit
+        return args
+
+    def preview_merge_back(
+        self,
+        path: str,
+        *,
+        on_conflict: Optional[str] = None,
+        derived: Optional[str] = None,
+        tag_before: Any = None,
+        through: Optional[int] = None,
+        expect: Optional[str] = None,
+        allow_expired: bool = False,
+        filter: Optional[Dict[str, Any]] = None,
+        policy: Optional[Dict[str, Any]] = None,
+        limit: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Dry-run preview of merging the fork at *path* back into this database."""
+        args = self._merge_args(
+            path,
+            on_conflict=on_conflict,
+            derived=derived,
+            tag_before=tag_before,
+            through=through,
+            expect=expect,
+            allow_expired=allow_expired,
+            filter=filter,
+            policy=policy,
+            limit=limit,
+        )
+        rep: Dict[str, Any] = json.loads(_call(self._native, "previewMergeBack", json.dumps(args)))
+        return rep
+
+    def merge_back(
+        self,
+        path: str,
+        *,
+        on_conflict: Optional[str] = None,
+        derived: Optional[str] = None,
+        tag_before: Any = None,
+        through: Optional[int] = None,
+        expect: Optional[str] = None,
+        allow_expired: bool = False,
+        filter: Optional[Dict[str, Any]] = None,
+        policy: Optional[Dict[str, Any]] = None,
+        limit: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Merge the net change of the fork at *path* back into this database."""
+        args = self._merge_args(
+            path,
+            on_conflict=on_conflict,
+            derived=derived,
+            tag_before=tag_before,
+            through=through,
+            expect=expect,
+            allow_expired=allow_expired,
+            filter=filter,
+            policy=policy,
+            limit=limit,
+        )
+        rep: Dict[str, Any] = json.loads(_call(self._native, "mergeBack", json.dumps(args)))
+        return rep
+
+    def merge_back_if_clean(
+        self,
+        path: str,
+        *,
+        policy: Optional[Dict[str, Any]] = None,
+        limit: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Merge the fork at *path* back only if clean under *policy*; otherwise commit nothing."""
+        args: Dict[str, Any] = {"path": path}
+        if policy is not None:
+            args["policy"] = policy
+        if limit is not None:
+            args["limit"] = limit
+        rep: Dict[str, Any] = json.loads(_call(self._native, "mergeBackIfClean", json.dumps(args)))
+        return rep
+
+    def request_merge_back(
+        self,
+        path: str,
+        *,
+        note: Optional[str] = None,
+        through: Optional[int] = None,
+        policy: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Record a pending merge-back request for the fork at *path* in lineage."""
+        args: Dict[str, Any] = {"path": path}
+        if note is not None:
+            args["note"] = note
+        if through is not None:
+            args["through"] = through
+        if policy is not None:
+            args["policy"] = policy
+        req: Dict[str, Any] = json.loads(_call(self._native, "requestMergeBack", json.dumps(args)))
+        return req
+
+    def merge_requests(self) -> List[Dict[str, Any]]:
+        """List pending merge-back requests recorded in this database."""
+        out: List[Dict[str, Any]] = json.loads(_call(self._native, "mergeRequests", "{}"))
+        return out
+
+    def decline_merge_back(self, fork: str, reason: str) -> None:
+        """Record that a merge-back request for *fork* was declined with *reason*."""
+        _call(self._native, "declineMergeBack", json.dumps({"fork": fork, "reason": reason}))
+
+    def merge_source(self, eid: int) -> List[Dict[str, Any]]:
+        """Return the fork provenance rows recorded for statement *eid*."""
+        out: List[Dict[str, Any]] = json.loads(
+            _call(self._native, "mergeSource", json.dumps({"eid": eid}))
+        )
+        return out
+
+    def resolve_merged(self, fork: str, iri: str) -> Optional[Dict[str, Any]]:
+        """Resolve a child-minted skolem IRI from *fork* to its parent id, or ``None``."""
+        out: Optional[Dict[str, Any]] = json.loads(
+            _call(self._native, "resolveMerged", json.dumps({"fork": fork, "iri": iri}))
+        )
+        return out
+
+    def preview_undo_merge_back(
+        self, fork: str, merge_t: int, *, limit: Optional[int] = None
+    ) -> Dict[str, Any]:
+        """Dry-run preview of undoing one merge-back transaction *merge_t* of *fork*."""
+        args: Dict[str, Any] = {"fork": fork, "mergeT": merge_t}
+        if limit is not None:
+            args["limit"] = limit
+        rep: Dict[str, Any] = json.loads(
+            _call(self._native, "previewUndoMergeBack", json.dumps(args))
+        )
+        return rep
+
+    def undo_merge_back(
+        self, fork: str, merge_t: int, *, limit: Optional[int] = None
+    ) -> Dict[str, Any]:
+        """Undo one merge-back transaction *merge_t* of *fork*."""
+        args: Dict[str, Any] = {"fork": fork, "mergeT": merge_t}
+        if limit is not None:
+            args["limit"] = limit
+        rep: Dict[str, Any] = json.loads(_call(self._native, "undoMergeBack", json.dumps(args)))
+        return rep
+
+    # ------------------------------------------------------------------ rebase
+
+    def preview_rebase(
+        self,
+        old_path: str,
+        *,
+        on_conflict: Optional[str] = None,
+        derived: Optional[str] = None,
+        copy: str = "auto",
+        timeout_ms: Optional[int] = None,
+        allow_expired: bool = False,
+        label: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Dry-run preview of rebasing the fork at *old_path* onto this parent's present."""
+        args: Dict[str, Any] = {"oldPath": old_path, "copy": copy}
+        if on_conflict is not None:
+            args["onConflict"] = on_conflict
+        if derived is not None:
+            args["derived"] = derived
+        if timeout_ms is not None:
+            args["timeoutMs"] = timeout_ms
+        if allow_expired:
+            args["allowExpired"] = True
+        if label is not None:
+            args["label"] = label
+        if limit is not None:
+            args["limit"] = limit
+        rep: Dict[str, Any] = json.loads(_call(self._native, "previewRebase", json.dumps(args)))
+        return rep
+
+    def rebase(
+        self,
+        old_path: str,
+        dst: str,
+        *,
+        on_conflict: Optional[str] = None,
+        derived: Optional[str] = None,
+        copy: str = "auto",
+        timeout_ms: Optional[int] = None,
+        allow_expired: bool = False,
+        label: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Rebase the fork at *old_path* onto this parent's present at *dst*."""
+        args: Dict[str, Any] = {"oldPath": old_path, "dst": dst, "copy": copy}
+        if on_conflict is not None:
+            args["onConflict"] = on_conflict
+        if derived is not None:
+            args["derived"] = derived
+        if timeout_ms is not None:
+            args["timeoutMs"] = timeout_ms
+        if allow_expired:
+            args["allowExpired"] = True
+        if label is not None:
+            args["label"] = label
+        if limit is not None:
+            args["limit"] = limit
+        rep: Dict[str, Any] = json.loads(_call(self._native, "rebase", json.dumps(args)))
+        return rep
+
+    def resolve_rebased(self, fork: str, iri: str) -> Optional[Dict[str, Any]]:
+        """Resolve a pre-rebase skolem IRI from *fork* to its id in this fork, or ``None``."""
+        out: Optional[Dict[str, Any]] = json.loads(
+            _call(self._native, "resolveRebased", json.dumps({"fork": fork, "iri": iri}))
+        )
+        return out
+
     def preview_bundle(
         self, bundle: Dict[str, Any], *, budget: Optional[QueryBudget] = None
     ) -> BundlePreview:

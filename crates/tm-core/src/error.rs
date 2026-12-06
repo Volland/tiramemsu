@@ -511,6 +511,53 @@ pub enum Error {
         /// Transactions after the base or the last merge-back.
         ahead: u64,
     },
+    /// Merging back an expired fork without `allow_expired` (OpenSpec change
+    /// `add-memory-merge-back`).
+    #[error("fork {uuid} expired at {expired_at} (pass allow_expired to merge it)")]
+    ForkExpired {
+        /// The fork's UUID.
+        uuid: String,
+        /// Expiry timestamp (epoch milliseconds).
+        expired_at: i64,
+    },
+    /// A `sys:unique` clash during merge-back under `KeepBoth` (OpenSpec change
+    /// `add-memory-merge-back`).
+    #[error("unresolved merge conflict on {predicate} for value {value}: parent {parent_eid} clashes with child {child_eid}")]
+    MergeConflictUnresolved {
+        /// The unique predicate.
+        predicate: ObjectId,
+        /// The clashing value.
+        value: ObjectId,
+        /// The live parent statement holding the value.
+        parent_eid: Eid,
+        /// The child statement claiming the same value for another subject.
+        child_eid: Eid,
+    },
+    /// Applying a merge-back with `expect` whose digest no longer matches the
+    /// current effects (OpenSpec change `add-memory-merge-back`).
+    #[error("preview is stale: expected digest {expected}, actual {actual}")]
+    PreviewStale {
+        /// The digest the caller approved.
+        expected: String,
+        /// The digest computed at apply time.
+        actual: String,
+    },
+    /// A fork that was already rebased into a newer fork (OpenSpec change `add-memory-rebase`).
+    #[error("fork {uuid} has already been rebased into {into}")]
+    ForkRebased {
+        /// The old fork UUID.
+        uuid: String,
+        /// The newer fork UUID it was rebased into.
+        into: String,
+    },
+    /// A fork with active forks of its own cannot be rebased (OpenSpec change `add-memory-rebase`).
+    #[error("fork {uuid} has unmerged child forks: {children:?}")]
+    ForkHasForks {
+        /// The fork being rebased.
+        uuid: String,
+        /// UUIDs (or labels) of the child forks blocking rebase.
+        children: Vec<String>,
+    },
     /// A tag name that is already live (OpenSpec change `add-memory-checkpoints`).
     #[error("tag {name} already exists")]
     TagExists {

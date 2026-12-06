@@ -912,10 +912,7 @@ impl<'a> Exec<'a> {
                 (_, Some((i, _))) => {
                     let s = semi.remove(i);
                     self.note_with(|| {
-                        format!(
-                            "semi-join seed from EXISTS ({} values)",
-                            s.rows.len()
-                        )
+                        format!("semi-join seed from EXISTS ({} values)", s.rows.len())
                     });
                     self.bgp_filtered(&comp, Some(&s), &early)?
                 }
@@ -1599,6 +1596,70 @@ impl<'a> Exec<'a> {
             new_cols.push((o.clone(), Col::term(false)));
         }
         for row in &acc.rows {
+            if v.pred == tm_exec::virtual_pred::VirtualPred::MergedFrom {
+                let candidates: Vec<tm_store::StmtRow> = match (&v.subject, subject_col) {
+                    (PTerm::Id(id), _) => self.store.statement(id.raw())?.into_iter().collect(),
+                    (PTerm::Var(_), Some(i)) => match &row[i] {
+                        V::Integer(e) => self.store.statement(*e)?.into_iter().collect(),
+                        _ => Vec::new(),
+                    },
+                    (PTerm::Var(_), None) => {
+                        let mut seen = std::collections::BTreeSet::new();
+                        let mut out = Vec::new();
+                        for ms in self.store.merge_source_all()? {
+                            if ms.op == tm_core::MergeSourceOp::Retract {
+                                continue;
+                            }
+                            if seen.insert(ms.eid) {
+                                if let Some(st) = self.store.statement(ms.eid)? {
+                                    out.push(st);
+                                }
+                            }
+                        }
+                        out
+                    }
+                };
+                for st in candidates {
+                    if !view.selects(&st) {
+                        continue;
+                    }
+                    let Some(eid) = tm_core::Eid::from_oid(tm_core::ObjectId::from_raw(st.eid))
+                    else {
+                        continue;
+                    };
+                    for stx_iri in tm_core::merge_back::merged_from_iris(self.store, eid)? {
+                        let Some(stx_id) =
+                            tm_store::dict::encode(self.store, &Value::iri(stx_iri))?
+                        else {
+                            continue;
+                        };
+                        let ov = V::Integer(stx_id.raw());
+                        match &v.object {
+                            PObj::Column(c) => {
+                                if stx_id.raw() != *c {
+                                    continue;
+                                }
+                            }
+                            PObj::Var(_) => {
+                                if let Some(i) = obj_idx {
+                                    if sv::cond(&sv::eq(&ov, &row[i])) != Some(true) {
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                        let mut out = row.clone();
+                        if let (PTerm::Var(_), None) = (&v.subject, subject_col) {
+                            out.push(V::Integer(st.eid));
+                        }
+                        if matches!(&v.object, PObj::Var(_)) && obj_idx.is_none() {
+                            out.push(ov);
+                        }
+                        rows.push(out);
+                    }
+                }
+                continue;
+            }
             let candidates: Vec<tm_store::StmtRow> = match (&v.subject, subject_col) {
                 (PTerm::Id(id), _) => self.store.statement(id.raw())?.into_iter().collect(),
                 (PTerm::Var(_), Some(i)) => match &row[i] {
@@ -1843,13 +1904,7 @@ impl<'a> Exec<'a> {
         };
         let res =
             tm_store::search::vector_search(self.store, &spec, &q, &TermCache::new(64), false)?;
-        self.note_with(|| {
-            format!(
-                "vector recall <{}> ({} hits)",
-                t.model,
-                res.hits.len()
-            )
-        });
+        self.note_with(|| format!("vector recall <{}> ({} hits)", t.model, res.hits.len()));
         let mut rel = recall_rel(
             &t.eid,
             [

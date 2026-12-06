@@ -26,6 +26,9 @@ pub const TM_VALID_FROM: &str = "urn:tiramemsu:tm:validFrom";
 pub const TM_VALID_TO: &str = "urn:tiramemsu:tm:validTo";
 /// `tm:retractKind`: 0 explicit, 1 cascade, 2 supersede, 3 cardinality.
 pub const TM_RETRACT_KIND: &str = "urn:tiramemsu:tm:retractKind";
+/// `tm:mergedFrom`: relates a merged statement to its contributing child source
+/// transaction IRI `<urn:tiramemsu:fork:UUID/tx/N>`.
+pub const TM_MERGED_FROM: &str = "urn:tiramemsu:tm:mergedFrom";
 
 /// `tm:textMatch`: in SPARQL, `?e tm:textMatch "words"` recalls the statements
 /// whose string object matches the words and binds their eids to `?e`
@@ -130,7 +133,7 @@ pub const TEXT: [&str; 6] = [
 ];
 
 /// Every virtual predicate IRI.
-pub const VIRTUAL: [&str; 10] = [
+pub const VIRTUAL: [&str; 11] = [
     SYS_SUBJECT,
     SYS_PREDICATE,
     SYS_OBJECT,
@@ -141,6 +144,7 @@ pub const VIRTUAL: [&str; 10] = [
     TM_VALID_FROM,
     TM_VALID_TO,
     TM_RETRACT_KIND,
+    TM_MERGED_FROM,
 ];
 
 /// True when `iri` is one of the virtual predicates. Other `sys:`/`tm:` IRIs are

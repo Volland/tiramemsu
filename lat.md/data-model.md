@@ -169,6 +169,8 @@ Eids, node ids and transaction numbers are local to a file, so a bundle names it
 
 The walk and exclusions are [[crates/tm-core/src/bundle.rs#export]]; import is `crates/tm-core/src/engine/bundle.rs`. The JSON bridge has the read `bundle` and the transaction op `importBundle` ([[bindings#JSON Bridge#Operations]]).
 
+- **Bundles vs merge-back vs sync:** a fact bundle exports one belief and its evidence as standalone values between unrelated files (no shared history, no retractions, `assert` semantics). Squash merge-back ([[branching#Two Merge Modes]]) replays a fork's net change (insertions, retractions, derivations, provenance) back into its parent using inherited ids and a persistent `merge_map`, with policy gates, preview digests and selective undo. Peer sync (`add-memory-merge`) will exchange change sets across long-lived peers using origin bits without remapping ids.
+
 ### Bundle Formats
 
 The facade trait `BundleFormat` gives a bundle a versioned JSON form and an RDF 1.2 N-Triples export; `tm-core` stays free of a JSON dependency.

@@ -51,7 +51,10 @@ fn layout_one_is_upgraded_on_open() {
         let w = db.begin_write().unwrap();
         w.delete_table(LINEAGE).unwrap();
         w.open_table(INFO).unwrap().insert("layout", "1").unwrap();
-        w.open_table(META).unwrap().insert("format_version", 5).unwrap();
+        w.open_table(META)
+            .unwrap()
+            .insert("format_version", 5)
+            .unwrap();
         w.commit().unwrap();
     }
     assert_eq!(layout(&p), "1");
@@ -61,7 +64,13 @@ fn layout_one_is_upgraded_on_open() {
     assert_eq!(layout(&p), LAYOUT);
     let db = Database::open(&p).unwrap();
     let r = db.begin_read().unwrap();
-    let v = r.open_table(META).unwrap().get("format_version").unwrap().unwrap().value();
+    let v = r
+        .open_table(META)
+        .unwrap()
+        .get("format_version")
+        .unwrap()
+        .unwrap()
+        .value();
     assert_eq!(v, tm_core::storage::FORMAT_VERSION);
 }
 
@@ -78,5 +87,8 @@ fn unknown_layout_is_refused() {
         w.commit().unwrap();
     }
     let e = RedbStore::open(&p, RedbOptions::default()).err().unwrap();
-    assert!(matches!(e, tm_core::Error::FormatVersion { found: 9, .. }), "{e}");
+    assert!(
+        matches!(e, tm_core::Error::FormatVersion { found: 9, .. }),
+        "{e}"
+    );
 }

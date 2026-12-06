@@ -12,7 +12,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tm_core::term::TermKey;
-use tm_core::{Error, LineageRow, Result, RetKind, Role};
+use tm_core::{
+    Error, LineageRow, MapKind, MergeMapRow, MergeSourceOp, MergeSourceRow, RebaseMapRow, Result,
+    RetKind, Role,
+};
 
 use crate::store::{
     duplicate, Backend, EmbeddingRow, Pattern, ReadStore, RowIter, Scope, StmtRow, TermRow,
@@ -83,6 +86,11 @@ struct State {
     volatile: BTreeMap<(i64, i64), VolatileRow>,
     embeddings: BTreeMap<(i64, i64), EmbeddingRow>,
     lineage: BTreeMap<&'static str, LineageRow>,
+    merge_map: BTreeMap<(String, MapKind, i64), i64>,
+    merge_cursor: BTreeMap<String, i64>,
+    #[allow(clippy::type_complexity)]
+    merge_source: BTreeMap<(i64, i64, MergeSourceOp, String, i64), (i64, i64)>,
+    rebase_map: BTreeMap<(String, MapKind, i64), i64>,
     text_docs: BTreeMap<i64, TextDoc>,
     postings: BTreeMap<(String, i64), Vec<u32>>,
     text_total: u64,
@@ -215,6 +223,150 @@ macro_rules! read_impl {
 
             fn lineage(&self, role: Role) -> Result<Option<LineageRow>> {
                 Ok(self.$state().lineage.get(role.as_str()).cloned())
+            }
+
+            fn merge_map_get(
+                &self,
+                fork: &str,
+                kind: MapKind,
+                child_id: i64,
+            ) -> Result<Option<i64>> {
+                Ok(self
+                    .$state()
+                    .merge_map
+                    .get(&(fork.to_string(), kind, child_id))
+                    .copied())
+            }
+
+            fn merge_map_for_fork(&self, fork: &str) -> Result<Vec<MergeMapRow>> {
+                Ok(self
+                    .$state()
+                    .merge_map
+                    .iter()
+                    .filter(|((f, _, _), _)| f == fork)
+                    .map(|((f, kind, child_id), &parent_id)| MergeMapRow {
+                        fork: f.clone(),
+                        kind: *kind,
+                        child_id: *child_id,
+                        parent_id,
+                    })
+                    .collect())
+            }
+
+            fn merge_map_all(&self) -> Result<Vec<MergeMapRow>> {
+                Ok(self
+                    .$state()
+                    .merge_map
+                    .iter()
+                    .map(|((f, kind, child_id), &parent_id)| MergeMapRow {
+                        fork: f.clone(),
+                        kind: *kind,
+                        child_id: *child_id,
+                        parent_id,
+                    })
+                    .collect())
+            }
+
+            fn merge_cursor(&self, fork: &str) -> Result<Option<i64>> {
+                Ok(self.$state().merge_cursor.get(fork).copied())
+            }
+
+            fn merge_cursor_all(&self) -> Result<Vec<(String, i64)>> {
+                Ok(self
+                    .$state()
+                    .merge_cursor
+                    .iter()
+                    .map(|(f, &t)| (f.clone(), t))
+                    .collect())
+            }
+
+            fn merge_source_for_eid(&self, eid: i64) -> Result<Vec<MergeSourceRow>> {
+                Ok(self
+                    .$state()
+                    .merge_source
+                    .iter()
+                    .filter(|((e, _, _, _, _), _)| *e == eid)
+                    .map(
+                        |((eid, merge_t, op, fork, child_eid), &(child_t, child_instant))| {
+                            MergeSourceRow {
+                                eid: *eid,
+                                merge_t: *merge_t,
+                                op: *op,
+                                fork: fork.clone(),
+                                child_eid: *child_eid,
+                                child_t,
+                                child_instant,
+                            }
+                        },
+                    )
+                    .collect())
+            }
+
+            fn merge_source_for_tx(&self, fork: &str, merge_t: i64) -> Result<Vec<MergeSourceRow>> {
+                let mut rows: Vec<MergeSourceRow> = self
+                    .$state()
+                    .merge_source
+                    .iter()
+                    .filter(|((_, mt, _, f, _), _)| *mt == merge_t && f == fork)
+                    .map(
+                        |((eid, merge_t, op, fork, child_eid), &(child_t, child_instant))| {
+                            MergeSourceRow {
+                                eid: *eid,
+                                merge_t: *merge_t,
+                                op: *op,
+                                fork: fork.clone(),
+                                child_eid: *child_eid,
+                                child_t,
+                                child_instant,
+                            }
+                        },
+                    )
+                    .collect();
+                rows.sort_by_key(|r| (r.op, r.eid, r.child_eid));
+                Ok(rows)
+            }
+
+            fn merge_source_all(&self) -> Result<Vec<MergeSourceRow>> {
+                Ok(self
+                    .$state()
+                    .merge_source
+                    .iter()
+                    .map(
+                        |((eid, merge_t, op, fork, child_eid), &(child_t, child_instant))| {
+                            MergeSourceRow {
+                                eid: *eid,
+                                merge_t: *merge_t,
+                                op: *op,
+                                fork: fork.clone(),
+                                child_eid: *child_eid,
+                                child_t,
+                                child_instant,
+                            }
+                        },
+                    )
+                    .collect())
+            }
+
+            fn rebase_map_get(&self, fork: &str, kind: MapKind, old_id: i64) -> Result<Option<i64>> {
+                Ok(self
+                    .$state()
+                    .rebase_map
+                    .get(&(fork.to_string(), kind, old_id))
+                    .copied())
+            }
+
+            fn rebase_map_all(&self) -> Result<Vec<RebaseMapRow>> {
+                Ok(self
+                    .$state()
+                    .rebase_map
+                    .iter()
+                    .map(|((f, kind, old_id), &new_id)| RebaseMapRow {
+                        fork: f.clone(),
+                        kind: *kind,
+                        old_id: *old_id,
+                        new_id,
+                    })
+                    .collect())
             }
 
             fn embeddings(
@@ -388,6 +540,48 @@ impl WriteStore for MemWriter {
 
     fn put_lineage(&mut self, role: Role, row: &LineageRow) -> Result<()> {
         self.state.lineage.insert(role.as_str(), row.clone());
+        Ok(())
+    }
+
+    fn insert_merge_map(&mut self, row: &MergeMapRow) -> Result<()> {
+        let k = (row.fork.clone(), row.kind, row.child_id);
+        if self.state.merge_map.contains_key(&k) {
+            return Err(duplicate("merge_map", format!("{k:?}")));
+        }
+        self.state.merge_map.insert(k, row.parent_id);
+        Ok(())
+    }
+
+    fn set_merge_cursor(&mut self, fork: &str, last_child_t: i64) -> Result<()> {
+        self.state
+            .merge_cursor
+            .insert(fork.to_string(), last_child_t);
+        Ok(())
+    }
+
+    fn insert_merge_source(&mut self, row: &MergeSourceRow) -> Result<()> {
+        let k = (
+            row.eid,
+            row.merge_t,
+            row.op,
+            row.fork.clone(),
+            row.child_eid,
+        );
+        if self.state.merge_source.contains_key(&k) {
+            return Err(duplicate("merge_source", format!("{k:?}")));
+        }
+        self.state
+            .merge_source
+            .insert(k, (row.child_t, row.child_instant));
+        Ok(())
+    }
+
+    fn insert_rebase_map(&mut self, row: &RebaseMapRow) -> Result<()> {
+        let k = (row.fork.clone(), row.kind, row.old_id);
+        if self.state.rebase_map.contains_key(&k) {
+            return Err(duplicate("rebase_map", format!("{k:?}")));
+        }
+        self.state.rebase_map.insert(k, row.new_id);
         Ok(())
     }
 

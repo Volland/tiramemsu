@@ -54,7 +54,10 @@ fn open_db(config: &Config, path: &Path) -> Result<Database, ToolError> {
     let p = path
         .to_str()
         .ok_or_else(|| ToolError::new("InvalidArgument", "the fork path is not UTF-8"))?;
-    Ok(Database::open(p, &json!({ "textIndex": config.text_index }))?)
+    Ok(Database::open(
+        p,
+        &json!({ "textIndex": config.text_index }),
+    )?)
 }
 
 impl Branches {
@@ -79,7 +82,7 @@ impl Branches {
         }
         Branches::list(db)?
             .into_iter()
-            .filter(|f| matches!(str_of(f, "state"), Some("active" | "merged")))
+            .filter(|f| matches!(str_of(f, "state"), Some("active" | "pending" | "merged")))
             .find(|f| str_of(f, "label") == Some(branch) || str_of(f, "uuid") == Some(branch))
             .ok_or_else(unknown)
     }
@@ -141,6 +144,7 @@ impl Branches {
             let since = match str_of(&f, "state") {
                 Some("discarded") => f.get("discardedAt").and_then(J::as_i64),
                 Some("expired") => f.get("expires").and_then(J::as_i64),
+                Some("rebased") => f.get("rebasedAt").and_then(J::as_i64),
                 _ => None,
             };
             let Some(since) = since else { continue };
@@ -170,13 +174,20 @@ fn check_keys(tool: &str, args: &J, allowed: &[&str]) -> Result<Map<String, J>, 
     let o = match args {
         J::Null => Map::new(),
         J::Object(o) => o.clone(),
-        _ => return Err(ToolError::new("InvalidArgument", "tool arguments must be an object")),
+        _ => {
+            return Err(ToolError::new(
+                "InvalidArgument",
+                "tool arguments must be an object",
+            ))
+        }
     };
     for k in o.keys() {
         if PATH_KEYS.contains(&k.as_str()) {
             return Err(ToolError::new(
                 "PathNotAllowed",
-                format!("argument {k:?} would select a file; forks live in the server's fork directory"),
+                format!(
+                    "argument {k:?} would select a file; forks live in the server's fork directory"
+                ),
             ));
         }
         if !allowed.contains(&k.as_str()) {
@@ -226,6 +237,38 @@ pub(crate) fn call(
             Some(e) => Err(e),
             None => discard(branches, db, config, args),
         },
+        "preview_merge_back" => preview_merge_back(db, config, args),
+        "merge_requests" => merge_requests(db, args),
+        "request_merge_back" => match read_only(name) {
+            Some(e) => Err(e),
+            None => request_merge_back(db, config, args),
+        },
+        "preview_rebase" => match read_only(name) {
+            Some(e) => Err(e),
+            None => preview_rebase(db, config, args),
+        },
+        "rebase" => match read_only(name) {
+            Some(e) => Err(e),
+            None => rebase(branches, db, config, args),
+        },
+        "merge_back" => {
+            if !config.allow_merge {
+                return None;
+            }
+            match read_only(name) {
+                Some(e) => Err(e),
+                None => merge_back(db, config, args),
+            }
+        }
+        "undo_merge_back" => {
+            if !config.allow_revert {
+                return None;
+            }
+            match read_only(name) {
+                Some(e) => Err(e),
+                None => undo_merge_back(db, args),
+            }
+        }
         _ => return None,
     })
 }
@@ -241,24 +284,36 @@ fn fork(branches: &Branches, db: &Database, config: &Config, args: &J) -> Result
     branches.prune(db, config)?;
     let live = Branches::list(db)?
         .iter()
-        .filter(|f| matches!(str_of(f, "state"), Some("active" | "expired")))
+        .filter(|f| matches!(str_of(f, "state"), Some("active" | "pending" | "expired")))
         .count();
     if live >= config.max_forks {
         return Err(ToolError::new(
             "ForkLimit",
-            format!("{live} forks are open and the limit is {}", config.max_forks),
+            format!(
+                "{live} forks are open and the limit is {}",
+                config.max_forks
+            ),
         ));
     }
     let ttl = match a.get("expiresInSeconds") {
         None | Some(J::Null) => config.fork_ttl_secs,
         Some(v) => v
             .as_u64()
-            .ok_or_else(|| ToolError::new("InvalidArgument", "expiresInSeconds must be a non-negative integer"))?
+            .ok_or_else(|| {
+                ToolError::new(
+                    "InvalidArgument",
+                    "expiresInSeconds must be a non-negative integer",
+                )
+            })?
             .min(config.fork_ttl_secs),
     };
     let dir = fork_dir(config);
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| ToolError::new("ForkFailed", format!("cannot create the fork directory: {e}")))?;
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        ToolError::new(
+            "ForkFailed",
+            format!("cannot create the fork directory: {e}"),
+        )
+    })?;
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -277,7 +332,10 @@ fn fork(branches: &Branches, db: &Database, config: &Config, args: &J) -> Result
     if let Err(e) = std::fs::rename(&staging, &final_path) {
         let _ = std::fs::remove_file(&staging);
         let _ = db.call("discardFork", &json!({ "uuid": uuid }));
-        return Err(ToolError::new("ForkFailed", format!("cannot place the fork: {e}")));
+        return Err(ToolError::new(
+            "ForkFailed",
+            format!("cannot place the fork: {e}"),
+        ));
     }
     Ok(json!({
         "uuid": uuid,
@@ -312,6 +370,237 @@ fn discard(branches: &Branches, db: &Database, config: &Config, args: &J) -> Res
     Ok(json!({ "uuid": uuid, "label": entry["label"], "state": "discarded" }))
 }
 
+const DEFAULT_REPORT_LIMIT: u64 = 50;
+
+fn parse_limit(a: &Map<String, J>) -> Result<u64, ToolError> {
+    match a.get("limit") {
+        None | Some(J::Null) => Ok(DEFAULT_REPORT_LIMIT),
+        Some(v) => v.as_u64().ok_or_else(|| {
+            ToolError::new("InvalidArgument", "limit must be a non-negative integer")
+        }),
+    }
+}
+
+fn resolve_branch_path(
+    db: &Database,
+    config: &Config,
+    branch: &str,
+) -> Result<(String, PathBuf), ToolError> {
+    let entry = Branches::resolve(db, branch)?;
+    let uuid = str_of(&entry, "uuid").unwrap_or_default().to_string();
+    let label = str_of(&entry, "label").map(str::to_string);
+    let path = file_of(config, label.as_deref(), &uuid);
+    if !path.is_file() {
+        return Err(ToolError::new(
+            "UnknownFork",
+            format!("the file of fork {branch:?} is not in the fork directory"),
+        ));
+    }
+    Ok((uuid, path))
+}
+
+fn server_policy_json(config: &Config) -> J {
+    match &config.merge_policy {
+        Some(J::Object(o)) => {
+            let mut m = o.clone();
+            if !m.contains_key("autoApply") {
+                m.insert("autoApply".into(), json!(config.allow_merge));
+            }
+            J::Object(m)
+        }
+        _ => json!({ "autoApply": config.allow_merge }),
+    }
+}
+
+// @tg: implements:: [[openspec:memory-merge-back#Agent-facing reports are bounded]]
+fn preview_merge_back(db: &Database, config: &Config, args: &J) -> Result<J, ToolError> {
+    let a = check_keys("preview_merge_back", args, &["branch", "through", "limit"])?;
+    let branch = a
+        .get("branch")
+        .and_then(J::as_str)
+        .ok_or_else(|| ToolError::new("InvalidArgument", "preview_merge_back needs a branch"))?;
+    let limit = parse_limit(&a)?;
+    let (_, path) = resolve_branch_path(db, config, branch)?;
+    let mut call = json!({
+        "path": path.display().to_string(),
+        "policy": server_policy_json(config),
+        "limit": limit,
+    });
+    if let Some(t) = a.get("through").filter(|v| !v.is_null()) {
+        call["through"] = t.clone();
+    }
+    Ok(db.call("previewMergeBack", &call)?)
+}
+
+fn merge_requests(db: &Database, args: &J) -> Result<J, ToolError> {
+    let a = check_keys("merge_requests", args, &["limit"])?;
+    let limit = parse_limit(&a)? as usize;
+    let all = match db.call("mergeRequests", &J::Null)? {
+        J::Array(v) => v,
+        _ => Vec::new(),
+    };
+    let total = all.len();
+    let bounded: Vec<J> = all.into_iter().take(limit).collect();
+    Ok(json!({ "requests": bounded, "total": total }))
+}
+
+fn request_merge_back(db: &Database, config: &Config, args: &J) -> Result<J, ToolError> {
+    let a = check_keys("request_merge_back", args, &["branch", "note"])?;
+    let branch = a
+        .get("branch")
+        .and_then(J::as_str)
+        .ok_or_else(|| ToolError::new("InvalidArgument", "request_merge_back needs a branch"))?;
+    let (_, path) = resolve_branch_path(db, config, branch)?;
+    let mut call = json!({
+        "path": path.display().to_string(),
+        "policy": server_policy_json(config),
+    });
+    if let Some(n) = a.get("note").filter(|v| !v.is_null()) {
+        call["note"] = n.clone();
+    }
+    Ok(db.call("requestMergeBack", &call)?)
+}
+
+// @tg: implements:: [[openspec:memory-merge-back#Agents apply merges only by opt-in]]
+// @tg: implements:: [[openspec:memory-merge-back#Agents cannot choose the policy]]
+fn merge_back(db: &Database, config: &Config, args: &J) -> Result<J, ToolError> {
+    let a = check_keys("merge_back", args, &["branch", "limit"])?;
+    let branch = a
+        .get("branch")
+        .and_then(J::as_str)
+        .ok_or_else(|| ToolError::new("InvalidArgument", "merge_back needs a branch"))?;
+    let limit = parse_limit(&a)?;
+    let (_, path) = resolve_branch_path(db, config, branch)?;
+    let policy = server_policy_json(config);
+    let rep = db.call(
+        "mergeBackIfClean",
+        &json!({
+            "path": path.display().to_string(),
+            "policy": policy,
+            "limit": limit,
+        }),
+    )?;
+    if rep.get("needsReview").and_then(J::as_bool) == Some(true) {
+        let _ = db.call(
+            "requestMergeBack",
+            &json!({ "path": path.display().to_string(), "policy": policy }),
+        )?;
+    }
+    Ok(rep)
+}
+
+fn undo_merge_back(db: &Database, args: &J) -> Result<J, ToolError> {
+    let a = check_keys(
+        "undo_merge_back",
+        args,
+        &["branch", "mergeT", "preview", "limit"],
+    )?;
+    let branch = a
+        .get("branch")
+        .and_then(J::as_str)
+        .ok_or_else(|| ToolError::new("InvalidArgument", "undo_merge_back needs a branch"))?;
+    let merge_t = a
+        .get("mergeT")
+        .and_then(J::as_u64)
+        .ok_or_else(|| ToolError::new("InvalidArgument", "undo_merge_back needs mergeT"))?;
+    let preview = a.get("preview").and_then(J::as_bool).unwrap_or(false);
+    let limit = parse_limit(&a)?;
+    let entry = Branches::list(db)?
+        .into_iter()
+        .find(|f| str_of(f, "label") == Some(branch) || str_of(f, "uuid") == Some(branch))
+        .ok_or_else(|| {
+            ToolError::new(
+                "UnknownFork",
+                format!("{branch:?} is not the label or UUID of a fork of this database"),
+            )
+        })?;
+    let uuid = str_of(&entry, "uuid").unwrap_or_default().to_string();
+    let op = if preview {
+        "previewUndoMergeBack"
+    } else {
+        "undoMergeBack"
+    };
+    Ok(db.call(
+        op,
+        &json!({ "fork": uuid, "mergeT": merge_t, "limit": limit }),
+    )?)
+}
+
+// @tg: implements:: [[openspec:memory-rebase#Agents rebase with fork permission]]
+fn preview_rebase(db: &Database, config: &Config, args: &J) -> Result<J, ToolError> {
+    let a = check_keys("preview_rebase", args, &["branch", "limit"])?;
+    let branch = a
+        .get("branch")
+        .and_then(J::as_str)
+        .ok_or_else(|| ToolError::new("InvalidArgument", "preview_rebase needs a branch"))?;
+    let limit = parse_limit(&a)?;
+    let (_, old_path) = resolve_branch_path(db, config, branch)?;
+    Ok(db.call(
+        "previewRebase",
+        &json!({ "oldPath": old_path.display().to_string(), "limit": limit }),
+    )?)
+}
+
+// @tg: implements:: [[openspec:memory-rebase#Agents rebase with fork permission]]
+fn rebase(branches: &Branches, db: &Database, config: &Config, args: &J) -> Result<J, ToolError> {
+    let a = check_keys("rebase", args, &["branch", "limit"])?;
+    let branch = a
+        .get("branch")
+        .and_then(J::as_str)
+        .ok_or_else(|| ToolError::new("InvalidArgument", "rebase needs a branch"))?;
+    let limit = parse_limit(&a)?;
+    branches.prune(db, config)?;
+    let entry = Branches::resolve(db, branch)?;
+    let old_uuid = str_of(&entry, "uuid").unwrap_or_default().to_string();
+    let label = str_of(&entry, "label").map(str::to_string);
+    let old_path = file_of(config, label.as_deref(), &old_uuid);
+    if !old_path.is_file() {
+        return Err(ToolError::new(
+            "UnknownFork",
+            format!("the file of fork {branch:?} is not in the fork directory"),
+        ));
+    }
+    let dir = fork_dir(config);
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        ToolError::new(
+            "ForkFailed",
+            format!("cannot create the fork directory: {e}"),
+        )
+    })?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let staging = dir.join(format!(".{nanos}.rebase"));
+    // Close cached handle to the old fork while rebasing (it stays untouched on disk).
+    branches.close(&old_uuid);
+    let mut rep = db.call(
+        "rebase",
+        &json!({
+            "oldPath": old_path.display().to_string(),
+            "dst": staging.display().to_string(),
+            "limit": limit,
+        }),
+    )?;
+    let new_uuid = str_of(&rep, "newFork").unwrap_or_default().to_string();
+    let final_path = file_of(config, label.as_deref(), &new_uuid);
+    if let Err(e) = std::fs::rename(&staging, &final_path) {
+        let _ = std::fs::remove_file(&staging);
+        let _ = db.call("discardFork", &json!({ "uuid": new_uuid }));
+        return Err(ToolError::new(
+            "ForkFailed",
+            format!("cannot place the rebased fork: {e}"),
+        ));
+    }
+    // Strip host filesystem path from MCP response.
+    if let J::Object(m) = &mut rep {
+        m.remove("path");
+        if let Some(l) = label {
+            m.insert("label".into(), json!(l));
+        }
+    }
+    Ok(rep)
+}
+
 /// The MCP definitions of the fork tools offered under `config`.
 pub(crate) fn definitions(config: &Config) -> Vec<J> {
     let tool = |name: &str, title: &str, description: &str, props: J, required: J, writes: bool| {
@@ -329,15 +618,40 @@ pub(crate) fn definitions(config: &Config) -> Vec<J> {
             },
         })
     };
-    let mut out = vec![tool(
-        "forks",
-        "List forks",
-        "List this memory's forks (branches) with label, state and expiry. Pass a label as \
-         `branch` to any other tool to work in that fork.",
-        json!({}),
-        json!([]),
-        false,
-    )];
+    let mut out = vec![
+        tool(
+            "forks",
+            "List forks",
+            "List this memory's forks (branches) with label, state and expiry. Pass a label as \
+             `branch` to any other tool to work in that fork.",
+            json!({}),
+            json!([]),
+            false,
+        ),
+        tool(
+            "preview_merge_back",
+            "Preview merge-back",
+            "Dry-run merging a branch back into the main memory. Reports bounded insertions, \
+             retractions, cascades, conflicts, review reasons, per-predicate/graph counts and a digest.",
+            json!({
+                "branch": { "type": "string", "description": "The fork's label or UUID." },
+                "through": { "type": "integer", "minimum": 0, "description": "Read the branch only up to this transaction." },
+                "limit": { "type": "integer", "minimum": 1, "description": "Maximum items per list in the report (default 50)." },
+            }),
+            json!(["branch"]),
+            false,
+        ),
+        tool(
+            "merge_requests",
+            "List merge requests",
+            "List pending merge-back requests waiting for review.",
+            json!({
+                "limit": { "type": "integer", "minimum": 1, "description": "Maximum requests to return (default 50)." },
+            }),
+            json!([]),
+            false,
+        ),
+    ];
     if !config.read_only {
         out.push(tool(
             "fork",
@@ -361,6 +675,69 @@ pub(crate) fn definitions(config: &Config) -> Vec<J> {
             json!(["branch"]),
             true,
         ));
+        out.push(tool(
+            "request_merge_back",
+            "Request merge-back",
+            "Record a merge-back request for a branch in lineage so a reviewer can inspect and approve it.",
+            json!({
+                "branch": { "type": "string", "description": "The fork's label or UUID." },
+                "note": { "type": "string", "description": "Optional note for the reviewer." },
+            }),
+            json!(["branch"]),
+            true,
+        ));
+        out.push(tool(
+            "preview_rebase",
+            "Preview rebase",
+            "Dry-run rebasing a branch onto the main memory's present state without writing any file or lineage.",
+            json!({
+                "branch": { "type": "string", "description": "The fork's label or UUID." },
+                "limit": { "type": "integer", "minimum": 1, "description": "Maximum items per list in the report (default 50)." },
+            }),
+            json!(["branch"]),
+            false,
+        ));
+        out.push(tool(
+            "rebase",
+            "Rebase branch",
+            "Rebase a branch onto the main memory's present state by re-forking and replaying its net change. \
+             Moves the branch label to the new fork; conflicts stay live in the branch to resolve.",
+            json!({
+                "branch": { "type": "string", "description": "The fork's label or UUID." },
+                "limit": { "type": "integer", "minimum": 1, "description": "Maximum items per list in the report (default 50)." },
+            }),
+            json!(["branch"]),
+            true,
+        ));
+        if config.allow_merge {
+            out.push(tool(
+                "merge_back",
+                "Merge branch back",
+                "Apply a branch's net change into the main memory when clean under the server's \
+                 merge policy; otherwise record a pending merge request and return `needsReview`.",
+                json!({
+                    "branch": { "type": "string", "description": "The fork's label or UUID." },
+                    "limit": { "type": "integer", "minimum": 1, "description": "Maximum items per list in the report (default 50)." },
+                }),
+                json!(["branch"]),
+                true,
+            ));
+        }
+        if config.allow_revert {
+            out.push(tool(
+                "undo_merge_back",
+                "Undo a merge-back",
+                "Undo one merge-back transaction (retract what it inserted, restore what it retracted).",
+                json!({
+                    "branch": { "type": "string", "description": "The fork's label or UUID." },
+                    "mergeT": { "type": "integer", "minimum": 1, "description": "Parent transaction number of the merge-back." },
+                    "preview": { "type": "boolean", "description": "Dry-run preview without committing." },
+                    "limit": { "type": "integer", "minimum": 1, "description": "Maximum items per list in the report (default 50)." },
+                }),
+                json!(["branch", "mergeT"]),
+                true,
+            ));
+        }
     }
     out
 }

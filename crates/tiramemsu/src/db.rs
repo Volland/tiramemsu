@@ -168,8 +168,7 @@ impl OpenOptions {
 
 impl Default for OpenOptions {
     fn default() -> Self {
-        let readers = std::thread::available_parallelism()
-            .map_or(4, |n| n.get().clamp(4, 8));
+        let readers = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(4, 8));
         OpenOptions {
             readers,
             clock: Arc::new(SystemClock),

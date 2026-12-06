@@ -10,7 +10,9 @@ use std::cell::RefCell;
 
 use crate::error::{Error, Result};
 use crate::exec::{Executor, SqlValue};
-use crate::lineage::{LineageRow, Role};
+use crate::lineage::{
+    LineageRow, MapKind, MergeMapRow, MergeSourceOp, MergeSourceRow, RebaseMapRow, Role,
+};
 use crate::report::RetKind;
 use crate::store::{
     EmbeddingRow, Pattern, ReadStore, RowIter, Scope, StmtRow, TermRow, TextDoc, VolatileRow,
@@ -324,6 +326,106 @@ impl ReadStore for SqlStore<'_> {
         }))
     }
 
+    fn merge_map_get(&self, fork: &str, kind: MapKind, child_id: i64) -> Result<Option<i64>> {
+        let rows = self.rows(
+            "SELECT parent_id FROM merge_map WHERE fork = ?1 AND kind = ?2 AND child_id = ?3",
+            &[
+                SqlValue::from(fork),
+                SqlValue::Integer(kind.as_i64()),
+                SqlValue::Integer(child_id),
+            ],
+        )?;
+        Ok(rows.first().and_then(|r| r[0].as_i64()))
+    }
+
+    fn merge_map_for_fork(&self, fork: &str) -> Result<Vec<MergeMapRow>> {
+        let rows = self.rows(
+            "SELECT fork, kind, child_id, parent_id FROM merge_map \
+             WHERE fork = ?1 ORDER BY kind, child_id",
+            &[SqlValue::from(fork)],
+        )?;
+        rows.iter().map(|r| merge_map_of(r)).collect()
+    }
+
+    fn merge_map_all(&self) -> Result<Vec<MergeMapRow>> {
+        let rows = self.rows(
+            "SELECT fork, kind, child_id, parent_id FROM merge_map ORDER BY fork, kind, child_id",
+            &[],
+        )?;
+        rows.iter().map(|r| merge_map_of(r)).collect()
+    }
+
+    fn merge_cursor(&self, fork: &str) -> Result<Option<i64>> {
+        let rows = self.rows(
+            "SELECT last_child_t FROM merge_cursor WHERE fork = ?1",
+            &[SqlValue::from(fork)],
+        )?;
+        Ok(rows.first().and_then(|r| r[0].as_i64()))
+    }
+
+    fn merge_cursor_all(&self) -> Result<Vec<(String, i64)>> {
+        let rows = self.rows(
+            "SELECT fork, last_child_t FROM merge_cursor ORDER BY fork",
+            &[],
+        )?;
+        Ok(rows
+            .iter()
+            .map(|r| {
+                (
+                    r[0].as_str().unwrap_or_default().to_string(),
+                    r[1].as_i64().unwrap_or(0),
+                )
+            })
+            .collect())
+    }
+
+    fn merge_source_for_eid(&self, eid: i64) -> Result<Vec<MergeSourceRow>> {
+        let rows = self.rows(
+            "SELECT eid, merge_t, op, fork, child_eid, child_t, child_instant FROM merge_source \
+             WHERE eid = ?1 ORDER BY merge_t, op, fork, child_eid",
+            &[SqlValue::Integer(eid)],
+        )?;
+        rows.iter().map(|r| merge_source_of(r)).collect()
+    }
+
+    fn merge_source_for_tx(&self, fork: &str, merge_t: i64) -> Result<Vec<MergeSourceRow>> {
+        let rows = self.rows(
+            "SELECT eid, merge_t, op, fork, child_eid, child_t, child_instant FROM merge_source \
+             WHERE fork = ?1 AND merge_t = ?2 ORDER BY op, eid, child_eid",
+            &[SqlValue::from(fork), SqlValue::Integer(merge_t)],
+        )?;
+        rows.iter().map(|r| merge_source_of(r)).collect()
+    }
+
+    fn merge_source_all(&self) -> Result<Vec<MergeSourceRow>> {
+        let rows = self.rows(
+            "SELECT eid, merge_t, op, fork, child_eid, child_t, child_instant FROM merge_source \
+             ORDER BY eid, merge_t, op, fork, child_eid",
+            &[],
+        )?;
+        rows.iter().map(|r| merge_source_of(r)).collect()
+    }
+
+    fn rebase_map_get(&self, fork: &str, kind: MapKind, old_id: i64) -> Result<Option<i64>> {
+        let rows = self.rows(
+            "SELECT new_id FROM rebase_map WHERE fork = ?1 AND kind = ?2 AND old_id = ?3",
+            &[
+                SqlValue::from(fork),
+                SqlValue::Integer(kind.as_i64()),
+                SqlValue::Integer(old_id),
+            ],
+        )?;
+        Ok(rows.first().and_then(|r| r[0].as_i64()))
+    }
+
+    fn rebase_map_all(&self) -> Result<Vec<RebaseMapRow>> {
+        let rows = self.rows(
+            "SELECT fork, kind, old_id, new_id FROM rebase_map ORDER BY fork, kind, old_id",
+            &[],
+        )?;
+        rows.iter().map(|r| rebase_map_of(r)).collect()
+    }
+
     fn text_doc(&self, _value: i64) -> Result<Option<TextDoc>> {
         Ok(None)
     }
@@ -474,6 +576,57 @@ impl WriteStore for SqlStore<'_> {
         Ok(())
     }
 
+    fn insert_merge_map(&mut self, row: &MergeMapRow) -> Result<()> {
+        self.execute(
+            "INSERT INTO merge_map(fork, kind, child_id, parent_id) VALUES (?1, ?2, ?3, ?4)",
+            &[
+                SqlValue::from(row.fork.as_str()),
+                SqlValue::Integer(row.kind.as_i64()),
+                SqlValue::Integer(row.child_id),
+                SqlValue::Integer(row.parent_id),
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn set_merge_cursor(&mut self, fork: &str, last_child_t: i64) -> Result<()> {
+        self.execute(
+            "INSERT OR REPLACE INTO merge_cursor(fork, last_child_t) VALUES (?1, ?2)",
+            &[SqlValue::from(fork), SqlValue::Integer(last_child_t)],
+        )?;
+        Ok(())
+    }
+
+    fn insert_merge_source(&mut self, row: &MergeSourceRow) -> Result<()> {
+        self.execute(
+            "INSERT INTO merge_source(eid, merge_t, op, fork, child_eid, child_t, child_instant) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            &[
+                SqlValue::Integer(row.eid),
+                SqlValue::Integer(row.merge_t),
+                SqlValue::Integer(row.op.as_i64()),
+                SqlValue::from(row.fork.as_str()),
+                SqlValue::Integer(row.child_eid),
+                SqlValue::Integer(row.child_t),
+                SqlValue::Integer(row.child_instant),
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn insert_rebase_map(&mut self, row: &RebaseMapRow) -> Result<()> {
+        self.execute(
+            "INSERT INTO rebase_map(fork, kind, old_id, new_id) VALUES (?1, ?2, ?3, ?4)",
+            &[
+                SqlValue::from(row.fork.as_str()),
+                SqlValue::Integer(row.kind.as_i64()),
+                SqlValue::Integer(row.old_id),
+                SqlValue::Integer(row.new_id),
+            ],
+        )?;
+        Ok(())
+    }
+
     fn text_insert(
         &mut self,
         _value: i64,
@@ -486,6 +639,42 @@ impl WriteStore for SqlStore<'_> {
     fn text_clear(&mut self) -> Result<()> {
         Ok(())
     }
+}
+
+fn merge_map_of(r: &[SqlValue]) -> Result<MergeMapRow> {
+    let kind = MapKind::from_i64(r[1].as_i64().unwrap_or(-1))
+        .ok_or_else(|| Error::storage("merge_map: unknown kind"))?;
+    Ok(MergeMapRow {
+        fork: r[0].as_str().unwrap_or_default().to_string(),
+        kind,
+        child_id: r[2].as_i64().unwrap_or(0),
+        parent_id: r[3].as_i64().unwrap_or(0),
+    })
+}
+
+fn merge_source_of(r: &[SqlValue]) -> Result<MergeSourceRow> {
+    let op = MergeSourceOp::from_i64(r[2].as_i64().unwrap_or(-1))
+        .ok_or_else(|| Error::storage("merge_source: unknown op"))?;
+    Ok(MergeSourceRow {
+        eid: r[0].as_i64().unwrap_or(0),
+        merge_t: r[1].as_i64().unwrap_or(0),
+        op,
+        fork: r[3].as_str().unwrap_or_default().to_string(),
+        child_eid: r[4].as_i64().unwrap_or(0),
+        child_t: r[5].as_i64().unwrap_or(0),
+        child_instant: r[6].as_i64().unwrap_or(0),
+    })
+}
+
+fn rebase_map_of(r: &[SqlValue]) -> Result<RebaseMapRow> {
+    let kind = MapKind::from_i64(r[1].as_i64().unwrap_or(-1))
+        .ok_or_else(|| Error::storage("rebase_map: unknown kind"))?;
+    Ok(RebaseMapRow {
+        fork: r[0].as_str().unwrap_or_default().to_string(),
+        kind,
+        old_id: r[2].as_i64().unwrap_or(0),
+        new_id: r[3].as_i64().unwrap_or(0),
+    })
 }
 
 impl Drop for SqlStore<'_> {

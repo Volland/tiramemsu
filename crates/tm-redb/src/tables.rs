@@ -1,8 +1,8 @@
-//! The redb tables of layout 2 and the permutations over them.
+//! The redb tables of layout 3 and the permutations over them.
 
 use redb::TableDefinition;
 
-/// Engine marker and layout version (`engine = "tiramemsu"`, `layout = "2"`).
+/// Engine marker and layout version (`engine = "tiramemsu"`, `layout = "3"`).
 pub const INFO: TableDefinition<&str, &str> = TableDefinition::new("info");
 /// The engine counters and format keys of the `meta` table.
 pub const META: TableDefinition<&str, i64> = TableDefinition::new("meta");
@@ -31,6 +31,18 @@ pub const EMBEDDING: TableDefinition<&[u8], &[u8]> = TableDefinition::new("embed
 /// Role (`self`, `parent`) → encoded [`tm_core::LineageRow`]: the file's UUID and,
 /// in a fork, the parent record. Layout 2.
 pub const LINEAGE: TableDefinition<&str, &[u8]> = TableDefinition::new("lineage");
+/// `fork 0x00 kind enc(child_id)` → `parent_id` (append-only). Layout 3.
+pub const MERGE_MAP: TableDefinition<&[u8], i64> = TableDefinition::new("merge_map");
+/// `fork` → `last_child_t`. Layout 3.
+pub const MERGE_CURSOR: TableDefinition<&str, i64> = TableDefinition::new("merge_cursor");
+/// `enc(eid) enc(merge_t) op fork 0x00 enc(child_eid)` → `enc(child_t) enc(child_instant)`. Layout 3.
+pub const MERGE_SOURCE: TableDefinition<&[u8], &'static [u8; 16]> =
+    TableDefinition::new("merge_source");
+/// `fork 0x00 enc(merge_t) op enc(eid) enc(child_eid)` → `enc(child_t) enc(child_instant)`. Layout 3.
+pub const MERGE_SOURCE_TX: TableDefinition<&[u8], &'static [u8; 16]> =
+    TableDefinition::new("merge_source_tx");
+/// `fork 0x00 kind enc(old_id)` → `new_id` (append-only). Layout 3.
+pub const REBASE_MAP: TableDefinition<&[u8], i64> = TableDefinition::new("rebase_map");
 /// Indexed string value → token count and language.
 pub const TEXT_DOC: TableDefinition<i64, &[u8]> = TableDefinition::new("text_doc");
 /// Token → number of indexed values holding it.

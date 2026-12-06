@@ -13,7 +13,9 @@
 use std::ops::ControlFlow;
 
 use crate::term::TermKey;
-use crate::{Error, LineageRow, Result, RetKind, Role};
+use crate::{
+    Error, LineageRow, MapKind, MergeMapRow, MergeSourceRow, RebaseMapRow, Result, RetKind, Role,
+};
 
 /// One statement row: the content of the `triple` table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -294,6 +296,62 @@ pub trait ReadStore {
     /// parent record ([`crate::lineage`]).
     fn lineage(&self, role: Role) -> Result<Option<LineageRow>>;
 
+    /// Parent id mapped for `(fork, kind, child_id)` in `merge_map`, if any.
+    fn merge_map_get(&self, fork: &str, kind: MapKind, child_id: i64) -> Result<Option<i64>> {
+        let _ = (fork, kind, child_id);
+        Ok(None)
+    }
+
+    /// All `merge_map` rows for `fork`, ordered by `(kind, child_id)`.
+    fn merge_map_for_fork(&self, fork: &str) -> Result<Vec<MergeMapRow>> {
+        let _ = fork;
+        Ok(Vec::new())
+    }
+
+    /// Every row of `merge_map`, ordered by `(fork, kind, child_id)`.
+    fn merge_map_all(&self) -> Result<Vec<MergeMapRow>> {
+        Ok(Vec::new())
+    }
+
+    /// The last child transaction merged into this parent for `fork`.
+    fn merge_cursor(&self, fork: &str) -> Result<Option<i64>> {
+        let _ = fork;
+        Ok(None)
+    }
+
+    /// Every row of `merge_cursor`, ordered by `fork`.
+    fn merge_cursor_all(&self) -> Result<Vec<(String, i64)>> {
+        Ok(Vec::new())
+    }
+
+    /// All `merge_source` rows for parent statement `eid`, ordered by `(merge_t, op, fork, child_eid)`.
+    fn merge_source_for_eid(&self, eid: i64) -> Result<Vec<MergeSourceRow>> {
+        let _ = eid;
+        Ok(Vec::new())
+    }
+
+    /// All `merge_source` rows for merge transaction `(fork, merge_t)`, ordered by `(op, eid, child_eid)`.
+    fn merge_source_for_tx(&self, fork: &str, merge_t: i64) -> Result<Vec<MergeSourceRow>> {
+        let _ = (fork, merge_t);
+        Ok(Vec::new())
+    }
+
+    /// Every row of `merge_source`, ordered by `(eid, merge_t, op, fork, child_eid)`.
+    fn merge_source_all(&self) -> Result<Vec<MergeSourceRow>> {
+        Ok(Vec::new())
+    }
+
+    /// New id mapped for `(fork, kind, old_id)` in `rebase_map`, if any.
+    fn rebase_map_get(&self, fork: &str, kind: MapKind, old_id: i64) -> Result<Option<i64>> {
+        let _ = (fork, kind, old_id);
+        Ok(None)
+    }
+
+    /// Every row of `rebase_map`, ordered by `(fork, kind, old_id)`.
+    fn rebase_map_all(&self) -> Result<Vec<RebaseMapRow>> {
+        Ok(Vec::new())
+    }
+
     /// Every embedding of `model`, in eid order.
     fn embeddings(&self, model: i64)
         -> Result<Box<dyn Iterator<Item = Result<EmbeddingRow>> + '_>>;
@@ -363,6 +421,30 @@ pub trait WriteStore: ReadStore {
     /// clone's identity once).
     fn put_lineage(&mut self, role: Role, row: &LineageRow) -> Result<()>;
 
+    /// Appends one row to `merge_map`. Fails if `(fork, kind, child_id)` already exists.
+    fn insert_merge_map(&mut self, row: &MergeMapRow) -> Result<()> {
+        let _ = row;
+        Ok(())
+    }
+
+    /// Updates `merge_cursor` for `fork` to `last_child_t`.
+    fn set_merge_cursor(&mut self, fork: &str, last_child_t: i64) -> Result<()> {
+        let _ = (fork, last_child_t);
+        Ok(())
+    }
+
+    /// Appends one row to `merge_source`. Fails if the primary key already exists.
+    fn insert_merge_source(&mut self, row: &MergeSourceRow) -> Result<()> {
+        let _ = row;
+        Ok(())
+    }
+
+    /// Appends one row to `rebase_map`. Fails if `(fork, kind, old_id)` already exists.
+    fn insert_rebase_map(&mut self, row: &RebaseMapRow) -> Result<()> {
+        let _ = row;
+        Ok(())
+    }
+
     /// Indexes string value `value` with its tokens and their positions. Returns
     /// false (and changes nothing) when the value is already indexed.
     fn text_insert(
@@ -396,10 +478,7 @@ pub trait Backend: Send + Sync {
     /// Runs `f` inside a scoped write transaction, committing when `f` returns
     /// `Ok(true)` and aborting when `f` returns `Ok(false)` or `Err`. Backends
     /// may hold stack-borrowed table handles for the entire session.
-    fn write_with(
-        &self,
-        f: &mut dyn FnMut(&mut dyn WriteStore) -> Result<bool>,
-    ) -> Result<()> {
+    fn write_with(&self, f: &mut dyn FnMut(&mut dyn WriteStore) -> Result<bool>) -> Result<()> {
         let mut w = self.write()?;
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut *w)));
         match res {

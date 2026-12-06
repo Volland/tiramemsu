@@ -37,6 +37,53 @@ impl Tx<'_> {
         Ok(self.derive_links(s, p, o, valid, support)?.0)
     }
 
+    /// Merges a derived statement through `derive` without cardinality
+    /// replacement: reuses an existing live derivation with the exact same
+    /// support set, otherwise inserts without replacing `sys:one` siblings.
+    #[doc(hidden)]
+    pub fn derive_merged(
+        &mut self,
+        s: impl IntoObject,
+        p: impl IntoObject,
+        o: impl IntoObject,
+        valid: Valid,
+        support: &[Eid],
+    ) -> Result<Asserted> {
+        let (s, p, o) = (
+            s.into_object(self)?,
+            p.into_object(self)?,
+            o.into_object(self)?,
+        );
+        let support = self.check_support(support)?;
+        valid.check()?;
+        let candidates: Vec<Eid> = self
+            .live_rows(Some(s), Some(p), Some(o))?
+            .into_iter()
+            .filter(|r| {
+                Valid {
+                    from: r.v_from,
+                    to: r.v_to,
+                }
+                .overlaps(&valid)
+            })
+            .filter_map(|r| Eid::from_oid(ObjectId::from_raw(r.eid)))
+            .collect();
+        for d in candidates {
+            if self.support_set(d)? == support {
+                self.existing.push(d);
+                return Ok(Asserted::Existing(d));
+            }
+        }
+        let d = self
+            .write_no_cardinality(s, p, o, valid, false, false)?
+            .eid();
+        let df = self.sys(vocab::SYS_DERIVED_FROM)?;
+        for e in &support {
+            self.write_no_cardinality(d.oid(), df, e.oid(), Valid::ALWAYS, true, false)?;
+        }
+        Ok(Asserted::New(d))
+    }
+
     /// The node of a live key `(n p o)` derived from exactly `support`, or a new
     /// node whose key is written through [`Tx::derive`] (see
     /// `tm_core::Tx::upsert_derived`).

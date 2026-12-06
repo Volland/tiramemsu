@@ -389,16 +389,24 @@ impl NeighbourFetch for StoreFetch<'_> {
             match (&letter.fetch, letter.dir) {
                 (Fetch::Dead, _) => {}
                 (Fetch::Pred { p, .. }, Dir::Out) => {
-                    view.scan_each(store, Pattern::new(Some(n), Some(p.raw()), None), &mut |r| {
-                        self.push_nb(letter, virt, r.s, r.eid, r.o, r, &mut out)?;
-                        Ok(ControlFlow::Continue(()))
-                    })?;
+                    view.scan_each(
+                        store,
+                        Pattern::new(Some(n), Some(p.raw()), None),
+                        &mut |r| {
+                            self.push_nb(letter, virt, r.s, r.eid, r.o, r, &mut out)?;
+                            Ok(ControlFlow::Continue(()))
+                        },
+                    )?;
                 }
                 (Fetch::Pred { p, .. }, Dir::In) => {
-                    view.scan_each(store, Pattern::new(None, Some(p.raw()), Some(n)), &mut |r| {
-                        self.push_nb(letter, virt, r.o, r.eid, r.s, r, &mut out)?;
-                        Ok(ControlFlow::Continue(()))
-                    })?;
+                    view.scan_each(
+                        store,
+                        Pattern::new(None, Some(p.raw()), Some(n)),
+                        &mut |r| {
+                            self.push_nb(letter, virt, r.o, r.eid, r.s, r, &mut out)?;
+                            Ok(ControlFlow::Continue(()))
+                        },
+                    )?;
                 }
                 (Fetch::Other { .. }, Dir::Out) => {
                     view.scan_each(store, Pattern::new(Some(n), None, None), &mut |r| {
@@ -615,13 +623,6 @@ pub fn eval(ex: &Exec<'_>, p: &PPath, acc: &Rel) -> Result<Rel> {
             }
         }
     }
-    ex.note_with(|| {
-        format!(
-            "path {} ({:?}, {} rows)",
-            p.text,
-            mode,
-            out.rows.len()
-        )
-    });
+    ex.note_with(|| format!("path {} ({:?}, {} rows)", p.text, mode, out.rows.len()));
     Ok(out)
 }

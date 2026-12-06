@@ -18,7 +18,7 @@
 <h1>Branches for agent memory: fork, review, merge back</h1>
 <p class="meta">Tiramemsu articles · 4 December 2026 · design for review</p>
 
-<div class="note"><strong>Not built yet.</strong> This page describes a design we have written down but not implemented, so that it can be criticised while changing it is still cheap. Nothing here is available in a release. The specifications are four OpenSpec changes in the repository, and the decisions are D61–D77 in <a href="https://github.com/Volland/tiramemsu/blob/main/lat.md/branching.md"><code>lat.md/branching.md</code></a>. If you see a hole, please <a href="https://github.com/Volland/tiramemsu/issues">open an issue</a>. The last section lists the questions we most want answered.</div>
+<div class="note"><strong>Updated (5 December 2026).</strong> This was the design review before code. Forking (<code>add-memory-fork</code>), squash merge-back (<code>add-memory-merge-back</code>) and rebase (<code>add-memory-rebase</code>) are now built in the repository on both SQLite and redb (see <a href="forking-and-merging.html">Forking and merging agent memory</a> for measured numbers); peer sync (<code>add-memory-merge</code>) and cross-fork erasure remain planned. The decisions are D61–D88 in <a href="https://github.com/Volland/tiramemsu/blob/main/lat.md/branching.md"><code>lat.md/branching.md</code></a>.</div>
 
 <div class="note"><strong>Updated after the first feedback.</strong> The first version had no rebase: a long-running fork could not catch up with its parent. <a href="#rebase">Section 7</a> adds it, as decisions D75–D77 and the change <code>add-memory-rebase</code>.</div>
 

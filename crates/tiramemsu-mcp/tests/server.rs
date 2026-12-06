@@ -123,8 +123,8 @@ fn read_only_refuses_writes_before_a_transaction() {
     if cfg!(feature = "elpi") {
         expected.extend(["elpi_query", "elpi_check"]);
     }
-    // the fork listing is a read (OpenSpec change `add-memory-fork`)
-    expected.push("forks");
+    // the fork and merge-back read surfaces (OpenSpec `add-memory-fork`, `add-memory-merge-back`)
+    expected.extend(["forks", "preview_merge_back", "merge_requests"]);
     assert_eq!(names, expected);
     for name in ["save_answer", "check_answers", "refresh_answer"] {
         assert_eq!(tool_error(&rpc_call(&mut ro, name, json!({}))), "ReadOnly");
@@ -534,8 +534,11 @@ fn protocol_handshake_and_errors() {
     assert_eq!(
         r["result"]["tools"].as_array().unwrap().len(),
         // + checkpoint, checkpoints and diff (`revert` needs --allow-revert),
-        // + forks, fork and discard_fork
-        26 + n3_tools + datalog_tools + elpi_tools
+        // + forks, fork, discard_fork,
+        // + preview_merge_back, merge_requests, request_merge_back,
+        // + preview_rebase, rebase
+        // (`merge_back` needs --allow-merge, `undo_merge_back` needs --allow-revert)
+        31 + n3_tools + datalog_tools + elpi_tools
     );
     // protocol errors
     let code = |r: Option<J>| r.unwrap()["error"]["code"].as_i64().unwrap();
@@ -1537,7 +1540,9 @@ fn assert_knows(server: &Server, who: &str, branch: Option<&str>) -> J {
 }
 
 fn forked(server: &Server, label: &str) -> J {
-    server.call_tool("fork", &json!({ "label": label })).unwrap()
+    server
+        .call_tool("fork", &json!({ "label": label }))
+        .unwrap()
 }
 
 // @tg: verifies:: [[openspec:memory-fork#Agents work in a branch through the server#Write in the branch, not in the parent]] {level: integration}
@@ -1583,7 +1588,9 @@ fn a_branch_is_never_a_path() {
         assert_eq!(e.code, "UnknownFork", "{b:?}");
     }
     assert!(!other.exists());
-    let e = server.call_tool("fork", &json!({ "label": "x", "path": "/tmp/x.tm" })).unwrap_err();
+    let e = server
+        .call_tool("fork", &json!({ "label": "x", "path": "/tmp/x.tm" }))
+        .unwrap_err();
     assert_eq!(e.code, "PathNotAllowed");
 }
 
@@ -1598,14 +1605,23 @@ fn a_read_only_server_refuses_fork_and_branch_writes() {
     let mut c = config(&dir);
     c.read_only = true;
     let server = Server::open(c).unwrap();
-    let e = server.call_tool("fork", &json!({ "label": "b" })).unwrap_err();
+    let e = server
+        .call_tool("fork", &json!({ "label": "b" }))
+        .unwrap_err();
     assert_eq!(e.code, "ReadOnly");
     let e = server
-        .call_tool("assert", &json!({ "s": v("a"), "p": v("p"), "o": v("b"), "branch": "plan-a" }))
+        .call_tool(
+            "assert",
+            &json!({ "s": v("a"), "p": v("p"), "o": v("b"), "branch": "plan-a" }),
+        )
         .unwrap_err();
     assert_eq!(e.code, "ReadOnly");
     assert!(server.call_tool("forks", &J::Null).is_ok());
-    assert!(!dir.path().join("forks").read_dir().unwrap().any(|f| f.unwrap().file_name().to_string_lossy().starts_with('.')));
+    assert!(!dir.path().join("forks").read_dir().unwrap().any(|f| f
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with('.')));
 }
 
 // @tg: verifies:: [[openspec:memory-fork#Agent forks are bounded and reclaimed#Limit reached]] {level: integration}
@@ -1618,7 +1634,9 @@ fn the_fork_limit_refuses_one_more_and_creates_no_file() {
     forked(&server, "a");
     forked(&server, "b");
     let before = dir.path().join("forks").read_dir().unwrap().count();
-    let e = server.call_tool("fork", &json!({ "label": "c" })).unwrap_err();
+    let e = server
+        .call_tool("fork", &json!({ "label": "c" }))
+        .unwrap_err();
     assert_eq!(e.code, "ForkLimit");
     assert_eq!(dir.path().join("forks").read_dir().unwrap().count(), before);
 }
@@ -1631,14 +1649,19 @@ fn a_discarded_fork_frees_a_slot_and_keeps_its_file_for_the_grace_period() {
     c.max_forks = 1;
     let server = Server::open(c).unwrap();
     forked(&server, "a");
-    server.call_tool("discard_fork", &json!({ "branch": "a" })).unwrap();
+    server
+        .call_tool("discard_fork", &json!({ "branch": "a" }))
+        .unwrap();
     let list = server.call_tool("forks", &J::Null).unwrap();
     assert_eq!(list["forks"][0]["state"], "discarded");
     forked(&server, "b");
     let files = dir.path().join("forks").read_dir().unwrap().count();
     assert_eq!(files, 2, "the discarded fork's file is still there");
     let e = server
-        .call_tool("query", &json!({ "language": "sparql", "text": "SELECT * WHERE { ?s ?p ?o }", "branch": "a" }))
+        .call_tool(
+            "query",
+            &json!({ "language": "sparql", "text": "SELECT * WHERE { ?s ?p ?o }", "branch": "a" }),
+        )
         .unwrap_err();
     assert_eq!(e.code, "UnknownFork", "a discarded fork is not live");
 }
@@ -1651,10 +1674,15 @@ fn an_agent_cannot_ask_for_a_longer_life_than_the_server_allows() {
     c.fork_ttl_secs = 7 * 86_400;
     let server = Server::open(c).unwrap();
     let r = server
-        .call_tool("fork", &json!({ "label": "long", "expiresInSeconds": 30 * 86_400 }))
+        .call_tool(
+            "fork",
+            &json!({ "label": "long", "expiresInSeconds": 30 * 86_400 }),
+        )
         .unwrap();
     assert_eq!(r["ttlSeconds"], 7 * 86_400);
-    let r = server.call_tool("fork", &json!({ "label": "short", "expiresInSeconds": 60 })).unwrap();
+    let r = server
+        .call_tool("fork", &json!({ "label": "short", "expiresInSeconds": 60 }))
+        .unwrap();
     assert_eq!(r["ttlSeconds"], 60);
 }
 
@@ -1669,7 +1697,9 @@ fn pruning_deletes_only_this_parents_expired_fork_files() {
         let server = Server::open(c.clone()).unwrap();
         forked(&server, "gone");
         forked(&server, "kept");
-        server.call_tool("discard_fork", &json!({ "branch": "gone" })).unwrap();
+        server
+            .call_tool("discard_fork", &json!({ "branch": "gone" }))
+            .unwrap();
     }
     let stranger = dir.path().join("forks").join("stranger-00000000.tm");
     std::fs::write(&stranger, b"not ours").unwrap();
@@ -1685,5 +1715,285 @@ fn pruning_deletes_only_this_parents_expired_fork_files() {
     assert!(!names.iter().any(|n| n.starts_with("gone-")), "{names:?}");
     assert!(names.iter().any(|n| n.starts_with("kept-")), "{names:?}");
     assert!(stranger.exists());
-    assert_eq!(server.call_tool("forks", &J::Null).unwrap()["forks"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        server.call_tool("forks", &J::Null).unwrap()["forks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+// =========================================================================
+// Merge-back MCP tools (OpenSpec `add-memory-merge-back`)
+// =========================================================================
+
+// @tg: verifies:: [[openspec:memory-merge-back#Agents apply merges only by opt-in#Default server]] {level: integration}
+#[test]
+fn mcp_default_server_hides_merge_back_and_lists_preview_and_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = open(&dir);
+    let names: Vec<String> = server
+        .tools()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(!names.iter().any(|n| n == "merge_back"));
+    assert!(!names.iter().any(|n| n == "undo_merge_back"));
+    assert!(names.iter().any(|n| n == "preview_merge_back"));
+    assert!(names.iter().any(|n| n == "merge_requests"));
+    assert!(names.iter().any(|n| n == "request_merge_back"));
+    let e = server
+        .call_tool("merge_back", &json!({ "branch": "x" }))
+        .unwrap_err();
+    assert_eq!(e.code, "UnknownTool");
+
+    // Read-only mode refuses merge_back even with --allow-merge
+    let mut c = config(&dir);
+    c.allow_merge = true;
+    c.read_only = true;
+    let ro = Server::open(c).unwrap();
+    let ro_names: Vec<String> = ro
+        .tools()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(!ro_names.iter().any(|n| n == "merge_back"));
+    assert!(!ro_names.iter().any(|n| n == "request_merge_back"));
+    assert_eq!(
+        ro.call_tool("merge_back", &json!({ "branch": "x" }))
+            .unwrap_err()
+            .code,
+        "ReadOnly"
+    );
+}
+
+// @tg: verifies:: [[openspec:memory-merge-back#Agents apply merges only by opt-in#Not clean becomes a request]] {level: integration}
+#[test]
+fn mcp_merge_back_not_clean_becomes_pending_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = config(&dir);
+    c.allow_merge = true;
+    c.allow_revert = true;
+    let server = Server::open(c).unwrap();
+    // Mark v:age as single-valued (`sys:one`) so concurrent different values conflict.
+    server
+        .call_tool(
+            "assert",
+            &json!({
+                "s": v("age"),
+                "p": { "iri": "urn:tiramemsu:sys:cardinality" },
+                "o": { "iri": "urn:tiramemsu:sys:one" }
+            }),
+        )
+        .unwrap();
+    forked(&server, "work");
+    // Parent sets age=30, child sets age=31.
+    server
+        .call_tool(
+            "assert",
+            &json!({ "s": v("alice"), "p": v("age"), "o": 30 }),
+        )
+        .unwrap();
+    server
+        .call_tool(
+            "assert",
+            &json!({ "s": v("alice"), "p": v("age"), "o": 31, "branch": "work" }),
+        )
+        .unwrap();
+
+    let rep = server
+        .call_tool("merge_back", &json!({ "branch": "work" }))
+        .unwrap();
+    assert_eq!(rep["applied"], false, "{rep}");
+    assert_eq!(rep["needsReview"], true, "{rep}");
+    assert!(
+        !rep["reviewReasons"].as_array().unwrap().is_empty(),
+        "expected review reasons: {rep}"
+    );
+    // Parent still only has age=30 (nothing merged).
+    let q = server
+        .call_tool(
+            "query",
+            &json!({
+                "language": "sparql",
+                "text": "SELECT ?o WHERE { v:alice v:age ?o }"
+            }),
+        )
+        .unwrap();
+    assert_eq!(q["result"]["rows"].as_array().unwrap().len(), 1);
+    // Fork is listed as pending and merge_requests shows it.
+    let forks = server.call_tool("forks", &J::Null).unwrap();
+    assert_eq!(forks["forks"][0]["state"], "pending");
+    let reqs = server.call_tool("merge_requests", &J::Null).unwrap();
+    assert_eq!(reqs["total"], 1);
+    assert_eq!(reqs["requests"][0]["label"], "work");
+}
+
+// @tg: verifies:: [[openspec:memory-merge-back#Agents cannot choose the policy#Policy as an argument]] {level: integration}
+#[test]
+fn mcp_merge_back_rejects_policy_and_conflict_preference_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = config(&dir);
+    c.allow_merge = true;
+    let server = Server::open(c).unwrap();
+    forked(&server, "p1");
+    server
+        .call_tool(
+            "assert",
+            &json!({ "s": v("a"), "p": v("note"), "o": "hi", "branch": "p1" }),
+        )
+        .unwrap();
+    let before = counters(&server);
+    for bad in [
+        json!({ "branch": "p1", "onConflict": "prefer-child" }),
+        json!({ "branch": "p1", "policy": { "autoApply": true } }),
+        json!({ "branch": "p1", "allowExpired": true }),
+        json!({ "branch": "p1", "expect": "deadbeef" }),
+    ] {
+        let e = server.call_tool("merge_back", &bad).unwrap_err();
+        assert_eq!(e.code, "InvalidArgument", "{bad}");
+    }
+    assert_eq!(counters(&server), before, "nothing written on invalid args");
+}
+
+// @tg: verifies:: [[openspec:memory-merge-back#Agent-facing reports are bounded#Large merge]] {level: integration}
+#[test]
+fn mcp_preview_merge_back_bounds_large_report_and_keeps_full_digest() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = open(&dir);
+    let f = forked(&server, "bulk");
+    let uuid = f["uuid"].as_str().unwrap().to_string();
+    let child_path = dir
+        .path()
+        .join("forks")
+        .join(format!("bulk-{}.tm", &uuid[..8]));
+    // Insert 20,000 statements in one child transaction directly via Rust Db for speed.
+    {
+        let child = tiramemsu::Db::open(&child_path, tiramemsu::OpenOptions::default()).unwrap();
+        child
+            .transact(tiramemsu::TxOptions::default(), |tx| {
+                let p = tiramemsu::Value::iri("urn:tiramemsu:v:item");
+                for i in 0..20_000u32 {
+                    let s = format!("urn:tiramemsu:v:e{i}");
+                    tx.assert(
+                        tiramemsu::Value::iri(&s),
+                        &p,
+                        tiramemsu::Value::Int(i64::from(i)),
+                        tiramemsu::Valid::default(),
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+    let bounded = server
+        .call_tool("preview_merge_back", &json!({ "branch": "bulk" }))
+        .unwrap();
+    assert_eq!(bounded["inserted"].as_array().unwrap().len(), 50);
+    assert_eq!(bounded["insertedTotal"], 20_000);
+    assert_eq!(bounded["byPredicate"]["urn:tiramemsu:v:item"], 20_000);
+    // Digest must match the full unbounded preview.
+    let parent = tiramemsu::Db::open(&config(&dir).db, tiramemsu::OpenOptions::default()).unwrap();
+    let child = tiramemsu::Db::open(&child_path, tiramemsu::OpenOptions::default()).unwrap();
+    let full = parent
+        .preview_merge_back(&child, &tiramemsu::MergeBackOptions::default())
+        .unwrap();
+    assert_eq!(bounded["digest"], full.digest);
+}
+
+// =========================================================================
+// Rebase MCP tools (OpenSpec `add-memory-rebase`)
+// =========================================================================
+
+// @tg: verifies:: [[openspec:memory-rebase#Agents rebase with fork permission#Read-only server]] {level: integration}
+#[test]
+fn mcp_read_only_server_refuses_rebase_and_creates_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let server = open(&dir);
+        forked(&server, "ro-plan");
+    }
+    let before = dir.path().join("forks").read_dir().unwrap().count();
+    let mut c = config(&dir);
+    c.read_only = true;
+    let ro = Server::open(c).unwrap();
+    let names: Vec<String> = ro
+        .tools()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(!names.iter().any(|n| n == "rebase" || n == "preview_rebase"));
+    assert_eq!(
+        ro.call_tool("rebase", &json!({ "branch": "ro-plan" }))
+            .unwrap_err()
+            .code,
+        "ReadOnly"
+    );
+    assert_eq!(dir.path().join("forks").read_dir().unwrap().count(), before);
+}
+
+// @tg: verifies:: [[openspec:memory-rebase#Agents rebase with fork permission#Rebase at the fork limit]] {level: integration}
+// @tg: verifies:: [[openspec:memory-rebase#Lineage records the rebase#The label follows the work]] {level: integration}
+#[test]
+fn mcp_rebase_at_fork_limit_moves_label_and_keeps_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = config(&dir);
+    c.max_forks = 1;
+    let server = Server::open(c).unwrap();
+    let orig = forked(&server, "plan-a");
+    let old_uuid = orig["uuid"].as_str().unwrap().to_string();
+
+    server
+        .call_tool(
+            "assert",
+            &json!({ "s": v("alice"), "p": v("likes"), "o": v("tea"), "branch": "plan-a" }),
+        )
+        .unwrap();
+    server
+        .call_tool(
+            "assert",
+            &json!({ "s": v("bob"), "p": v("likes"), "o": v("coffee") }),
+        )
+        .unwrap();
+
+    // Preview rebase writes nothing
+    let prev = server
+        .call_tool("preview_rebase", &json!({ "branch": "plan-a" }))
+        .unwrap();
+    assert_eq!(prev["applied"], false);
+    assert_eq!(prev["insertedTotal"], 1);
+
+    // Rebase succeeds even though max_forks == 1 is already reached
+    let rep = server
+        .call_tool("rebase", &json!({ "branch": "plan-a" }))
+        .unwrap();
+    assert_eq!(rep["applied"], true, "{rep}");
+    let new_uuid = rep["newFork"].as_str().unwrap().to_string();
+    assert_ne!(new_uuid, old_uuid);
+    assert!(rep.get("path").is_none(), "MCP never leaks host file paths");
+
+    // `forks()` lists the new fork active with label `plan-a` and the old fork as `rebased`.
+    let forks = server.call_tool("forks", &J::Null).unwrap();
+    let arr = forks["forks"].as_array().unwrap();
+    let active: Vec<_> = arr.iter().filter(|f| f["state"] == "active").collect();
+    let rebased: Vec<_> = arr.iter().filter(|f| f["state"] == "rebased").collect();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0]["uuid"], new_uuid);
+    assert_eq!(active[0]["label"], "plan-a");
+    assert_eq!(rebased.len(), 1);
+    assert_eq!(rebased[0]["uuid"], old_uuid);
+
+    // Calling a memory tool with `branch: "plan-a"` runs on the new fork and sees BOTH facts!
+    let q = server
+        .call_tool(
+            "query",
+            &json!({
+                "language": "sparql",
+                "text": "SELECT ?s ?o WHERE { ?s v:likes ?o } ORDER BY ?s",
+                "branch": "plan-a"
+            }),
+        )
+        .unwrap();
+    assert_eq!(q["result"]["rows"].as_array().unwrap().len(), 2, "{q}");
 }
