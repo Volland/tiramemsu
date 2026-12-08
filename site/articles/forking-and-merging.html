@@ -164,7 +164,7 @@ report = db.preview_merge_back(info["path"])
 # report["conflictsTotal"]: 1 (alice age 31 vs 32)
 # report["clean"]:          False</span>
 
-db.merge_back(info["path"], on_conflict="prefer-child", expect=report["digest"])
+db.merge_back(info["path"], on_conflict="prefer_child", expect=report["digest"])
 <span class="c"># tags merge-back/fix-ages/&lt;t&gt;, retracts 32, inserts 31, keeps the note in history</span></code></pre>
 <p>The preview is the real merge run inside a transaction that is rolled back, the way revert previews work. It carries a SHA-256 digest of what it read and of every effect, and an apply that expects that digest fails with <code>PreviewStale</code> if anything moved in between (D78), so an approval is bound to what was reviewed.</p>
 <p><strong>What merge-back costs</strong> (<code>cargo run --release -p tm-bench --example merge_back -- --sizes 10000,100000</code>, report in <code>bench/merge-back/README.md</code>): at 10&#8308; child changes, SQLite takes 250 ms to preview and digest, 278 ms to apply (265 ms max concurrent writer wait) and 145 ms to undo; redb takes 141 ms / 324 ms (170 ms wait) / 112 ms. At 10&#8309; child changes, SQLite takes 2.68 s preview / 2.79 s apply / 1.55 s undo, and redb takes 1.44 s preview / 1.63 s apply / 0.97 s undo.</p>

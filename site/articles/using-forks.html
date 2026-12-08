@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Using forks: seven ways to branch an agent's memory: tiramemsu</title>
+<meta name="description" content="A practical guide to forks in tiramemsu: sandbox a risky import, try two plans side by side, review before a change counts, start from a checkpoint, rebase a long-lived branch, undo a merge, and give sub-agents their own branch over MCP. With a Python session that was run.">
+<link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="../"><img src="../assets/logo.svg" alt="">Tiramemsu</a>
+  <nav class="menu"><a href="../features.html">Features</a><a href="../#start">Quick start</a><a href="./" aria-current="page">Articles</a><a href="../datalog/">Datalog</a><a href="../elpi/">ELPI</a><a href="../paper/">Papers</a><a href="https://github.com/Volland/tiramemsu">GitHub</a></nav>
+</div></header>
+
+<article class="post">
+<h1>Using forks: seven ways to branch an agent’s memory</h1>
+<p class="meta">Tiramemsu articles · 8 December 2026 · guide</p>
+
+<p>A fork is a copy of a memory in its own file. The agent works in the copy, the real memory keeps serving everyone else, and what the agent learned comes back later as one transaction that somebody, or some policy, approved. This guide shows how to use that, pattern by pattern.</p>
+<p>The Python code below was run against the 0.14.0 package, and the comments show what it returned. The same operations exist in Rust and Node.js (camelCase: <code>previewMergeBack</code>, <code>mergeBackIfClean</code>), in the <code>tm</code> command line and over MCP. For how forks work inside and what they cost, read <a href="forking-and-merging.html">Forking and merging agent memory</a>.</p>
+
+<ul class="toc">
+  <li><a href="#basics">The four calls</a></li>
+  <li><a href="#which">Which pattern do I need?</a></li>
+  <li><a href="#sandbox">1. Sandbox a risky write</a></li>
+  <li><a href="#plans">2. Two plans side by side</a></li>
+  <li><a href="#review">3. Review before it counts</a></li>
+  <li><a href="#checkpoint">4. Start from a checkpoint</a></li>
+  <li><a href="#rebase">5. Catch up a long-lived branch</a></li>
+  <li><a href="#undo">6. Undo a merge</a></li>
+  <li><a href="#mcp">7. Sub-agents over MCP</a></li>
+  <li><a href="#audit">Where did this fact come from?</a></li>
+  <li><a href="#organize">How to organize forks</a></li>
+  <li><a href="#limits">Limits</a></li>
+</ul>
+
+<h2 id="basics">The four calls</h2>
+<p>Almost everything is built from four calls on the parent memory:</p>
+<ul>
+  <li><code>fork(path, label=…)</code> makes the branch and records it in the parent.</li>
+  <li><code>preview_merge_back(path)</code> says what merging would do and changes nothing.</li>
+  <li><code>merge_back(path)</code> applies the branch’s net change as one transaction.</li>
+  <li><code>discard_fork(uuid)</code> records that the branch was thrown away.</li>
+</ul>
+<p>The examples use a small memory about a patient. <code>dose</code> is declared single-valued, which matters in pattern 3.</p>
+<pre><code><span class="k">from</span> tiramemsu <span class="k">import</span> Database, Iri, TiramemsuError
+
+v = <span class="k">lambda</span> name: Iri(<span class="s">"urn:tiramemsu:v:"</span> + name)
+sys_ = <span class="k">lambda</span> name: Iri(<span class="s">"urn:tiramemsu:sys:"</span> + name)
+
+db = Database(<span class="s">"memory.db"</span>)
+<span class="k">with</span> db.transact() <span class="k">as</span> tx:
+    tx.assert_(v(<span class="s">"dose"</span>), sys_(<span class="s">"cardinality"</span>), sys_(<span class="s">"one"</span>))   <span class="c"># one dose at a time</span>
+    tx.assert_(v(<span class="s">"patient7"</span>), v(<span class="s">"takes"</span>), v(<span class="s">"warfarin"</span>))
+    tx.assert_(v(<span class="s">"patient7"</span>), v(<span class="s">"dose"</span>), <span class="s">"5 mg"</span>)
+<span class="k">with</span> db.transact() <span class="k">as</span> tx:
+    tx.tag(<span class="s">"intake-done"</span>)                                  <span class="c"># a checkpoint, used in pattern 4</span></code></pre>
+
+<h2 id="which">Which pattern do I need?</h2>
+<table>
+  <thead><tr><th>You want to</th><th>Use</th><th>Pattern</th></tr></thead>
+  <tbody>
+    <tr><td>Load or infer something you do not trust yet</td><td>fork, then <code>merge_back_if_clean</code></td><td><a href="#sandbox">1</a></td></tr>
+    <tr><td>Compare two approaches and keep one</td><td>two forks, one <code>discard_fork</code></td><td><a href="#plans">2</a></td></tr>
+    <tr><td>Have a person approve what an agent learned</td><td><code>request_merge_back</code>, then a merge with the digest</td><td><a href="#review">3</a></td></tr>
+    <tr><td>Replay a task from an earlier state</td><td><code>fork(at=tag)</code></td><td><a href="#checkpoint">4</a></td></tr>
+    <tr><td>Keep a branch that lives for days up to date</td><td><code>rebase</code></td><td><a href="#rebase">5</a></td></tr>
+    <tr><td>Take back a merge that turned out wrong</td><td><code>undo_merge_back</code></td><td><a href="#undo">6</a></td></tr>
+    <tr><td>Give each sub-agent its own memory</td><td>the MCP <code>branch</code> argument</td><td><a href="#mcp">7</a></td></tr>
+    <tr><td>Try a change and leave no trace at all</td><td>a <code>with</code> block, not a fork</td><td>–</td></tr>
+    <tr><td>Go back in the same memory</td><td>a <a href="memory-checkpoints.html">checkpoint and revert</a>, not a fork</td><td>–</td></tr>
+  </tbody>
+</table>
+
+<h2 id="sandbox">1. Sandbox a risky write</h2>
+<p><strong>When:</strong> a large import, a sync from another system, a reasoning run, or anything an agent infers and nobody has checked. While the work is in the branch, no reader of the real memory sees it.</p>
+<pre><code>info  = db.fork(<span class="s">"forks/import.db"</span>, label=<span class="s">"import"</span>, expires_in_ms=3_600_000)
+<span class="c"># {'forkT': 2, 'baseT': 2, 'copyMethod': 'clone', 'uuid': …, 'path': …}</span>
+
+child = Database(info[<span class="s">"path"</span>])
+<span class="k">with</span> child.transact() <span class="k">as</span> tx:
+    tx.assert_(v(<span class="s">"patient7"</span>), v(<span class="s">"allergy"</span>), v(<span class="s">"penicillin"</span>))
+    tx.assert_(v(<span class="s">"patient7"</span>), v(<span class="s">"takes"</span>), v(<span class="s">"aspirin"</span>))
+
+db.fork_status(info[<span class="s">"path"</span>])          <span class="c"># {'ahead': 1, 'behind': 0, …}</span>
+p = db.preview_merge_back(info[<span class="s">"path"</span>])
+<span class="c"># p['clean']: True, p['insertedTotal']: 2, p['conflictsTotal']: 0, p['reviewReasons']: []</span>
+
+r = db.merge_back_if_clean(info[<span class="s">"path"</span>], policy={<span class="s">"autoApply"</span>: <span class="k">True</span>, <span class="s">"maxChanges"</span>: 100})
+<span class="c"># r['applied']: True, r['mergeT']: 4, r['tag']: 'merge-back/import/4'</span></code></pre>
+<p><code>merge_back_if_clean</code> is the call to give an unattended agent. It applies only when the preview is <em>clean</em>: no conflict, no failed schema or constraint check, no retraction of a parent statement, and inside the limits of the policy. Otherwise it commits nothing and returns the reasons. The policy can also limit a merge to some graphs or predicates (<code>scopeGraphs</code>, <code>scopePredicates</code>), cap how far behind the fork may be (<code>maxBehind</code>) and how many corrections it may carry (<code>maxCorrections</code>).</p>
+
+<h2 id="plans">2. Two plans side by side</h2>
+<p><strong>When:</strong> an agent, or two agents, should pursue two hypotheses at once, each with a consistent memory of its own.</p>
+<pre><code>a = db.fork(<span class="s">"forks/plan-a.db"</span>, label=<span class="s">"plan-a"</span>)
+b = db.fork(<span class="s">"forks/plan-b.db"</span>, label=<span class="s">"plan-b"</span>)
+<span class="k">with</span> Database(a[<span class="s">"path"</span>]).transact() <span class="k">as</span> tx:
+    tx.assert_(v(<span class="s">"patient7"</span>), v(<span class="s">"plan"</span>), <span class="s">"switch to apixaban"</span>)
+<span class="k">with</span> Database(b[<span class="s">"path"</span>]).transact() <span class="k">as</span> tx:
+    tx.assert_(v(<span class="s">"patient7"</span>), v(<span class="s">"plan"</span>), <span class="s">"keep warfarin, monitor INR"</span>)
+
+<span class="c"># plan-a held up. plan-b has unmerged work, so throwing it away has to be said out loud.</span>
+db.discard_fork(b[<span class="s">"uuid"</span>], force=<span class="k">True</span>)
+db.merge_back(a[<span class="s">"path"</span>])
+[(f[<span class="s">"label"</span>], f[<span class="s">"state"</span>]) <span class="k">for</span> f <span class="k">in</span> db.forks()]
+<span class="c"># [('import', 'merged'), ('plan-a', 'merged'), ('plan-b', 'discarded')]</span></code></pre>
+<p>A discard is a record, not a deletion. The parent keeps the fact that <code>plan-b</code> existed and was dropped, and the file stays until you delete it (<code>delete_file=True</code> with its path, or <code>tm prune-forks</code>). Without <code>force</code>, discarding a fork that holds unmerged work fails with <code>ForkHasUnmergedWork</code>.</p>
+
+<h2 id="review">3. Review before it counts</h2>
+<p><strong>When:</strong> the memory is shared, or the domain is one where a wrong fact costs something: clinical notes, compliance, finance, legal work. The agent may explore freely, but it does not rewrite shared memory on its own.</p>
+<p>Here the agent changes the dose in its branch while a clinician changes it in the parent. Because <code>dose</code> is single-valued, the two values conflict:</p>
+<pre><code>fix = db.fork(<span class="s">"forks/fix.db"</span>, label=<span class="s">"fix-dose"</span>)
+<span class="k">with</span> Database(fix[<span class="s">"path"</span>]).transact() <span class="k">as</span> tx:
+    tx.assert_(v(<span class="s">"patient7"</span>), v(<span class="s">"dose"</span>), <span class="s">"7.5 mg"</span>)       <span class="c"># the agent, in the branch</span>
+<span class="k">with</span> db.transact() <span class="k">as</span> tx:
+    tx.assert_(v(<span class="s">"patient7"</span>), v(<span class="s">"dose"</span>), <span class="s">"2.5 mg"</span>)       <span class="c"># a clinician, in the parent</span>
+
+db.merge_back_if_clean(fix[<span class="s">"path"</span>], policy={<span class="s">"autoApply"</span>: <span class="k">True</span>})
+<span class="c"># 'applied': False, 'clean': False, 'reviewReasons': [{'kind': 'Conflict', 'count': 1}]</span>
+
+db.request_merge_back(fix[<span class="s">"path"</span>], note=<span class="s">"dose changed after lab result"</span>)
+<span class="c"># recorded in the parent: {'label': 'fix-dose', 'digest': 'd3a070fd…', 'stale': False, …}</span></code></pre>
+<p>The agent stops there. A reviewer lists the requests, reads the preview and decides. The preview says exactly which statements clash:</p>
+<pre><code>db.merge_requests()                                   <span class="c"># one pending request</span>
+p = db.preview_merge_back(fix[<span class="s">"path"</span>], on_conflict=<span class="s">"prefer_child"</span>)
+<span class="c"># p['conflicts'][0]: {'kind': 'CardinalityOne', 'predicate': 'urn:tiramemsu:v:dose',
+#                     'subject': {'iri': 'urn:tiramemsu:v:patient7'}, 'parentEids': [29], …}</span>
+
+m = db.merge_back(fix[<span class="s">"path"</span>], on_conflict=<span class="s">"prefer_child"</span>, expect=p[<span class="s">"digest"</span>])
+<span class="c"># m['applied']: True, m['mergeT']: 13, m['tag']: 'merge-back/fix-dose/13'</span>
+
+db.now().triples(s=v(<span class="s">"patient7"</span>), p=v(<span class="s">"dose"</span>))          <span class="c"># 7.5 mg</span>
+db.as_of(tx=12).triples(s=v(<span class="s">"patient7"</span>), p=v(<span class="s">"dose"</span>))   <span class="c"># 2.5 mg: the past is still there</span></code></pre>
+<ul>
+  <li><strong>The approval is bound to what was reviewed.</strong> <code>expect</code> takes the preview’s digest. If either file changed in between, the merge fails with <code>PreviewStale</code> and nothing is written. In our run a write to the parent between preview and merge produced exactly that error.</li>
+  <li><strong>The reviewer chooses the side.</strong> <code>on_conflict</code> is <code>keep_both</code> (the default: both values stay live and the conflict is reported), <code>prefer_parent</code> or <code>prefer_child</code>. The value that loses is retracted, not deleted, so it stays in history.</li>
+  <li><strong>A refusal is recorded too.</strong> <code>db.decline_merge_back(uuid, "reason")</code> closes the request, and <code>fork_status</code> shows the reason to the agent.</li>
+</ul>
+
+<h2 id="checkpoint">4. Start from a checkpoint</h2>
+<p><strong>When:</strong> you want to replay a task from an earlier state, for example to test new rules against the memory as it was at intake, or to reproduce a decision.</p>
+<pre><code>replay = db.fork(<span class="s">"forks/replay.db"</span>, label=<span class="s">"replay"</span>, at=<span class="s">"intake-done"</span>)
+<span class="c"># {'forkT': 13, 'baseT': 14, …}: the fork's first transaction rewinds it to the tag</span>
+
+Database(replay[<span class="s">"path"</span>]).now().triples(s=v(<span class="s">"patient7"</span>))   <span class="c"># only `takes` and `dose`, as at intake</span>
+db.fork_status(replay[<span class="s">"path"</span>])                           <span class="c"># {'ahead': 0, 'behind': 0, …}</span></code></pre>
+<p>The rewind is not the fork’s work. The fork’s own work starts after it (<code>baseT</code>), so merging this branch back later does not carry the rewind home and does not undo what the parent learned since.</p>
+
+<h2 id="rebase">5. Catch up a long-lived branch</h2>
+<p><strong>When:</strong> a branch lives for days and the parent keeps moving. Without a rebase every disagreement waits for the merge, where a reviewer has to settle conflicts the agent never saw.</p>
+<pre><code>db.preview_rebase(replay[<span class="s">"path"</span>])                 <span class="c"># what would be replayed, and any conflicts</span>
+rb = db.rebase(replay[<span class="s">"path"</span>], <span class="s">"forks/replay-2.db"</span>)
+<span class="c"># rb['applied']: True, rb['insertedTotal']: 1, rb['conflictsTotal']: 0
+
+# forks(): … ('replay', 'rebased'), ('replay', 'active')</span>
+db.merge_back(replay[<span class="s">"path"</span>])                     <span class="c"># TiramemsuError: ForkRebased</span></code></pre>
+<p>A rebase makes a new fork of the parent as it is now and replays the old fork’s work into it. The label moves to the new file, the old file is never written, and merging the old one fails, so the same work cannot come home twice. Conflicts land in the new branch, where the agent settles them with ordinary writes before asking for a merge. Statements the fork created get new ids in the new file, and <code>resolve_rebased</code> translates an old citation.</p>
+
+<h2 id="undo">6. Undo a merge</h2>
+<p><strong>When:</strong> a merge was approved and turned out wrong.</p>
+<pre><code>db.preview_undo_merge_back(fix[<span class="s">"uuid"</span>], m[<span class="s">"mergeT"</span>])
+<span class="c"># {'retractedTotal': 1, 'restoredTotal': 1, …}: 7.5 mg goes, 2.5 mg comes back</span>
+db.undo_merge_back(fix[<span class="s">"uuid"</span>], m[<span class="s">"mergeT"</span>])</code></pre>
+<p>The undo is the inverse of that one merge and is itself a transaction, so the merge, and the fact that it was undone, both stay in history. Every merge-back also tags the parent’s previous state (<code>merge-back/fix-dose/13</code>), so a full <a href="memory-checkpoints.html">revert</a> to that tag works as well.</p>
+
+<h2 id="mcp">7. Sub-agents over MCP</h2>
+<p><strong>When:</strong> agents use the memory through <code>tiramemsu-mcp</code> and each task or sub-agent should work in its own branch. No code is needed. The server owns the fork files and the limits:</p>
+<pre><code>claude mcp add tiramemsu -- tiramemsu-mcp --db ./memory.db \
+    --max-forks 8 --fork-ttl 86400 --allow-merge --merge-policy ./policy.json</code></pre>
+<ul>
+  <li><strong><code>fork</code></strong> takes a <code>label</code> (and optionally <code>at</code> and <code>expiresInSeconds</code>). The server puts the file in its fork directory, <code>forks/</code> beside the database unless <code>--fork-dir</code> says otherwise.</li>
+  <li><strong>Every memory tool takes <code>branch</code>,</strong> a fork’s label or UUID: <code>assert</code>, <code>query</code>, <code>recall</code> and the rest then run on that fork. A path is refused, so an agent cannot point the server at another file.</li>
+  <li><strong>Always available:</strong> <code>forks</code>, <code>preview_merge_back</code>, <code>request_merge_back</code>, <code>merge_requests</code>, <code>preview_rebase</code>, <code>rebase</code> and <code>discard_fork</code>.</li>
+  <li><strong>Only with a flag:</strong> <code>merge_back</code> needs <code>--allow-merge</code> and applies only clean previews under the server’s policy. <code>undo_merge_back</code> needs <code>--allow-revert</code>. Read-only mode leaves out every tool that writes.</li>
+  <li><strong>The agent cannot widen its own limits.</strong> <code>--max-forks</code> (default 16) caps live forks, <code>--fork-ttl</code> caps a fork’s lifetime, and the merge policy belongs to the server and is never a tool argument.</li>
+</ul>
+<p>A typical session: the orchestrator calls <code>fork</code> with <code>label: "task-42"</code>, the sub-agent passes <code>branch: "task-42"</code> on every call, and at the end it calls <code>merge_back</code> if the server allows it or <code>request_merge_back</code> with a note if not.</p>
+
+<h2 id="audit">Where did this fact come from?</h2>
+<p>A merged statement keeps its origin. For any statement the parent got from a fork:</p>
+<pre><code>db.merge_source(eid)
+<span class="c"># [{'eid': 14, 'fork': '0a115c97-…', 'childEid': 5, 'childT': 3,
+#   'childInstant': 1796717089426, 'mergeT': 4, 'op': 'insert'}]</span></code></pre>
+<p>That is the fork, the statement and transaction in the fork, when the fork wrote it and which parent transaction merged it. The same link is queryable as the virtual predicate <code>tm:mergedFrom</code> in SPARQL and as <code>tiramemsu.mergedFrom(r)</code> in Cypher. Together with the parent’s lineage statements (who forked, when, with which label, who asked for a merge, who declined) and the transaction’s author and reason, an auditor can reconstruct how any fact arrived, and <code>as_of</code> shows what the memory held just before.</p>
+<p>This works because nothing in the store is deleted or rewritten. A merge is a transaction that asserts and retracts, so it cannot drop the losing side, move a pointer or leave a citation aimed at the wrong statement.</p>
+
+<h2 id="organize">How to organize forks</h2>
+<ul>
+  <li><strong>One fork per task, not per agent.</strong> A branch that mixes three tasks is hard to review and impossible to discard in part.</li>
+  <li><strong>Label by purpose,</strong> such as <code>import-2026-12-08</code>, <code>task-42</code> or <code>rules-v3-trial</code>. A label is unique among live forks and free again after a discard; it also names the tag a merge leaves behind.</li>
+  <li><strong>Always set an expiry.</strong> An abandoned sandbox then shows as <em>expired</em> in <code>forks()</code> and can be pruned. Merging an expired fork needs <code>allow_expired</code>.</li>
+  <li><strong>Keep forks in one directory beside the parent.</strong> <code>tm forks memory.db --orphans forks/</code> then finds files the parent never recorded, and <code>tm prune-forks</code> deletes only this parent’s discarded and expired files.</li>
+  <li><strong>Never copy a memory with <code>cp</code> to branch it.</strong> A copy has the same identity as its source, and a merge between the two fails with <code>SameIdentity</code>.</li>
+  <li><strong>Let the host own the policy.</strong> Agents get <code>merge_back_if_clean</code> and <code>request_merge_back</code>. People, or a reviewing service, get <code>merge_back</code> with a conflict preference.</li>
+  <li><strong>Rebase before asking for review</strong> when <code>fork_status</code> shows the fork far behind. The reviewer then sees a short preview against the present.</li>
+  <li><strong>Merge small and often.</strong> A fork can be merged more than once: each merge-back carries only what changed since the last one.</li>
+</ul>
+
+<h2 id="limits">Limits</h2>
+<ul>
+  <li><strong>Cost.</strong> Forking an idle SQLite memory took 9 to 23 ms from 10⁵ to 10⁷ statements in our benchmark, because the file is cloned and not read. A fork of a busy SQLite memory has to wait for a quiet moment, and a redb fork took about a second at 10⁶ statements. The numbers and their caveats are in <a href="forking-and-merging.html#cost">What a fork costs</a>.</li>
+  <li><strong>A clone needs a file system that can clone</strong> (APFS, or a Linux file system with reflinks). Elsewhere a fork is a full copy, unless you ask for <code>copy="clone"</code>, which fails instead.</li>
+  <li><strong>Tags do not merge.</strong> A branch’s own tags stay in the branch.</li>
+  <li><strong>Erasure does not reach forks yet.</strong> Legal erasure (crypto-shredding) is planned. Until it ships, do not treat a discard as erasure: it records and can delete a file, but it is not a guarantee about copies.</li>
+  <li><strong>Sync between peers is not built.</strong> A fork talks only to its parent. Two memories that keep exchanging are a later release.</li>
+  <li><strong>No browser test.</strong> Forks need a file system, and the browser build has not been tested with them.</li>
+</ul>
+
+<p>Next: <a href="forking-and-merging.html">how forks, merge-back and rebase work, and what they cost →</a></p>
+</article>
+
+<footer><div class="wrap">
+  <span>Tiramemsu · MIT OR Apache-2.0 · <a href="https://github.com/Volland/tiramemsu">github.com/Volland/tiramemsu</a></span>
+  <span><a href="https://bsky.app/profile/tiramemsu.com" rel="me">Bluesky @tiramemsu.com</a> · <a href="https://fosstodon.org/@vpavlyshyn" rel="me">Mastodon @vpavlyshyn@fosstodon.org</a></span>
+  <span><a href="../">Home</a> · <a href="./">All articles</a></span>
+  <span><a href="../impressum.html">Impressum</a> · <a href="../datenschutz.html">Datenschutz</a> · <a href="../agb.html">AGB</a></span>
+</div></footer>
+</body>
+</html>

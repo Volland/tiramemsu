@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tiramemsu 0.14: memory you can branch: tiramemsu</title>
+<meta name="description" content="Tiramemsu 0.14.0 adds forks for agent memory: branch a memory as a copy-on-write file, merge it back as one reviewed transaction, rebase it onto the parent's present and undo a merge, without deleting anything. In Rust, Python, Node.js, the tm command line and MCP, on SQLite and redb.">
+<link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="../"><img src="../assets/logo.svg" alt="">Tiramemsu</a>
+  <nav class="menu"><a href="../features.html">Features</a><a href="../#start">Quick start</a><a href="./" aria-current="page">Articles</a><a href="../datalog/">Datalog</a><a href="../elpi/">ELPI</a><a href="../paper/">Papers</a><a href="https://github.com/Volland/tiramemsu">GitHub</a></nav>
+</div></header>
+
+<article class="post">
+<h1>Tiramemsu 0.14: memory you can branch</h1>
+<p class="meta">Release notes · 6 December 2026</p>
+
+<p>Release 0.13 gave an agent’s memory a way back: tag a moment, diff, revert. It did not give it a way sideways. While an agent tries something, its memory <em>is</em> the experiment. Every other reader sees the half-finished work, and nobody gets to look at it before it counts.</p>
+<p>Tiramemsu 0.14.0 adds <strong>forks</strong>:</p>
+<ul>
+  <li><strong>Fork</strong> a memory into its own file, from the present or from a checkpoint. It is a copy-on-write clone, so an idle SQLite memory forks in milliseconds at any size we measured.</li>
+  <li><strong>Merge back</strong> the fork’s net change as one ordinary transaction. Nothing is replaced silently: where both sides changed a single-valued fact, both values stay and the conflict is reported, unless you choose a side.</li>
+  <li><strong>Review</strong> it first. A preview says what a merge would do and carries a digest, so an approval is bound to exactly what was reviewed. A policy decides which merges apply on their own and which wait for a person.</li>
+  <li><strong>Rebase</strong> a long-lived fork onto the parent’s present, and <strong>undo</strong> any merge.</li>
+</ul>
+<p>Most tools that branch agent state stop at the copy: a branch is kept or thrown away. For memory the way back is the point, because the reason to let an agent explore is to keep what it found. And because tiramemsu never deletes or rewrites a statement, the way back is safe by construction. A merge can only assert and retract, so the losing value, the fork it came from and the person who approved it all stay in history.</p>
+
+<div class="note"><strong>Upgrading.</strong> Files upgrade in place the first time 0.14 opens them: SQLite from format 5 to 7, redb from layout 1 or 2 to 3. The migration adds lineage and merge tables and touches no graph row.
+<br><code>cargo add tiramemsu</code> · <code>pip install -U tiramemsu</code> · <code>npm install @tiramemsu/node</code> · <code>cargo install tiramemsu-cli tiramemsu-mcp</code></div>
+
+<h2>Forks in one minute</h2>
+<p>Fork, work in the branch, look at what would come back, and merge:</p>
+<div class="tabs">
+  <input type="radio" name="g-fk" id="fk-py" checked><label for="fk-py">Python</label>
+  <input type="radio" name="g-fk" id="fk-cli"><label for="fk-cli">tm</label>
+  <div class="panel">
+<pre><code>info  = db.fork(<span class="s">"forks/import.db"</span>, label=<span class="s">"import"</span>, expires_in_ms=3_600_000)
+child = Database(info[<span class="s">"path"</span>])
+<span class="k">with</span> child.transact() <span class="k">as</span> tx:                       <span class="c"># the parent sees none of this</span>
+    tx.assert_(patient, allergy, penicillin)
+    tx.assert_(patient, takes, aspirin)
+
+p = db.preview_merge_back(info[<span class="s">"path"</span>])
+<span class="c"># p['clean']: True, p['insertedTotal']: 2, p['conflictsTotal']: 0</span>
+
+r = db.merge_back(info[<span class="s">"path"</span>], expect=p[<span class="s">"digest"</span>])  <span class="c"># fails with PreviewStale if anything moved</span>
+<span class="c"># r['applied']: True, r['mergeT']: 4, r['tag']: 'merge-back/import/4'</span>
+
+db.undo_merge_back(info[<span class="s">"uuid"</span>], r[<span class="s">"mergeT"</span>])       <span class="c"># if it turns out wrong</span></code></pre>
+  </div>
+  <div class="panel">
+<pre><code>$ tm fork memory.tm forks/plan-a.tm --label plan-a --expires-in 604800
+forked forks/plan-a.tm at tx 1 (clone); fork 1d30e972-e59c-4225-b7b4-bc8dc0edf734
+$ tm import forks/plan-a.tm extra.nt          <span class="c"># the fork learns something</span>
+$ tm import memory.tm later.nt                <span class="c"># so does the parent</span>
+$ tm forks memory.tm
+1d30e972-e59c-4225-b7b4-bc8dc0edf734  active     plan-a                   (tx 2)
+$ tm merge-back memory.tm forks/plan-a.tm --dry-run
+preview fork 1d30e972-… (tx 1..=2): +1 inserted, =0 existing, -0 retracted, 0 cascaded, 0 layers_lost, 0 conflicts, clean=true
+digest: ad1bd252fa751fad2f2e802c06edeca06e6b821c1cdc45a06c0573b6803dacfb
+tag: merge-back/plan-a/4
+$ tm merge-back memory.tm forks/plan-a.tm      <span class="c"># add --expect DIGEST to bind it to the preview</span>
+merged fork 1d30e972-… (tx 1..=2): +1 inserted, =0 existing, -0 retracted, 0 cascaded, 0 layers_lost, 0 conflicts, clean=true
+digest: ad1bd252fa751fad2f2e802c06edeca06e6b821c1cdc45a06c0573b6803dacfb
+merge_t: 4
+tag: merge-back/plan-a/4</code></pre>
+  </div>
+</div>
+<p>Node.js and Rust have the same operations (<code>db.fork</code>, <code>previewMergeBack</code>, <code>mergeBack</code>, <code>rebase</code>; <code>Db::fork</code>, <code>Db::merge_back</code>, <code>Db::rebase</code>). The <a href="using-forks.html">guide</a> walks through seven ways to use them.</p>
+
+<h2>What you can do with it</h2>
+<ul>
+  <li><strong>Sandbox a risky write.</strong> Run an import, a sync or a reasoning run in a branch and merge it only if the preview is clean.</li>
+  <li><strong>Try two plans at once.</strong> Two forks, two consistent memories, keep the one that held and record that the other was dropped.</li>
+  <li><strong>Review before it counts.</strong> The agent asks for a merge; a person reads the preview and approves that exact change. This is the pattern for clinical, compliance and financial memory.</li>
+  <li><strong>Replay from a checkpoint.</strong> Fork from a tag to test new rules against the memory as it was.</li>
+  <li><strong>Give every sub-agent a branch.</strong> Over MCP every memory tool takes a <code>branch</code>, so two agents work side by side and neither can write the parent.</li>
+</ul>
+
+<h2>For agents over MCP</h2>
+<p>The server lists eight new tools by default: <code>fork</code>, <code>forks</code>, <code>discard_fork</code>, <code>preview_merge_back</code>, <code>request_merge_back</code>, <code>merge_requests</code>, <code>preview_rebase</code> and <code>rebase</code>. An agent can branch, work, preview and ask. Two more tools are opt-in:</p>
+<ul>
+  <li><code>merge_back</code> appears only with <code>--allow-merge</code>, and applies only clean previews under the server’s policy (<code>--merge-policy &lt;file&gt;</code>).</li>
+  <li><code>undo_merge_back</code> appears only with <code>--allow-revert</code>.</li>
+</ul>
+<p><code>--max-forks</code>, <code>--fork-ttl</code> and <code>--fork-grace</code> bound how many forks an agent may hold and for how long. Reports are bounded too, 50 items per list unless the call asks for another <code>limit</code>.</p>
+<pre><code>claude mcp add tiramemsu -- tiramemsu-mcp --db ./memory.db --allow-merge</code></pre>
+
+<h2>What a merge-back does, briefly</h2>
+<ol>
+  <li>It reads the fork’s <em>net</em> change since the fork, or since its last merge. A statement the fork created and then retracted is left out.</li>
+  <li>Statements the fork inherited keep their ids. Statements it created get fresh ids in the parent, and references are rewritten in the same pass.</li>
+  <li>It tags the parent’s previous state (<code>merge-back/&lt;label&gt;/&lt;t&gt;</code>) and applies everything as one transaction. Schemas and enforced Datalog and ELPI constraints are checked at commit, and a merge that would break one fails as a whole.</li>
+  <li>It records where each merged statement came from: which fork, which statement and transaction there, and when. That provenance is queryable as <code>tm:mergedFrom</code> in SPARQL and Cypher.</li>
+</ol>
+<p>The rules behind each step, the failure cases and the benchmarks are in <a href="forking-and-merging.html">Forking and merging agent memory</a>.</p>
+
+<h2>Also in 0.14.0</h2>
+<ul>
+  <li><strong>Faster storage and queries.</strong> Concurrent term caches, a larger SQLite reader pool, and on redb lazy table opening, held write tables and single-snapshot native queries. Closing a redb file cleanly around the clone made redb forks 12 to 17 times faster.</li>
+  <li><strong>New errors</strong> with the same codes in every package: <code>SameIdentity</code>, <code>ForkFailed</code>, <code>UnknownFork</code>, <code>LabelInUse</code>, <code>ForkHasUnmergedWork</code>, <code>ForkExpired</code>, <code>MergeConflictUnresolved</code>, <code>PreviewStale</code>, <code>ForkRebased</code> and <code>ForkHasForks</code>.</li>
+  <li><strong>Reserved namespace.</strong> Subjects under <code>urn:tiramemsu:fork:</code> are written only by the engine, so lineage and merge provenance cannot be forged.</li>
+  <li><strong><code>tm convert</code></strong> keeps lineage and merge tables when it moves a file between SQLite and redb.</li>
+</ul>
+
+<h2>What is not in it</h2>
+<ul>
+  <li><strong>Sync between peers.</strong> A fork talks only to its parent. Two memories that keep exchanging are planned for 0.15.</li>
+  <li><strong>Erasure across forks.</strong> Legal erasure is planned as crypto-shredding. Until it ships, a discarded fork is a record and, if you ask, a deleted file, not an erasure guarantee.</li>
+  <li><strong>Cheap forks everywhere.</strong> Forking a busy SQLite memory waits for a quiet moment, and a redb fork took about a second at a million statements. We do not call forks cheap in those two cases.</li>
+  <li><strong>Merged tags.</strong> A fork’s own tags stay in the fork.</li>
+</ul>
+<p>The full list is in the <a href="https://github.com/Volland/tiramemsu/blob/main/CHANGELOG.md">changelog</a>.</p>
+
+<p><a href="using-forks.html">Next: seven ways to use a fork →</a></p>
+</article>
+
+<footer><div class="wrap">
+  <span>Tiramemsu · MIT OR Apache-2.0 · <a href="https://github.com/Volland/tiramemsu">github.com/Volland/tiramemsu</a></span>
+  <span><a href="https://bsky.app/profile/tiramemsu.com" rel="me">Bluesky @tiramemsu.com</a> · <a href="https://fosstodon.org/@vpavlyshyn" rel="me">Mastodon @vpavlyshyn@fosstodon.org</a></span>
+  <span><a href="../">Home</a> · <a href="./">All articles</a></span>
+  <span><a href="../impressum.html">Impressum</a> · <a href="../datenschutz.html">Datenschutz</a> · <a href="../agb.html">AGB</a></span>
+</div></footer>
+</body>
+</html>

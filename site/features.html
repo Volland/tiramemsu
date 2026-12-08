@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Features and feature matrix: tiramemsu</title>
+<meta name="description" content="Everything tiramemsu does, by group: remember, branch, time travel, reason, recall, query, operations. And the feature matrix: where each feature runs across Rust, Python, Node.js, the browser, MCP, SQLite and redb.">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="./"><img src="assets/logo.svg" alt="">Tiramemsu</a>
+  <nav class="menu"><a href="./#why">Why</a><a href="./#usecases">Use cases</a><a href="features.html" aria-current="page">Features</a><a href="./#start">Quick start</a><a href="benchmarks.html">Benchmarks</a><a href="articles/">Articles</a><a href="paper/">Papers</a><a href="https://github.com/Volland/tiramemsu">GitHub</a></nav>
+</div></header>
+
+<main>
+<div class="wrap" style="padding-top:44px">
+  <h1 class="page">Features</h1>
+  <p style="color:var(--muted);max-width:42em">The full list, by group, and <a href="#matrix">where each feature runs</a>. The <a href="./">home page</a> has the short version.</p>
+</div>
+<section id="features" style="border-top:0;padding-top:8px"><div class="wrap">
+  <h2>Feature sets</h2>
+  <p class="sub">A small Rust core over one file. Most of what follows is opt-in, so a store that does not ask for it pays nothing for it. The <a href="#matrix">feature matrix</a> below shows where each one runs.</p>
+  <h3 class="group">Remember</h3>
+  <div class="grid four">
+    <div class="card"><span class="tag">Layers</span><h3>Provenance and belief stack</h3><p>A statement is a row with its own id, so it can be the subject or object of other statements, to any depth. Retracting a fact retracts its layers.</p></div>
+    <div class="card"><span class="tag">Correct</span><h3>Supersede, confirm, speculate</h3><p>Correct a fact and its layers are replayed on the new one. Confirm a fact from a new source. Try changes in a <code>with</code> block that leaves no trace.</p></div>
+    <div class="card"><span class="tag">Schema</span><h3>Cardinality, uniqueness, types</h3><p>Predicates can be single-valued, unique or typed, checked on every write, with idempotent <code>assert</code> and parallel edges by <code>create</code>.</p></div>
+    <div class="card"><span class="tag">Review</span><h3>Conflicts and import previews</h3><p>See where values overlap in valid time, with every statement’s evidence, and dry-run a bundle from another memory before taking it.</p></div>
+    <div class="card"><span class="tag">Undo · new in 0.13</span><h3>Checkpoints</h3><p>Tag a moment, see exactly what changed since, and revert to it in one transaction. Nothing is deleted: the bad write stays in history and the revert records itself. <a href="articles/whats-new-0-13.html">What’s new</a> · <a href="articles/how-checkpoints-work.html">How it works →</a></p></div>
+  </div>
+  <h3 class="group">Branch</h3>
+  <div class="grid four">
+    <div class="card"><span class="tag">Fork</span><h3>A branch is a file</h3><p>A copy-on-write clone with its own identity, a label and an expiry, from the present or from a checkpoint. The parent records it as history. <a href="articles/using-forks.html">The guide</a>.</p></div>
+    <div class="card"><span class="tag">Merge back</span><h3>One transaction, nothing replaced silently</h3><p>The fork’s net change comes home as an ordinary transaction. Where both sides changed a single-valued fact, both stay and the conflict is reported, unless you choose a side.</p></div>
+    <div class="card"><span class="tag">Review</span><h3>Previews, digests and policy</h3><p>A preview carries a SHA-256 digest, so an approval is bound to what was reviewed. Clean merges can apply automatically; the rest wait as merge requests.</p></div>
+    <div class="card"><span class="tag">Rebase and undo</span><h3>Catch up, or take it back</h3><p>Rebase replays a fork onto the parent’s present and settles conflicts in the branch. Every merge-back tags the parent first and can be undone. <a href="articles/forking-and-merging.html">How it works</a>.</p></div>
+  </div>
+  <h3 class="group">Time travel</h3>
+  <div class="grid four">
+    <div class="card"><span class="tag">Bitemporal</span><h3>Now, as of, history, valid at</h3><p>Pick a view per query or per pattern, in Rust, SPARQL (<code>SERVICE &lt;tm:asOf/…&gt;</code>) and Cypher (<code>USE AS OF</code>). Write valid time from SPARQL Update too.</p></div>
+    <div class="card"><span class="tag">Journeys</span><h3>Paths that respect time</h3><p>Who could have heard it from Ana after March 1st, with the earliest arrival, and whether the search was complete or cut at a cap.</p></div>
+    <div class="card"><span class="tag">Recheck</span><h3>Answers that know they are stale</h3><p>Saved queries are marked <code>stale</code> or <code>recheck</code> by later writes, once each; answers on a past view stay fresh.</p></div>
+    <div class="card"><span class="tag">Metagraphs</span><h3>Structure with two clocks</h3><p>Edges are nodes and can hold subgraphs. Nest, fold and unfold them, and ask how the structure looked last week.</p></div>
+  </div>
+  <h3 class="group">Reason <span class="tag">new</span></h3>
+  <div class="grid four">
+    <div class="card"><span class="tag">Reasoning</span><h3>N3 rules over memory</h3><p>Ask what follows from what the agent knows. Every conclusion comes with a proof made of statement ids. Opt-in feature <code>n3</code>, on <a href="https://github.com/eyereasoner/eyeron">eyeron</a>. <a href="n3/">The N3 book</a>.</p></div>
+    <div class="card"><span class="tag">Both clocks</span><h3>Rules that respect time</h3><p>Facts that were never true at the same time never combine. Reason as of any past transaction, with the rules believed then.</p></div>
+    <div class="card"><span class="tag">Grounded</span><h3>Conclusions that fall</h3><p>Materialized conclusions rest on their premises and their rule set, and are retracted in the same transaction when either goes.</p></div>
+    <div class="card"><span class="tag">Rules as memory</span><h3>Rule sets with history</h3><p>A rule set is a statement: edits are supersedes, and a monotonicity check keeps negation and the clock out of stored conclusions.</p></div>
+  </div>
+  <h3 class="group">Datalog <span class="tag">new</span></h3>
+  <div class="grid four">
+    <div class="card"><span class="tag">Both clocks</span><h3>Datalog over valid time</h3><p>Rules, DatalogMTL operators (<code>past</code>, <code>always_future</code>, <code>since</code>) and the 13 Allen relations, computed in one pass with interval sets. Facts that were never valid together never combine. Opt-in feature <code>datalog</code>. <a href="datalog/">The guide</a>.</p></div>
+    <div class="card"><span class="tag">Constraints</span><h3>Rules that refuse a write</h3><p>A <code>constraint ... error</code> is checked at commit from the statements the transaction changed, so a second CEO fails the write instead of being found later. Succession is not a conflict; overlap is.</p></div>
+    <div class="card"><span class="tag">Grounded</span><h3>Conclusions that fall</h3><p>A stored program can materialize its conclusions as derived beliefs that fall with their premises or with an edit of the program. Negation and aggregates are reconciled on each run.</p></div>
+    <div class="card"><span class="tag">In queries</span><h3>A goal inside SPARQL or Cypher</h3><p>Join a recursive question, such as who is above Alice, with an ordinary pattern: <code>SERVICE &lt;urn:tiramemsu:dl:query&gt;</code> or <code>CALL tiramemsu.datalog.query</code>. <a href="articles/datalog-temporal-reasoning.html">Read the article</a>.</p></div>
+  </div>
+  <h3 class="group">ELPI</h3>
+  <p>New in 0.12.0, opt-in (feature <code>elpi</code>): it links libleanelpi, which exists for macOS and Linux. <a href="articles/elpi-validators.html">See what it does</a>.</p>
+  <div class="grid four">
+    <div class="card"><span class="tag">λProlog</span><h3>Higher-order rules</h3><p>ELPI programs, run by lean-elpi, read memory through <code>tm.triple</code> on any view: hypothetical clauses (<code>=&gt;</code>), fresh names (<code>pi</code>) and rules over rules. Opt-in feature <code>elpi</code>. <a href="elpi/">The guide</a>.</p></div>
+    <div class="card"><span class="tag">Constraints</span><h3>Validators at commit</h3><p>A program's <code>tm.violation-delta</code> runs on every write, seeded by what the transaction added or retracted, under a budget that fails closed. A random-history test checks it refuses exactly the writes that introduce a violation.</p></div>
+    <div class="card"><span class="tag">Grounded</span><h3>Support the program states</h3><p><code>tm.conclude</code> lists the statements a conclusion rests on; the run refuses support it never read. Stored conclusions fall with a premise, the program or a library it includes.</p></div>
+    <div class="card"><span class="tag">In queries</span><h3>A goal inside SPARQL or Cypher</h3><p><code>SERVICE &lt;urn:tiramemsu:elpi:query&gt;</code> and <code>CALL tiramemsu.elpi.query</code> join an ELPI goal with ordinary patterns, once per query. <a href="articles/elpi-reasoning.html">Read the article</a>.</p></div>
+  </div>
+  <h3 class="group">Recall</h3>
+  <div class="grid four">
+    <div class="card"><span class="tag">Meaning</span><h3>Vector recall</h3><p>Store the vectors your model computes and search them exactly (cosine, dot, L2; f32 or f16). Create, fill and drop indexes from Rust, SPARQL or Cypher. <a href="articles/vector-cookbook.html">Cookbook</a>.</p></div>
+    <div class="card"><span class="tag">Words</span><h3>Text recall</h3><p>BM25 recall over string values in any view, each hit with its evidence, from Rust, the bindings, SPARQL and Cypher.</p></div>
+    <div class="card"><span class="tag">Hybrid</span><h3>Words and meaning together</h3><p>Text and vector channels fused by reciprocal rank, expanded to each hit’s layers and subject facts, with <code>via</code> saying how each arrived.</p></div>
+    <div class="card"><span class="tag">Evidence</span><h3>Ranked, never invented</h3><p>Ties break on confidence, confirmations, distinct authors and recency; absent evidence stays absent. Every policy has a name.</p></div>
+  </div>
+  <h3 class="group">Query</h3>
+  <div class="grid four">
+    <div class="card"><span class="tag">Languages</span><h3>SPARQL and Cypher</h3><p>SPARQL 1.1 with RDF 1.2 annotations and openCypher share one IR and one semantics table. A relationship is also a <code>:Statement</code> node with an id and a transaction.</p></div>
+    <div class="card"><span class="tag">Paths</span><h3>Native path engine</h3><p>Reachability, trails and shortest paths as an automaton search that can cross layers and stay inside named graphs.</p></div>
+    <div class="card"><span class="tag">Graphs</span><h3>Named graphs as tags</h3><p>A graph is a node or a statement, and membership is one more layer. <code>GRAPH</code>, <code>FROM</code> and <code>WITH</code> need no new table.</p></div>
+    <div class="card"><span class="tag">Joins</span><h3>Joins built for cycles</h3><p>On redb the native runner picks nested loops, hash joins or a worst-case-optimal join per pattern; on SQLite a leapfrog triejoin is opt-in. <code>explain</code> says which ran. <a href="articles/wcoj-on-kv.html">How</a>.</p></div>
+  </div>
+  <h3 class="group">For agents and operations</h3>
+  <div class="grid four">
+    <div class="card"><span class="tag">Agents</span><h3>An MCP server</h3><p><code>tiramemsu-mcp</code> gives Claude Code, Claude Desktop or any MCP client typed memory tools, from <code>assert</code> to <code>recall</code>, with a read-only mode.</p></div>
+    <div class="card"><span class="tag">Shell</span><h3>The <code>tm</code> command</h3><p>Create, inspect, query (table, JSON, CSV, N-Triples, any time view), import and export RDF, convert between engines, compact and benchmark.</p></div>
+    <div class="card"><span class="tag">Budgets</span><h3>Deadlines and cancellation</h3><p>Bound any call by time, rows, bytes or the wait for a reader. Over a limit is a typed error, never a silent prefix.</p></div>
+    <div class="card"><span class="tag">Bulk and portable</span><h3>Large loads, fact bundles</h3><p>Import sessions commit in chunks. Export a fact with its layers and evidence, and import it into another memory idempotently.</p></div>
+  </div>
+  <h3 class="group">Run anywhere</h3>
+  <div class="grid four">
+    <div class="card"><span class="tag">Engines</span><h3>SQLite or redb</h3><p>Choose when you create a file; opening detects it. Both hold the same ids, clocks and history, and <code>tm convert</code> replays one into the other. <a href="articles/two-engines.html">Which to pick</a>.</p></div>
+    <div class="card"><span class="tag">Browser</span><h3>The engine in a Web Worker</h3><p>SQLite compiled to WebAssembly, in memory or in OPFS, with the same file format, vector and text recall included.</p></div>
+    <div class="card"><span class="tag">Lean</span><h3>Optional query front ends</h3><p>Turn off default features and the crate links no parser or planner; transactions, views and recall still work.</p></div>
+    <div class="card"><span class="tag">Verified</span><h3>Specs, tests and papers</h3><p>Capability specs written before the code, property tests against brute force, both engines checked row for row, W3C and TCK harnesses, and a formal model with proofs.</p></div>
+  </div>
+</div></section>
+
+<section id="matrix"><div class="wrap">
+  <h2>Feature matrix</h2>
+  <p class="sub">Where each feature runs. Python, Node.js and the browser share one JSON bridge, so they expose the same operations; the MCP server exposes a curated set of tools; the <code>tm</code> command line reaches the rest through SPARQL and Cypher.</p>
+  <table class="matrix">
+    <thead>
+      <tr><th>Feature</th><th>Rust</th><th>Python</th><th>Node.js</th><th>Browser</th><th>MCP</th><th class="eng">SQLite</th><th>redb</th></tr>
+    </thead>
+    <tbody>
+      <tr class="grp"><td colspan="8">Remember</td></tr>
+      <tr><td>Statement ids and layers</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>Supersede and confirm</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>Retract with cascade</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="n">–</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>Speculative <code>with</code> blocks</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="n">–</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>Predicate schemas</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="p">checked</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>Conflicts and bundle previews</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>Checkpoints: tag, diff, revert</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>Fact bundles (export, import)</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr class="grp"><td colspan="8">Branch</td></tr>
+      <tr><td>Fork, list, discard</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="n">not tested</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>Merge-back: preview, apply, undo</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="n">not tested</td><td class="p">clean only, opt-in</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>Merge requests and policy</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="n">not tested</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>Rebase</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="n">not tested</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr class="grp"><td colspan="8">Time travel</td></tr>
+      <tr><td>Now, as-of, history, valid-at views</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>Time-respecting journeys</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="p">via query</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>Dependents (what breaks if retracted)</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>Saved answers and recheck</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y eng">✓</td><td class="n">not yet</td></tr>
+      <tr class="grp"><td colspan="8">Reason (opt-in feature <code>n3</code>, built from the repository)</td></tr>
+      <tr><td>N3 reasoning over any view, with proofs</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="p">builds, untested</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>Stored rule sets and grounded materialization</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="p">builds, untested</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+
+      <tr class="grp"><td colspan="8">Datalog (opt-in feature <code>datalog</code>, published as <code>tm-datalog</code>)</td></tr>
+      <tr><td>Datalog goals and rules over valid time (DatalogMTL, Allen relations)</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="p">builds, untested</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>Constraints enforced at commit</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="p">builds, untested</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>Programs materialized as grounded beliefs</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="p">builds, untested</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr class="grp"><td colspan="8">ELPI (opt-in feature <code>elpi</code>, links libleanelpi; macOS and Linux)</td></tr>
+      <tr><td>ELPI goals, checks and conclusions over any view</td><td class="y">✓</td><td class="n">–</td><td class="n">–</td><td class="n">–</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>ELPI validators enforced at commit</td><td class="y">✓</td><td class="n">–</td><td class="n">–</td><td class="n">–</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>ELPI programs materialized as grounded beliefs</td><td class="y">✓</td><td class="n">–</td><td class="n">–</td><td class="n">–</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr class="grp"><td colspan="8">Recall</td></tr>
+      <tr><td>Text recall (BM25)</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y eng">FTS5</td><td class="y">own index</td></tr>
+      <tr><td>Vector search, exact and view-aware</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>Hybrid recall with expansion</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>Vector indexes from SPARQL and Cypher</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="p">own tools</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr class="grp"><td colspan="8">Query</td></tr>
+      <tr><td>SPARQL 1.1 with RDF 1.2 annotations</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>SPARQL Update and Cypher writes</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="n">–</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>openCypher reads, <code>:Statement</code> view</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>Paths, trails, shortest paths</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="p">via query</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>Named graphs and metagraphs</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="p">via query</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>Worst-case-optimal joins</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="p">on redb</td><td class="p eng">opt-in LFTJ</td><td class="y">automatic</td></tr>
+      <tr><td>Explain</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="n">–</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr class="grp"><td colspan="8">Operations</td></tr>
+      <tr><td>Budgets and cancellation</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="n">–</td><td class="y">✓</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>Bulk import sessions</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="n">–</td><td class="n">–</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>Concurrent readers</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="n">one call at a time</td><td class="n">–</td><td class="p eng">reader pool</td><td class="y">unlimited snapshots</td></tr>
+      <tr><td>Durability modes, sync</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="n">–</td><td class="n">–</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>Convert between engines</td><td class="y">✓</td><td class="n">–</td><td class="n">–</td><td class="n">–</td><td class="n">–</td><td class="y eng">✓</td><td class="y">✓</td></tr>
+      <tr><td>Runs in the browser</td><td class="n">–</td><td class="n">–</td><td class="n">–</td><td class="y">✓</td><td class="n">–</td><td class="y eng">✓</td><td class="n">–</td></tr>
+    </tbody>
+  </table>
+  <p class="sub">✓ supported · – not offered on that surface. “via query” means the MCP <code>query</code> tool reaches it through SPARQL or Cypher; “checked” means schemas are enforced on MCP writes but defined elsewhere; “own tools” means dedicated MCP tools rather than query writes. “planned” marks N3 reasoning, specified in full (<a href="n3/">the N3 book</a>) but not yet released. “clean only, opt-in” means the MCP <code>merge_back</code> tool exists only with <code>--allow-merge</code> and applies only clean previews; “not tested” means forks need a file system and have no browser test. The command line converts, compacts and benchmarks either engine. redb is experimental.</p>
+  <h3 class="group">Which engine?</h3>
+  <div class="grid">
+    <div class="card"><span class="tag">Default</span><h3>SQLite</h3><p>The smallest files, the browser build, FTS5, saved answers, and the most mature planner for star-shaped lookups. Pick it unless one of the reasons on the right applies.</p></div>
+    <div class="card"><span class="tag">Experimental</span><h3>redb</h3><p>Many agents reading at once, queries with cycles (who else is connected to both, which claims support each other), large loads, or a storage path with no C in it.</p></div>
+  </div>
+</div></section>
+</main>
+
+<footer><div class="wrap">
+  <span>Tiramemsu · MIT OR Apache-2.0 · <a href="https://github.com/Volland/tiramemsu">github.com/Volland/tiramemsu</a></span>
+  <span><a href="https://bsky.app/profile/tiramemsu.com" rel="me">Bluesky @tiramemsu.com</a> · <a href="https://fosstodon.org/@vpavlyshyn" rel="me">Mastodon @vpavlyshyn@fosstodon.org</a></span>
+  <span><a href="impressum.html">Impressum</a> · <a href="datenschutz.html">Datenschutz</a> · <a href="agb.html">AGB</a></span>
+  <span>Static page: no scripts, no trackers, no external fonts. No tiramisu was harmed, and none was deleted.</span>
+</div></footer>
+</body>
+</html>
