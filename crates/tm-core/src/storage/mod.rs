@@ -18,7 +18,7 @@ use crate::exec::{Executor, Host, HostOptions, SqlValue};
 /// adds the `lineage` table with the file's UUID ([`DDL_LINEAGE`]); format 7 adds
 /// `merge_map`, `merge_cursor`, `merge_source` and `rebase_map` ([`DDL_MERGE_BACK`]);
 /// format 8 adds the `seal_key` table of crypto-shredding ([`DDL_SEAL`]).
-pub const FORMAT_VERSION: i64 = 8;
+pub const FORMAT_VERSION: i64 = 9;
 
 /// The format-1 DDL: tables, indexes, the `event` view and the invariant triggers.
 // @lat: [[storage#Schema]]
@@ -50,6 +50,10 @@ pub const DDL_MERGE_BACK: &str = include_str!("ddl_merge_back.sql");
 /// The format-8 DDL: the `seal_key` table and its no-delete and destroy-once triggers.
 // @lat: [[time-model#Erasure]]
 pub const DDL_SEAL: &str = include_str!("ddl_seal.sql");
+
+/// The format-9 DDL: the origin registry, inherited ranges, `merged_from` and `sync_peer`.
+// @lat: [[branching#Two Merge Modes]]
+pub const DDL_SYNC: &str = include_str!("ddl_sync.sql");
 
 /// Names reserved by format 1 for later milestones (never created by format 1).
 /// `seal_key` is created by format 8.

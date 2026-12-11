@@ -51,6 +51,7 @@ mod n3_materialize;
 mod pool;
 mod rebase;
 mod review;
+mod sync;
 #[cfg(all(feature = "sparql", feature = "cypher"))]
 mod saved;
 #[cfg(feature = "sparql")]
@@ -58,6 +59,8 @@ mod sparql;
 mod view;
 
 pub use backend::{Backend, Durability};
+pub use sync::PeerAssignment;
+pub use tm_core::sync::{OriginRange, OriginRow};
 pub use budget::QueryBudget;
 pub use bundle::{BundleFormat, BUNDLE_FORMAT};
 pub use checkpoint::{DiffEntry, DiffReport, RevertPreview, TagInfo};

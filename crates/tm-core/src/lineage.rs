@@ -339,6 +339,22 @@ impl TxHandle<'_> {
         Ok(iri)
     }
 
+    /// Records the origin number given to a peer: `(fork sys:peerOrigin n)`.
+    ///
+    /// # Errors
+    ///
+    /// The errors of an engine write.
+    // @tg: implements:: [[openspec:memory-merge#Peers take origin numbers from their parent]]
+    pub fn record_peer_origin(&mut self, uuid: &str, origin: u16) -> Result<()> {
+        self.write_engine(
+            Value::iri(fork_iri(uuid)),
+            Value::iri(vocab::SYS_PEER_ORIGIN),
+            Value::Int(i64::from(origin)),
+            Valid::ALWAYS,
+        )
+        .map(|_| ())
+    }
+
     /// Records that the fork with this UUID was thrown away:
     /// `(fork sys:discarded true)`.
     ///

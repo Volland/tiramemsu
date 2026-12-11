@@ -102,6 +102,12 @@ impl Db {
         if theirs.uuid == me.uuid {
             return Err(Error::SameIdentity { uuid: me.uuid });
         }
+        // a peer's ids are canonical across files; merge-back would re-mint them
+        if child.kv().is_none() && child.origin()? != 0 {
+            return Err(Error::unsupported(
+                "merge-back of a peer (peers exchange change sets instead)",
+            ));
+        }
         let unknown = || Error::UnknownFork {
             what: theirs.uuid.clone(),
         };

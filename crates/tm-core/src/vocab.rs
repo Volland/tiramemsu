@@ -140,9 +140,12 @@ pub const SYS_MERGE_UNDONE: &str = "urn:tiramemsu:sys:mergeUndone";
 pub const SYS_MERGE_APPROVAL: &str = "urn:tiramemsu:sys:mergeApproval";
 /// `(new_fork sys:rebasedFrom old_fork)`: a rebase lineage link (engine-owned).
 pub const SYS_REBASED_FROM: &str = "urn:tiramemsu:sys:rebasedFrom";
+/// `(fork sys:peerOrigin n)`: the origin number given to a peer (engine-owned,
+/// OpenSpec change `add-memory-merge`).
+pub const SYS_PEER_ORIGIN: &str = "urn:tiramemsu:sys:peerOrigin";
 /// Every lineage predicate. Statements with one of these are bookkeeping: a
 /// revert neither retracts nor restores them and a diff leaves them out.
-pub const SYS_LINEAGE: [&str; 11] = [
+pub const SYS_LINEAGE: [&str; 12] = [
     SYS_FORKED_TO,
     SYS_FORK_LABEL,
     SYS_FORK_EXPIRES,
@@ -154,6 +157,7 @@ pub const SYS_LINEAGE: [&str; 11] = [
     SYS_MERGE_UNDONE,
     SYS_MERGE_APPROVAL,
     SYS_REBASED_FROM,
+    SYS_PEER_ORIGIN,
 ];
 /// The IRI prefix of a fork: `urn:tiramemsu:fork:<uuid>`.
 pub const FORK_IRI_PREFIX: &str = "urn:tiramemsu:fork:";

@@ -43,6 +43,8 @@ host_test! {
                 "merge_map", "merge_cursor", "merge_source", "rebase_map",
                 // format 8: sealing keys
                 "seal_key",
+                // format 9: peer sync
+                "origin", "origin_range", "merged_from", "sync_peer",
             ])
         );
         assert_eq!(
@@ -73,10 +75,16 @@ host_test! {
             "rebase_map_no_update",
             "seal_key_no_delete",
             "seal_key_destroy_once",
+            "origin_no_delete",
+            "origin_no_update",
+            "origin_range_no_delete",
+            "origin_range_no_update",
+            "merged_from_no_delete",
+            "merged_from_no_update",
         ] {
             assert!(triggers.contains(t), "{t}");
         }
-        assert_eq!(triggers.len(), 21);
+        assert_eq!(triggers.len(), 27);
     }
 }
 
@@ -119,7 +127,7 @@ fn interrupted_creation_leaves_no_half_initialised_file() {
             &[],
         )
         .unwrap();
-    assert_eq!(n, Some(15));
+    assert_eq!(n, Some(19));
 }
 
 host_test! {
@@ -162,6 +170,7 @@ host_test! {
             .chain(storage::split_statements(storage::DDL_LINEAGE))
             .chain(storage::split_statements(storage::DDL_MERGE_BACK))
             .chain(storage::split_statements(storage::DDL_SEAL))
+            .chain(storage::split_statements(storage::DDL_SYNC))
             .map(|s| s.trim_end_matches(';').trim().to_string())
             .collect();
         assert_eq!(stored, expected);
@@ -260,7 +269,7 @@ host_test! {
         let want: Vec<(String, i64)> = [
             ("format_version", storage::FORMAT_VERSION), ("last_instant", 0), ("last_t", 0),
             ("multi_version", 0), ("next_bnode", 1), ("next_node", 1), ("next_stmt", 1),
-            ("next_term", 1), ("text_index", 0), ("text_stale", 0),
+            ("next_term", 1), ("origin", 0), ("text_index", 0), ("text_stale", 0),
         ]
         .iter()
         .map(|(k, v)| (k.to_string(), *v))
@@ -536,7 +545,7 @@ fn foreign_and_empty_files() {
     let mut s = Store::open(&MinimalHost::new(), &no_tables, StoreOptions::default()).unwrap();
     assert_eq!(
         s.executor().query_i64("SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'", &[]).unwrap(),
-        Some(15)
+        Some(19)
     );
 }
 
@@ -747,7 +756,12 @@ host_test! {
         {
             let raw = db.raw();
             raw.execute_batch(
-                "DROP TABLE seal_key;
+                "DROP TABLE sync_peer;
+                 DROP TABLE merged_from;
+                 DROP TABLE origin_range;
+                 DROP TABLE origin;
+                 DELETE FROM meta WHERE key = 'origin';
+                 DROP TABLE seal_key;
                  DROP TABLE rebase_map;
                  DROP TABLE merge_source;
                  DROP TABLE merge_cursor;

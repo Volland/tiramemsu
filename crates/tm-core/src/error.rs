@@ -502,6 +502,37 @@ pub enum Error {
         /// The shared UUID.
         uuid: String,
     },
+    /// Origin number `origin` is already taken by another file, or this file
+    /// already has another number (OpenSpec change `add-memory-merge`).
+    #[error("origin {origin} conflicts: {reason}")]
+    OriginConflict {
+        /// The origin number.
+        origin: u16,
+        /// What clashes.
+        reason: String,
+    },
+    /// The operation needs this file to have an origin number first.
+    #[error("this file has no origin number: make it a peer of its parent or call set_origin")]
+    OriginUnset,
+    /// The parent has handed out all 4 095 origin numbers.
+    #[error("all 4095 origin numbers are taken")]
+    OriginsExhausted,
+    /// A change set holds a statement whose id is known with other content.
+    #[error("merge conflict on {id}: {reason}")]
+    MergeConflict {
+        /// The canonical id.
+        id: String,
+        /// How the content differs.
+        reason: String,
+    },
+    /// A merge carries more retractions of local statements than allowed.
+    #[error("merge refused: it retracts {retracts_local} local statements (allowed {max})")]
+    MergeRefused {
+        /// Retractions of statements this file originated.
+        retracts_local: usize,
+        /// `MergeOptions::max_retracts_local`.
+        max: usize,
+    },
     /// A fork could not be made; nothing was left behind.
     #[error("fork failed: {reason}")]
     ForkFailed {

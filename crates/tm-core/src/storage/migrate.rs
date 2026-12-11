@@ -28,7 +28,7 @@ impl std::fmt::Debug for Migration {
 /// The migrations of this build: format 1 to 2 adds the text-index bookkeeping,
 /// format 2 to 3 the saved-answer tables, format 3 to 4 the transaction-date guards,
 /// format 4 to 5 the embedding table, format 5 to 6 the lineage table, format 6 to 7
-/// the merge-back and rebase tables, format 7 to 8 the `seal_key` table.
+/// the merge-back and rebase tables, format 7 to 8 the `seal_key` table, format 8 to 9 the sync tables.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         from: 1,
@@ -58,7 +58,22 @@ pub const MIGRATIONS: &[Migration] = &[
         from: 7,
         apply: v7_to_v8,
     },
+    Migration {
+        from: 8,
+        apply: v8_to_v9,
+    },
 ];
+
+/// Format 8 to 9: the empty sync tables of `add-memory-merge` and `meta.origin = 0`.
+/// No graph row is read or written; a file that never syncs behaves as before.
+// @lat: [[branching#Two Merge Modes]]
+fn v8_to_v9(exec: &mut dyn Executor) -> Result<()> {
+    for stmt in super::split_statements(super::DDL_SYNC) {
+        exec.execute_batch(&stmt)?;
+    }
+    exec.execute_batch("INSERT OR IGNORE INTO meta(key, value) VALUES ('origin', 0)")?;
+    Ok(())
+}
 
 /// Format 7 to 8: the empty `seal_key` table of crypto-shredding (OpenSpec change
 /// `add-crypto-shredding`) with its no-delete and destroy-once triggers. No graph
