@@ -166,6 +166,7 @@ pub trait TxOps {
     fn clear_volatile(&mut self, s: Obj, key: Obj) -> Result<()>;
     fn erase_subject(&mut self, subject: Obj) -> Result<bool>;
     fn seal_for(&mut self, s: Obj, p: Obj, value: &Value) -> Result<ObjectId>;
+    fn merge(&mut self, cs: &crate::merge::ChangeSet, opts: &crate::merge::MergeOptions) -> Result<crate::merge::MergeReport>;
     fn import_bundle(&mut self, bundle: &Bundle) -> Result<ImportReport>;
     fn embedding_model(&mut self, model: Obj) -> Result<Option<EmbeddingModel>>;
     fn define_embedding_model(&mut self, model: Obj, def: &EmbeddingModel) -> Result<bool>;
@@ -397,6 +398,13 @@ macro_rules! forward_tx_ops {
             subject: $crate::handle::__Obj,
         ) -> $crate::handle::__Result<bool> {
             Self::erase_subject(self, subject)
+        }
+        fn merge(
+            &mut self,
+            cs: &$crate::merge::ChangeSet,
+            opts: &$crate::merge::MergeOptions,
+        ) -> $crate::handle::__Result<$crate::merge::MergeReport> {
+            Self::merge(self, cs, opts)
         }
         fn seal_for(
             &mut self,
@@ -759,6 +767,19 @@ impl<'a> TxHandle<'a> {
     #[doc(hidden)]
     pub fn seal_for(&mut self, s: impl IntoObj, p: impl IntoObj, value: &Value) -> Result<ObjectId> {
         self.ops.seal_for(s.into_obj(), p.into_obj(), value)
+    }
+
+    /// Merges a peer's change set (see `Tx::merge` on the SQL engine).
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` on a backend without peer sync (redb), and those of the merge.
+    pub fn merge(
+        &mut self,
+        cs: &crate::merge::ChangeSet,
+        opts: &crate::merge::MergeOptions,
+    ) -> Result<crate::merge::MergeReport> {
+        self.ops.merge(cs, opts)
     }
 
     /// Upserts a volatile value.

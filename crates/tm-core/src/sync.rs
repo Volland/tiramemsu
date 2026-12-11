@@ -276,6 +276,19 @@ impl OriginContext {
         self.own
     }
 
+    /// The canonical `(origin, counter)` of local counter `counter` of `kind`: the
+    /// origin of the smallest inherited range that covers it, else this file's own.
+    pub fn canonical(&self, kind: IdKind, counter: u64) -> (u16, u64) {
+        let origin = self
+            .ranges
+            .iter()
+            .filter(|r| r.kind == kind && counter <= r.hi)
+            .map(|r| (r.hi, r.origin))
+            .min()
+            .map_or(self.own, |(_, o)| o);
+        (origin, counter)
+    }
+
     /// The payload (`origin << 48 | counter`, or the bare counter for a local id)
     /// that names canonical id `(origin, counter)` of `kind` in this file: local
     /// when the origin is the file's own or the range that covers the counter

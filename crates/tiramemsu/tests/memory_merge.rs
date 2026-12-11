@@ -2,6 +2,7 @@
 //! sets and merge.
 
 use tiramemsu::*;
+use tm_core::SqlValue;
 
 fn v(s: &str) -> Value {
     Value::iri(format!("urn:tiramemsu:v:{s}"))
@@ -152,4 +153,176 @@ fn an_unregistered_foreign_origin_is_rejected() {
         .now()
         .sparql(&format!("INSERT DATA {{ <{foreign}> <urn:tiramemsu:v:note> \"x\" }}"));
     assert!(matches!(r, Err(Error::Unsupported { .. })), "{r:?}");
+}
+
+// ---------------------------------------------------------------------------
+// Change sets and merge
+
+struct Fleet {
+    _dir: tempfile::TempDir,
+    p: Db,
+    a: Db,
+    b: Db,
+}
+
+/// A root P (origin 1) with two peer forks A (2) and B (3).
+fn fleet() -> Fleet {
+    let dir = tempfile::tempdir().unwrap();
+    let p = open(dir.path(), "p.db");
+    let a = fork(&p, dir.path(), "a.db");
+    let b = fork(&p, dir.path(), "b.db");
+    p.make_peer(&a).unwrap();
+    p.make_peer(&b).unwrap();
+    Fleet { _dir: dir, p, a, b }
+}
+
+fn export(db: &Db, since: u64) -> ChangeSet {
+    db.export_changes(since, &ExportOptions::default()).unwrap()
+}
+
+fn all_of(db: &Db) -> Vec<(String, Value, Value, bool)> {
+    // (canonical-looking id, predicate, object, retracted) for every user statement
+    let mut out = Vec::new();
+    let view = db.history();
+    for t in view.triples(None, None, None).unwrap() {
+        let p = view.decode(t.p).unwrap();
+        if !p.lexical().starts_with("urn:tiramemsu:v:") {
+            continue;
+        }
+        out.push((
+            Value::Stmt(t.eid).lexical(),
+            p,
+            view.decode(t.o).unwrap(),
+            t.t_ret.is_some(),
+        ));
+    }
+    out.sort_by(|x, y| x.0.cmp(&y.0));
+    out
+}
+
+// @tg: verifies:: [[openspec:memory-merge#Canonical ids and foreign identity#Statement keeps its id across files]]
+#[test]
+fn a_statement_keeps_one_canonical_id_across_files() {
+    let f = fleet();
+    let e = assert_one(&f.a, "x", "p", "o");
+    let cs = export(&f.a, 0);
+    assert_eq!(cs.origin, 2);
+    let st = cs.statements.iter().find(|s| s.id.counter == e.n()).unwrap();
+    assert_eq!(st.id.origin, 2);
+    let r = f.p.merge(&cs, &MergeOptions::default()).unwrap();
+    assert_eq!(r.inserted.len(), 1);
+    // P holds it as origin 2, rendered with the dotted form
+    assert_eq!(r.inserted[0].oid().origin(), Some(2));
+    assert_eq!(Value::Stmt(r.inserted[0]).lexical(), format!("urn:tiramemsu:stmt:2.{}", e.n()));
+    // B merges P's relay and holds the same canonical statement
+    let relay = export(&f.p, 0);
+    let rb = f.b.merge(&relay, &MergeOptions::default()).unwrap();
+    assert!(rb.inserted.iter().any(|x| Value::Stmt(*x).lexical().ends_with(&format!("2.{}", e.n()))));
+    // A still holds it as local
+    assert_eq!(e.oid().origin(), Some(0));
+    // and merging A's own change set at A inserts nothing (own statements come home)
+    let back = f.a.merge(&export(&f.p, 0), &MergeOptions::default()).unwrap();
+    assert!(back.inserted.is_empty(), "{back:?}");
+}
+
+// @tg: verifies:: [[openspec:memory-merge#Merge is union with earliest retraction#Content mismatch]]
+#[test]
+fn a_known_id_with_other_content_is_a_merge_conflict() {
+    let f = fleet();
+    assert_one(&f.a, "x", "p", "o");
+    let mut cs = export(&f.a, 0);
+    f.p.merge(&cs, &MergeOptions::default()).unwrap();
+    let before = all_of(&f.p);
+    let st = cs.statements.iter_mut().find(|s| matches!(&s.o, CTerm::Value(Value::Iri(i)) if i.ends_with(":o"))).unwrap();
+    st.o = CTerm::Value(v("different"));
+    let err = f.p.merge(&cs, &MergeOptions::default()).unwrap_err();
+    assert!(matches!(err, Error::MergeConflict { .. }), "{err}");
+    assert_eq!(all_of(&f.p), before);
+}
+
+// @tg: verifies:: [[openspec:memory-merge#Merge is union with earliest retraction#Remote retraction cascades local layers]]
+#[test]
+fn a_remote_retraction_cascades_local_layers() {
+    let f = fleet();
+    let e = assert_one(&f.a, "x", "p", "o");
+    f.p.merge(&export(&f.a, 0), &MergeOptions::default()).unwrap();
+    // P layers a note on A's statement, through the dotted form
+    let iri = format!("urn:tiramemsu:stmt:2.{}", e.n());
+    f.p.now().sparql(&format!("INSERT DATA {{ <{iri}> <urn:tiramemsu:v:note> \"x\" }}")).unwrap();
+    // A retracts and P merges the retraction
+    let since = f.a.last_t().unwrap();
+    f.a.transact(TxOptions::default(), |tx| tx.retract(e).map(|_| ())).unwrap();
+    let r = f.p.merge(&export(&f.a, since), &MergeOptions::default()).unwrap();
+    assert_eq!(r.retracted.len(), 1);
+    assert_eq!(r.retracted[0].1, RetKind::Explicit);
+    assert_eq!(r.cascaded.len(), 1, "the local note");
+    let kinds: Vec<(bool, Option<RetKind>)> = {
+        let v = f.p.history();
+        v.triples(None, None, None)
+            .unwrap()
+            .iter()
+            .filter(|t| v.decode(t.p).unwrap() == v_p("note") || v.decode(t.p).unwrap() == v_p("p"))
+            .map(|t| (t.t_ret.is_some(), t.ret_kind))
+            .collect()
+    };
+    assert!(kinds.contains(&(true, Some(RetKind::Explicit))));
+    assert!(kinds.contains(&(true, Some(RetKind::Cascade))));
+}
+
+fn v_p(s: &str) -> Value {
+    v(s)
+}
+
+// @tg: verifies:: [[openspec:memory-merge#Merge keeps memory grounded and origins apart#Origin time kept]]
+#[test]
+fn origin_time_is_kept_and_t_add_is_the_merge_transaction() {
+    let f = fleet();
+    let e = assert_one(&f.a, "x", "p", "o");
+    let cs = export(&f.a, 0);
+    let st = cs.statements.iter().find(|s| s.id.counter == e.n()).unwrap().clone();
+    let r = f.p.merge(&cs, &MergeOptions::default()).unwrap();
+    let merged = r.inserted[0];
+    let t_add = f.p.history().triples(None, None, None).unwrap().into_iter().find(|t| t.eid == merged).unwrap().t_add;
+    assert_eq!(t_add.0, f.p.last_t().unwrap());
+    let rows = f.p.read_sql(&format!("SELECT origin, origin_t, origin_instant FROM merged_from WHERE eid = {}", merged.oid().raw())).unwrap();
+    assert_eq!(rows[0][0], SqlValue::Integer(2));
+    assert_eq!(rows[0][1], SqlValue::Integer(st.origin_t));
+    assert_eq!(rows[0][2], SqlValue::Integer(st.origin_instant));
+}
+
+// @tg: verifies:: [[openspec:memory-merge#Merge keeps memory grounded and origins apart#Late arrival on a retracted base]]
+#[test]
+fn a_late_arrival_on_a_retracted_base_converges_in_either_order() {
+    let f = fleet();
+    // A asserts the base; everyone gets it
+    let base = assert_one(&f.a, "x", "p", "o");
+    let first = export(&f.a, 0);
+    f.p.merge(&first, &MergeOptions::default()).unwrap();
+    f.b.merge(&first, &MergeOptions::default()).unwrap();
+    // A retracts the base, B layers a note on it
+    let a_mark = f.a.last_t().unwrap();
+    f.a.transact(TxOptions::default(), |tx| tx.retract(base).map(|_| ())).unwrap();
+    let iri = format!("urn:tiramemsu:stmt:2.{}", base.n());
+    let b_mark = f.b.last_t().unwrap();
+    f.b.now().sparql(&format!("INSERT DATA {{ <{iri}> <urn:tiramemsu:v:note> \"late\" }}")).unwrap();
+    let retraction = export(&f.a, a_mark);
+    let layer = export(&f.b, b_mark);
+    // P merges the retraction first, then the layer
+    f.p.merge(&retraction, &MergeOptions::default()).unwrap();
+    let r1 = f.p.merge(&layer, &MergeOptions::default()).unwrap();
+    assert_eq!(r1.late_arrivals.len(), 1);
+    // a fourth file would take them the other way round: use A itself
+    let r2 = f.a.merge(&layer, &MergeOptions::default()).unwrap();
+    assert_eq!(r2.late_arrivals.len(), 1, "the layer arrives over the retracted base in A too");
+    let note_state = |db: &Db| {
+        let v = db.history();
+        v.triples(None, None, None)
+            .unwrap()
+            .into_iter()
+            .filter(|t| v.decode(t.p).unwrap() == v_p("note"))
+            .map(|t| (t.t_ret.is_some(), t.ret_kind))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(note_state(&f.p), vec![(true, Some(RetKind::Cascade))]);
+    assert_eq!(note_state(&f.a), vec![(true, Some(RetKind::Cascade))]);
 }

@@ -20,6 +20,7 @@
 mod backend;
 mod budget;
 mod bundle;
+mod changeset;
 mod checkpoint;
 #[cfg(feature = "cypher")]
 mod cypher;
@@ -59,7 +60,12 @@ mod sparql;
 mod view;
 
 pub use backend::{Backend, Durability};
-pub use sync::PeerAssignment;
+pub use changeset::{ChangeSetFormat, CHANGESET_FORMAT};
+pub use sync::{MergePreview, PeerAssignment, SyncPeer};
+pub use tm_core::merge::{
+    CTerm, CanonId, ChangeRetraction, ChangeSet, ChangeStatement, ExportFilter, ExportOptions,
+    MergeOptions, MergeReport,
+};
 pub use tm_core::sync::{OriginRange, OriginRow};
 pub use budget::QueryBudget;
 pub use bundle::{BundleFormat, BUNDLE_FORMAT};

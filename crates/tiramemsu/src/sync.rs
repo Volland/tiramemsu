@@ -3,7 +3,11 @@
 //! from its parent ([`Db::make_peer`]) or from the operator ([`Db::set_origin`]).
 //! SQLite only; a key-value file answers `Unsupported`.
 
+use tm_core::merge::{self, ChangeSet, ExportOptions, MergeOptions, MergeReport};
 use tm_core::sync::{self, IdKind, OriginRange, OriginRow};
+use tm_core::{SqlValue, TxId, TxReport};
+
+use crate::review::PreviewScope;
 use tm_core::{Error, Executor, Result};
 
 use crate::db::{Db, Writer};
@@ -18,6 +22,42 @@ pub struct PeerAssignment {
     pub origin: u16,
     /// False when the fork already was a peer and nothing changed.
     pub new: bool,
+}
+
+/// The cursors kept for one peer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyncPeer {
+    /// The peer's lineage UUID.
+    pub uuid: String,
+    /// The peer's transactions applied here so far.
+    pub received_to_t: u64,
+    /// This file's transactions exported to the peer so far.
+    pub sent_to_t: u64,
+}
+
+/// The result of [`Db::preview_merge`]: what merging a change set now would do,
+/// computed with the real merge in a dry-run transaction and discarded.
+#[derive(Debug)]
+pub struct MergePreview {
+    /// What the merge would insert, retract and cascade; `None` on failure.
+    pub merge: Option<MergeReport>,
+    /// The dry-run transaction report, with the commit-time check violations.
+    pub report: Option<TxReport>,
+    /// Why the merge would fail (`MergeConflict`, `MergeRefused`, `OriginConflict`, ...).
+    pub failure: Option<Error>,
+    /// The state the preview was computed in.
+    pub scope: PreviewScope,
+}
+
+impl MergePreview {
+    /// True when the merge would commit if nothing changed first.
+    pub fn would_commit(&self) -> bool {
+        self.failure.is_none()
+            && self
+                .report
+                .as_ref()
+                .is_none_or(|r| r.constraint_violations.is_empty())
+    }
 }
 
 fn no_redb() -> Error {
@@ -278,5 +318,143 @@ impl Db {
             origin: n,
             new,
         })
+    }
+
+    /// The sync cursors of every peer this file has exchanged changes with.
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` on a redb file, or a storage error.
+    pub fn sync_peers(&self) -> Result<Vec<SyncPeer>> {
+        if self.kv().is_some() {
+            return Err(no_redb());
+        }
+        self.read_committed(|e| {
+            let mut out = Vec::new();
+            e.query(
+                "SELECT uuid, received_to_t, sent_to_t FROM sync_peer ORDER BY uuid",
+                &[],
+                &mut |r| {
+                    out.push(SyncPeer {
+                        uuid: r[0].as_str().unwrap_or_default().to_string(),
+                        received_to_t: r[1].as_i64().unwrap_or(0).max(0) as u64,
+                        sent_to_t: r[2].as_i64().unwrap_or(0).max(0) as u64,
+                    });
+                    Ok(())
+                },
+            )?;
+            Ok(out)
+        })
+    }
+
+    /// The changes of this file's transactions after `since_t`, for a peer to merge.
+    /// See [`tm_core::merge::export_changes`] for what travels.
+    ///
+    /// # Errors
+    ///
+    /// `OriginUnset` when this file has no origin number, `Unsupported` on a redb
+    /// file, or a storage error.
+    // @tg: implements:: [[openspec:memory-merge#Incremental change sets]]
+    pub fn export_changes(&self, since_t: u64, opts: &ExportOptions) -> Result<ChangeSet> {
+        if self.kv().is_some() {
+            return Err(no_redb());
+        }
+        self.read_committed(|e| merge::export_changes(e, since_t, opts))
+    }
+
+    /// The changes for the peer `uuid` since the last export to it, without its own
+    /// assertions (design D6), recording what was sent in the peer's cursor.
+    ///
+    /// # Errors
+    ///
+    /// As [`Db::export_changes`], and `Unsupported` for an unknown peer.
+    // @tg: implements:: [[openspec:memory-merge#A peer is not sent its own assertions]]
+    pub fn export_changes_for(&self, uuid: &str, opts: &ExportOptions) -> Result<ChangeSet> {
+        let since = self
+            .sync_peers()?
+            .into_iter()
+            .find(|p| p.uuid == uuid)
+            .map_or(0, |p| p.sent_to_t);
+        let opts = ExportOptions {
+            peer: Some(uuid.to_string()),
+            ..opts.clone()
+        };
+        let cs = self.export_changes(since, &opts)?;
+        self.sync_write(|e| {
+            e.execute(
+                "INSERT INTO sync_peer(uuid, received_to_t, sent_to_t) VALUES (?1, 0, ?2) \
+                 ON CONFLICT(uuid) DO UPDATE SET sent_to_t = max(sent_to_t, excluded.sent_to_t)",
+                &[SqlValue::from(uuid), SqlValue::Integer(cs.to_t as i64)],
+            )?;
+            Ok(())
+        })?;
+        Ok(cs)
+    }
+
+    /// Merges `cs` in one transaction: the union of its statements with this file,
+    /// the earliest retraction of each, and the peer's cursor advanced. A refusal
+    /// (a constraint, `MergeConflict`, `MergeRefused`) writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// See `Tx::merge` and the commit-time check errors.
+    // @tg: implements:: [[openspec:memory-merge#Merge is union with earliest retraction]]
+    pub fn merge(&self, cs: &ChangeSet, opts: &MergeOptions) -> Result<MergeReport> {
+        let mut out = None;
+        self.transact(Default::default(), |tx| {
+            out = Some(tx.merge(cs, opts)?);
+            Ok(())
+        })?;
+        let r = out.expect("the merge body ran");
+        if !r.registered.is_empty() {
+            self.refresh_origin_context()?;
+        }
+        Ok(r)
+    }
+
+    /// Runs the merge as a dry run and reports what it would do, committing nothing.
+    ///
+    /// # Errors
+    ///
+    /// A host or budget error; a refusal of the merge is reported in
+    /// [`MergePreview::failure`].
+    // @tg: implements:: [[openspec:memory-merge#Merge preview]]
+    pub fn preview_merge(&self, cs: &ChangeSet, opts: &MergeOptions) -> Result<MergePreview> {
+        let mut outcome: Option<(Result<MergeReport>, TxId, i64)> = None;
+        let report = self.transact(
+            tiramemsu_dry_run(),
+            |tx| {
+                let (t, instant) = (tx.t(), tx.instant());
+                outcome = Some((tx.merge(cs, opts), t, instant));
+                Ok(())
+            },
+        )?;
+        let (r, t, instant) = outcome.expect("the dry run ran its body");
+        let scope = PreviewScope {
+            basis: TxId(t.0 - 1),
+            t,
+            instant,
+        };
+        Ok(match r {
+            Ok(m) => MergePreview {
+                merge: Some(m),
+                report: Some(report),
+                failure: None,
+                scope,
+            },
+            Err(e) => MergePreview {
+                merge: None,
+                report: None,
+                failure: Some(e),
+                scope,
+            },
+        })
+    }
+}
+
+fn tiramemsu_dry_run() -> tm_core::TxOptions {
+    tm_core::TxOptions {
+        dry_run: true,
+        ..Default::default()
     }
 }

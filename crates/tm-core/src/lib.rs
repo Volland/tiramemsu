@@ -22,6 +22,7 @@ pub mod read;
 pub mod recall;
 pub mod report;
 pub mod seal;
+pub mod merge;
 pub mod sync;
 pub mod sha256;
 pub mod sqlstore;

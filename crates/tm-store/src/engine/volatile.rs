@@ -15,6 +15,17 @@ impl Tx<'_> {
         })
     }
 
+    /// Peer sync is SQLite only for now.
+    pub fn merge(
+        &mut self,
+        _cs: &tm_core::merge::ChangeSet,
+        _opts: &tm_core::merge::MergeOptions,
+    ) -> Result<tm_core::merge::MergeReport> {
+        Err(Error::Unsupported {
+            feature: "peer sync on a redb file".to_string(),
+        })
+    }
+
     /// A backend without sealing has nothing to seal with.
     pub fn seal_for(
         &mut self,

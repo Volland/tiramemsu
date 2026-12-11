@@ -72,7 +72,7 @@ fn bad(reason: impl Into<String>) -> Error {
     }
 }
 
-fn term_json(t: &BTerm) -> J {
+pub(crate) fn term_json(t: &BTerm) -> J {
     match t {
         BTerm::Stmt(r) => json!({ "ref": r }),
         BTerm::Node(n) => json!({ "blank": n }),
@@ -86,7 +86,7 @@ fn term_json(t: &BTerm) -> J {
     }
 }
 
-fn term_from_json(j: &J, what: &str) -> Result<BTerm> {
+pub(crate) fn term_from_json(j: &J, what: &str) -> Result<BTerm> {
     let o = j
         .as_object()
         .ok_or_else(|| bad(format!("{what} is not a term object")))?;

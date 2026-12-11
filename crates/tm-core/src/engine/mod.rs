@@ -9,6 +9,7 @@ mod config;
 mod derive;
 mod embedding;
 mod graph;
+mod merge;
 mod ops;
 mod seal;
 #[doc(hidden)]
