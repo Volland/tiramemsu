@@ -1379,6 +1379,39 @@ class TestCheckpoints:
         assert e.value.code == "TagExists"
 
 
+# ------------------------------------------------------------------- peer sync
+
+
+class TestPeerSync:
+    def test_peers_exchange_change_sets(self, tmp_path: Any) -> None:
+        parent = Database(str(tmp_path / "parent.db"))
+        with parent.transact() as tx:
+            tx.assert_(iri("alice"), iri("worksAt"), iri("acme"))
+        child_path = str(tmp_path / "peer.db")
+        parent.fork(child_path)
+        made = parent.make_peer(child_path)
+        assert (made["origin"], made["new"]) == (2, True)
+        assert parent.origin() == 1
+        assert [o["n"] for o in parent.origins()] == [1, 2]
+
+        child = Database(child_path)
+        assert child.origin() == 2
+        with child.transact() as tx:
+            tx.assert_(iri("bob"), iri("worksAt"), iri("globex"))
+        cs = child.export_changes()
+        assert cs["format"] == "tiramemsu-changeset/1"
+
+        preview = parent.preview_merge(cs)
+        assert preview["wouldCommit"] is True
+        assert len(preview["merge"]["inserted"]) == 1
+        done = parent.merge(cs)
+        assert done["inserted"][0].startswith("urn:tiramemsu:stmt:2.")
+        assert parent.sync_peers()[0]["receivedToT"] == cs["toT"]
+        with pytest.raises(TiramemsuError) as e:
+            child.merge(cs)
+        assert e.value.code == "SameIdentity"
+
+
 # ------------------------------------------------------- forks, merge-back, rebase
 
 

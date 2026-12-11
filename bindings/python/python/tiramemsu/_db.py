@@ -1783,6 +1783,86 @@ class Database:
         out: List[Dict[str, Any]] = json.loads(_call(self._native, "forks", "{}"))
         return out
 
+    # ------------------------------------------------------------- peer sync
+
+    def origin(self) -> int:
+        """This file's origin number: 0 until it becomes a peer."""
+        n: int = json.loads(_call(self._native, "origin", "{}"))
+        return n
+
+    def origins(self) -> List[Dict[str, Any]]:
+        """The origin registry: ``[{"n", "uuid", "label"}]``."""
+        out: List[Dict[str, Any]] = json.loads(_call(self._native, "origins", "{}"))
+        return out
+
+    def sync_peers(self) -> List[Dict[str, Any]]:
+        """The sync cursors per peer: ``[{"uuid", "receivedToT", "sentToT"}]``."""
+        out: List[Dict[str, Any]] = json.loads(_call(self._native, "syncPeers", "{}"))
+        return out
+
+    def set_origin(self, origin: int) -> None:
+        """Number a file without a lineage parent, once (1 to 4095)."""
+        _call(self._native, "setOrigin", json.dumps({"origin": origin}))
+
+    def make_peer(self, path: str) -> Dict[str, Any]:
+        """Make the fork at *path* a peer: it takes the next origin number from
+        this file. Returns ``{"uuid", "origin", "new"}``."""
+        out: Dict[str, Any] = json.loads(
+            _call(self._native, "makePeer", json.dumps({"path": path}))
+        )
+        return out
+
+    def export_changes(
+        self,
+        *,
+        since: Optional[int] = None,
+        peer: Optional[str] = None,
+        graphs: Optional[List[str]] = None,
+        predicates: Optional[List[str]] = None,
+        metadata: bool = True,
+    ) -> Dict[str, Any]:
+        """The changes of this file's transactions after *since*, as a
+        ``tiramemsu-changeset/1`` dict for a peer to merge. With *peer* (its UUID)
+        and no *since*, the export starts where the last one to it ended and leaves
+        out the peer's own assertions."""
+        args: Dict[str, Any] = {"metadata": metadata}
+        if since is not None:
+            args["since"] = since
+        if peer is not None:
+            args["peer"] = peer
+        if graphs:
+            args["graphs"] = graphs
+        if predicates:
+            args["predicates"] = predicates
+        cs: Dict[str, Any] = json.loads(
+            _call(self._native, "exportChanges", json.dumps(args))
+        )
+        return cs
+
+    def preview_merge(
+        self, change_set: Dict[str, Any], *, max_retracts_local: Optional[int] = None
+    ) -> Dict[str, Any]:
+        """Dry-run a merge of *change_set*: ``{"wouldCommit", "failure",
+        "violations", "merge", "scope"}``. Refusals are reported, not raised."""
+        args: Dict[str, Any] = {"changeSet": change_set}
+        if max_retracts_local is not None:
+            args["maxRetractsLocal"] = max_retracts_local
+        out: Dict[str, Any] = json.loads(
+            _call(self._native, "previewMerge", json.dumps(args))
+        )
+        return out
+
+    def merge(
+        self, change_set: Dict[str, Any], *, max_retracts_local: Optional[int] = None
+    ) -> Dict[str, Any]:
+        """Merge a peer's *change_set*: the union of statements and the earliest
+        retraction of each, in one transaction."""
+        args: Dict[str, Any] = {"changeSet": change_set}
+        if max_retracts_local is not None:
+            args["maxRetractsLocal"] = max_retracts_local
+        out: Dict[str, Any] = json.loads(_call(self._native, "merge", json.dumps(args)))
+        return out
+
     def fork_status(self, path: str) -> Dict[str, Any]:
         """How far the fork at *path* and this database have moved apart:
         ``{"ahead", "behind"}``."""

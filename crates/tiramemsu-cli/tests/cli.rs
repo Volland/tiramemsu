@@ -847,3 +847,49 @@ fn erase_with_forks_reports_the_fork_it_could_not_reach() {
     let r = open.now().sparql("SELECT ?e WHERE { <urn:tiramemsu:v:alice> <urn:tiramemsu:v:email> ?e }").unwrap();
     assert_eq!(r.solutions().unwrap().rows[0][0], Some(Value::Erased));
 }
+
+// @tg: verifies:: [[openspec:memory-merge#Retractions of local statements are shown and bounded#A peer retracts this file's statements]]
+#[test]
+fn sync_export_preview_and_apply_with_the_retraction_guard() {
+    use tiramemsu::{Db, OpenOptions, TxOptions, Valid, Value};
+    let dir = tempfile::tempdir().unwrap();
+    let parent = p(dir.path(), "parent.db");
+    let child = p(dir.path(), "child.db");
+    let v = |s: &str| Value::iri(format!("urn:tiramemsu:v:{s}"));
+    let own = {
+        let db = Db::open(&parent, OpenOptions::default()).unwrap();
+        let mut e = None;
+        db.transact(TxOptions::default(), |tx| {
+            e = Some(tx.assert(v("a"), v("p"), v("mine"), Valid::ALWAYS)?.eid());
+            Ok(())
+        })
+        .unwrap();
+        e.unwrap()
+    };
+    ok(&["fork", &parent, &child]);
+    assert!(ok(&["make-peer", &parent, &child]).contains("origin 2"));
+    // the fork retracts the parent's statement and adds one of its own
+    {
+        let db = Db::open(&child, OpenOptions::default()).unwrap();
+        db.transact(TxOptions::default(), |tx| {
+            tx.retract(own)?;
+            tx.assert(v("b"), v("p"), v("theirs"), Valid::ALWAYS)?;
+            Ok(())
+        })
+        .unwrap();
+    }
+    let cs = p(dir.path(), "cs.json");
+    // export since the fork (transaction 1)
+    ok(&["sync", "export", &child, "--since", "1", "--out", &cs]);
+    let prev = ok(&["sync", "preview", &parent, &cs]);
+    assert!(prev.contains("1 inserted") && prev.contains("retracts own statement"), "{prev}");
+    // apply refuses a retraction of the parent's own statement by default
+    let o = tm(&["sync", "apply", &parent, &cs]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("MergeRefused"), "{}", String::from_utf8_lossy(&o.stderr));
+    let done = ok(&["sync", "apply", &parent, &cs, "--accept-retractions"]);
+    assert!(done.contains("1 inserted") && done.contains("1 retracted"), "{done}");
+    // the parent now has the fork's cursor
+    let again = ok(&["sync", "apply", &parent, &cs, "--accept-retractions"]);
+    assert!(again.contains("0 inserted"), "{again}");
+}

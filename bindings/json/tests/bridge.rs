@@ -2109,3 +2109,43 @@ fn rebase_errors_and_round_trip_through_bridge() {
     let err = db.call("mergeBack", &json!({ "path": old_s })).unwrap_err();
     assert_eq!(err.code(), "ForkRebased");
 }
+
+#[test]
+fn peers_exchange_change_sets_through_the_bridge() {
+    let (dir, p) = open();
+    p.call("transact", &json!({ "ops": [{ "op": "assert", "s": v("a"), "p": v("p"), "o": "base" }] }))
+        .unwrap();
+    let a_path = dir.path().join("a.db");
+    let a_s = a_path.to_str().unwrap();
+    p.call("fork", &json!({ "path": a_s })).unwrap();
+    let made = p.call("makePeer", &json!({ "path": a_s })).unwrap();
+    assert_eq!((made["origin"].as_u64(), made["new"].as_bool()), (Some(2), Some(true)));
+    assert_eq!(p.call("origin", &J::Null).unwrap(), 1);
+    assert_eq!(p.call("origins", &J::Null).unwrap().as_array().unwrap().len(), 2);
+
+    let a = Database::open(a_s, &J::Null).unwrap();
+    assert_eq!(a.call("origin", &J::Null).unwrap(), 2);
+    a.call("transact", &json!({ "ops": [{ "op": "assert", "s": v("x"), "p": v("p"), "o": "from-a" }] }))
+        .unwrap();
+    let cs = a.call("exportChanges", &json!({})).unwrap();
+    assert_eq!(cs["format"], "tiramemsu-changeset/1");
+    assert_eq!(cs["origin"], 2);
+
+    let preview = p.call("previewMerge", &json!({ "changeSet": cs })).unwrap();
+    assert_eq!(preview["wouldCommit"], true);
+    assert_eq!(preview["merge"]["inserted"].as_array().unwrap().len(), 1);
+    let done = p.call("merge", &json!({ "changeSet": cs })).unwrap();
+    assert!(done["inserted"][0].as_str().unwrap().starts_with("urn:tiramemsu:stmt:2."));
+    let peers = p.call("syncPeers", &J::Null).unwrap();
+    assert_eq!(peers[0]["receivedToT"], cs["toT"]);
+
+    // refusals carry codes
+    let bad = p.call("merge", &json!({ "changeSet": { "format": "x" } })).unwrap_err();
+    assert_eq!(bad.to_json()["code"], "InvalidTerm");
+    let again = a.call("merge", &json!({ "changeSet": cs })).unwrap_err();
+    assert_eq!(again.to_json()["code"], "SameIdentity");
+    let refused = p
+        .call("previewMerge", &json!({ "changeSet": cs, "maxRetractsLocal": 0 }))
+        .unwrap();
+    assert_eq!(refused["wouldCommit"], true, "no local statement is retracted by it");
+}

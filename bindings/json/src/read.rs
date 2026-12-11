@@ -581,6 +581,11 @@ fn conflicts(view: &View<'_>, args: &J) -> Res<J> {
                         as usize,
                 )
             }
+            "crossOrigin" => {
+                q.cross_origin = v
+                    .as_bool()
+                    .ok_or_else(|| arg("crossOrigin must be a boolean"))?
+            }
             "s" | "p" | "confidence" | "source" => {
                 // a term that is not stored is on no statement
                 let id = view
@@ -610,6 +615,7 @@ fn conflicts(view: &View<'_>, args: &J) -> Res<J> {
             for e in &val.statements {
                 statements.push(json!({
                     "eid": e.eid.n(),
+                    "origin": e.origin,
                     "validFrom": ms(e.valid.from),
                     "validTo": ms(e.valid.to),
                     "tAdd": e.t_add.0,

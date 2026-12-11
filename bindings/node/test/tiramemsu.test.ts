@@ -1087,6 +1087,37 @@ describe("checkpoints", () => {
   });
 });
 
+// ---- peer sync -------------------------------------------------------------
+
+describe("peer sync", () => {
+  it("makes a peer and exchanges change sets", () => {
+    const { db, dir } = tempDb();
+    try {
+      db.transact((tx) => { tx.assert(alice, worksAt, acme); });
+      const childPath = join(dir, "peer.db");
+      db.fork(childPath);
+      const made = db.makePeer(childPath);
+      expect([made.origin, made.new]).toEqual([2, true]);
+      expect(db.origin()).toBe(1);
+      expect(db.origins().map((o) => o.n)).toEqual([1, 2]);
+
+      const child = Database.open(childPath);
+      expect(child.origin()).toBe(2);
+      child.transact((tx) => { tx.assert(v("bob"), worksAt, v("globex")); });
+      const cs = child.exportChanges();
+      expect(cs.format).toBe("tiramemsu-changeset/1");
+
+      const preview = db.previewMerge(cs);
+      expect(preview.wouldCommit).toBe(true);
+      expect(preview.merge?.inserted).toHaveLength(1);
+      const done = db.merge(cs);
+      expect(done.inserted[0].startsWith("urn:tiramemsu:stmt:2.")).toBe(true);
+      expect(db.syncPeers()[0].receivedToT).toBe(cs.toT);
+      expect(() => child.merge(cs)).toThrow(TiramemsuError);
+    } finally { cleanup(dir); }
+  });
+});
+
 // ---- forks, merge-back and rebase ------------------------------------------
 
 describe("forks, merge-back and rebase", () => {

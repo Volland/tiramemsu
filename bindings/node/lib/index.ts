@@ -827,6 +827,60 @@ export interface MergePolicy {
   maxCorrections?: number;
 }
 
+/** A change set: the changes of one peer, as `tiramemsu-changeset/1` JSON (`Database.exportChanges`). */
+export interface ChangeSet {
+  format: "tiramemsu-changeset/1";
+  source: string;
+  origin: number;
+  sinceT: number;
+  toT: number;
+  origins: { n: number; uuid: string; label?: string }[];
+  statements: Record<string, unknown>[];
+  retractions: { id: string; kind: string }[];
+}
+
+/** Options for `Database.exportChanges`. */
+export interface ExportChangesOptions {
+  /** Export transactions after this one (default: since the last export to `peer`, else all). */
+  since?: number;
+  /** The receiving peer's UUID: its own assertions are not sent back. */
+  peer?: string;
+  /** Keep only statements in these graphs, with everything they reference. */
+  graphs?: string[];
+  /** Keep only statements with these predicates, with everything they reference. */
+  predicates?: string[];
+  /** Carry the metadata of the origin transactions (default true). */
+  metadata?: boolean;
+}
+
+/** What a merge did, or would do. Ids are statement IRIs (`urn:tiramemsu:stmt:2.7` for a foreign one). */
+export interface MergeReport {
+  source: string;
+  inserted: string[];
+  unchanged: number;
+  retracted: { id: string; kind: string }[];
+  cascaded: string[];
+  lateArrivals: string[];
+  retractsLocal: string[];
+  registered: { n: number; uuid: string }[];
+  receivedToT: number;
+}
+
+/** The result of `Database.previewMerge`. */
+export interface MergePreview {
+  wouldCommit: boolean;
+  failure: { code: string; message: string } | null;
+  violations: number;
+  merge: MergeReport | null;
+  scope: { basis: number; t: number; instant: number };
+}
+
+/** Options for `Database.previewMerge` and `Database.merge`. */
+export interface MergeChangesOptions {
+  /** Fail with `MergeRefused` when more of this file's own statements would be retracted. */
+  maxRetractsLocal?: number;
+}
+
 /** Options for `Database.previewMergeBack` and `Database.mergeBack`. */
 export interface MergeBackOptions {
   onConflict?: OnConflict;
@@ -2545,6 +2599,46 @@ export class Database {
   /** Records that a fork was thrown away; with `deleteFile`, deletes its file. */
   discardFork(uuid: string, opts?: DiscardForkOptions): void {
     callNative(this._db, "discardFork", { uuid, ...opts });
+  }
+
+  /** This file's origin number, 0 until it becomes a peer. */
+  origin(): number {
+    return callNative(this._db, "origin", {}) as number;
+  }
+
+  /** The origin registry: the numbers this file knows, with their UUIDs. */
+  origins(): { n: number; uuid: string; label: string | null }[] {
+    return callNative(this._db, "origins", {}) as { n: number; uuid: string; label: string | null }[];
+  }
+
+  /** The sync cursors per peer. */
+  syncPeers(): { uuid: string; receivedToT: number; sentToT: number }[] {
+    return callNative(this._db, "syncPeers", {}) as { uuid: string; receivedToT: number; sentToT: number }[];
+  }
+
+  /** Numbers a file without a lineage parent, once (1 to 4095). */
+  setOrigin(origin: number): void {
+    callNative(this._db, "setOrigin", { origin });
+  }
+
+  /** Makes the fork at `path` a peer: it takes the next origin number from this file. */
+  makePeer(path: string): { uuid: string; origin: number; new: boolean } {
+    return callNative(this._db, "makePeer", { path }) as { uuid: string; origin: number; new: boolean };
+  }
+
+  /** The changes of this file's transactions after `opts.since`, for a peer to merge. */
+  exportChanges(opts?: ExportChangesOptions): ChangeSet {
+    return callNative(this._db, "exportChanges", { ...opts }) as ChangeSet;
+  }
+
+  /** Dry-run preview of merging a change set; refusals are reported, not thrown. */
+  previewMerge(changeSet: ChangeSet, opts?: MergeChangesOptions): MergePreview {
+    return callNative(this._db, "previewMerge", { changeSet, ...opts }) as MergePreview;
+  }
+
+  /** Merges a peer's change set: the union of statements, the earliest retraction of each. */
+  merge(changeSet: ChangeSet, opts?: MergeChangesOptions): MergeReport {
+    return callNative(this._db, "merge", { changeSet, ...opts }) as MergeReport;
   }
 
   /** Dry-run preview of merging the fork at `path` back into this database. */

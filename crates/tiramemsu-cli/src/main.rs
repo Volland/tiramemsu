@@ -18,6 +18,7 @@ mod rdfio;
 #[cfg(any(feature = "n3", feature = "datalog", feature = "elpi"))]
 mod reasoning;
 mod sg;
+mod sync;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -166,6 +167,15 @@ enum Cmd {
     },
     /// Crypto-shred a data subject, optionally in every fork that holds its key.
     Erase(fork::EraseArgs),
+    /// Give a fork of a database an origin number so the two can exchange change sets.
+    MakePeer(sync::MakePeerArgs),
+    /// Give a database without a lineage parent its origin number, once.
+    SetOrigin(sync::SetOriginArgs),
+    /// Exchange change sets with a peer: export, preview and apply.
+    Sync {
+        #[command(subcommand)]
+        cmd: sync::SyncCmd,
+    },
     /// Delete the files of forks discarded or expired for longer than a grace period.
     PruneForks(fork::PruneArgs),
     /// Record that a fork was thrown away; optionally delete its file.
@@ -537,6 +547,9 @@ fn run(cmd: Cmd) -> Result<()> {
             None => fork::forks(&open(&file)?, json),
         },
         Cmd::Erase(a) => fork::erase(&open(&a.file)?, &a),
+        Cmd::MakePeer(a) => sync::make_peer(&open(&a.parent)?, &open(&a.child)?),
+        Cmd::SetOrigin(a) => sync::set_origin(&open(&a.file)?, a.origin),
+        Cmd::Sync { cmd } => sync::sync(cmd, |p| open(p)),
         Cmd::PruneForks(a) => fork::prune(&open(&a.file)?, &a),
         Cmd::DiscardFork(a) => fork::discard(&open(&a.file)?, &a),
         Cmd::MergeBack(a) => fork::merge_back(&open(&a.parent)?, &open(&a.child)?, &a),
