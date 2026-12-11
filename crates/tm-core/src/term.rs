@@ -397,7 +397,7 @@ impl TermDict {
             .filter(|t| t.tag == tag)
             .ok_or_else(|| unknown(id))?;
         if t.tag == Tag::Sealed {
-            return self.keys.clone().unseal(exec, &t.lex);
+            return self.keys.clone().unseal(&mut crate::seal::SqlKeys(exec), &t.lex);
         }
         let dt = match t.dt {
             Some(dt) => self.iri(exec, dt)?,
@@ -466,6 +466,38 @@ fn reader_shard_idx(id: i64, n: usize) -> usize {
 pub struct TermReader {
     shards: Vec<RwLock<ReaderShard>>,
     keys: Arc<SealKeys>,
+}
+
+/// The id of `v` in a store, by lookup only: `None` when its term (or its datatype's)
+/// was never stored. The storage-trait counterpart of [`TermReader::encode`].
+pub fn lookup_value(store: &dyn crate::store::ReadStore, v: &Value) -> Result<Option<ObjectId>> {
+    match codec::encode(v) {
+        Encoded::Inline(id) => id.check_origin().map(|_| Some(id)),
+        Encoded::Term(spec) => {
+            let dt = match &spec.datatype {
+                None => None,
+                Some(iri) => {
+                    let k = TermKey {
+                        tag: Tag::Iri as u8,
+                        lex: iri.clone(),
+                        dt: None,
+                        lang: None,
+                    };
+                    match store.term_id(&k)? {
+                        Some(id) => Some(ObjectId::from_unsigned(Tag::Iri, id as u64).raw()),
+                        None => return Ok(None),
+                    }
+                }
+            };
+            let k = TermKey {
+                tag: spec.tag as u8,
+                lex: spec.lex,
+                dt,
+                lang: spec.lang,
+            };
+            Ok(store.term_id(&k)?.map(|id| ObjectId::from_unsigned(spec.tag, id as u64)))
+        }
+    }
 }
 
 impl TermReader {
@@ -565,7 +597,7 @@ impl TermReader {
             .filter(|t| t.tag == tag)
             .ok_or_else(|| unknown(id))?;
         if t.tag == Tag::Sealed {
-            return self.keys.unseal(exec, &t.lex);
+            return self.keys.unseal(&mut crate::seal::SqlKeys(exec), &t.lex);
         }
         let dt = match t.dt {
             Some(dt) => self

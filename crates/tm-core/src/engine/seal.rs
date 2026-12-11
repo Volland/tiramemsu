@@ -70,7 +70,7 @@ impl Tx<'_> {
         }
         let subject = self.data_subject(s)?;
         let keys = self.dict.keys().clone();
-        let lex = keys.seal(self.exec, subject, p, v, self.t as i64)?;
+        let lex = keys.seal(&mut seal::SqlKeys(self.exec), subject, p, v, self.t as i64)?;
         let id = self
             .dict
             .lookup_or_insert(self.exec, Tag::Sealed, &lex, None, None, None)?;
@@ -133,7 +133,7 @@ impl Tx<'_> {
             });
         }
         let keys = self.dict.keys().clone();
-        match keys.destroy(self.exec, subject, self.t as i64)? {
+        match keys.destroy(&mut seal::SqlKeys(self.exec), subject, self.t as i64)? {
             Some(generation) => {
                 self.erased.push((subject, generation));
                 self.delete_embeddings_of(subject)?;

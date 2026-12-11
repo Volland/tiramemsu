@@ -1,6 +1,6 @@
 //! File identity in the redb layout (OpenSpec change `add-memory-fork`, task 1.2).
 
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 use tm_core::Role;
 use tm_redb::{RedbOptions, RedbStore, LAYOUT};
 
@@ -90,5 +90,40 @@ fn unknown_layout_is_refused() {
     assert!(
         matches!(e, tm_core::Error::FormatVersion { found: 9, .. }),
         "{e}"
+    );
+}
+
+// A layout-3 file (before the peer-sync tables) gains them on open, keeps its identity
+// and its graph, and moves to the current format and layout.
+// @tg: verifies:: [[openspec:memory-merge#Peer sync on both backends]] {level: integration}
+#[test]
+fn layout_three_gains_the_sync_tables() {
+    const ORIGIN: TableDefinition<u16, &[u8]> = TableDefinition::new("origin");
+    const SYNC_PEER: TableDefinition<&str, (i64, i64)> = TableDefinition::new("sync_peer");
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("l3.redb");
+    let uuid = {
+        let s = RedbStore::create(&p, RedbOptions::default()).unwrap();
+        s.lineage(Role::SelfRow).unwrap().unwrap().uuid
+    };
+    {
+        let db = Database::create(&p).unwrap();
+        let w = db.begin_write().unwrap();
+        w.delete_table(ORIGIN).unwrap();
+        w.delete_table(SYNC_PEER).unwrap();
+        w.open_table(INFO).unwrap().insert("layout", "3").unwrap();
+        w.open_table(META).unwrap().insert("format_version", 8).unwrap();
+        w.commit().unwrap();
+    }
+    let s = RedbStore::open(&p, RedbOptions::default()).unwrap();
+    assert_eq!(s.lineage(Role::SelfRow).unwrap().unwrap().uuid, uuid);
+    drop(s);
+    assert_eq!(layout(&p), LAYOUT);
+    let db = Database::open(&p).unwrap();
+    let r = db.begin_read().unwrap();
+    assert_eq!(r.open_table(ORIGIN).unwrap().len().unwrap(), 0);
+    assert_eq!(
+        r.open_table(META).unwrap().get("format_version").unwrap().unwrap().value(),
+        tm_core::storage::FORMAT_VERSION
     );
 }

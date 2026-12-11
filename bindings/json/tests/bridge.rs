@@ -2112,7 +2112,14 @@ fn rebase_errors_and_round_trip_through_bridge() {
 
 #[test]
 fn peers_exchange_change_sets_through_the_bridge() {
-    let (dir, p) = open();
+    for backend in ["sqlite", "redb"] {
+        peers_round_trip(backend);
+    }
+}
+
+fn peers_round_trip(backend: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Database::open(dir.path().join("m.db").to_str().unwrap(), &json!({ "backend": backend })).unwrap();
     p.call("transact", &json!({ "ops": [{ "op": "assert", "s": v("a"), "p": v("p"), "o": "base" }] }))
         .unwrap();
     let a_path = dir.path().join("a.db");

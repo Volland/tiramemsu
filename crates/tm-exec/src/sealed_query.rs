@@ -19,39 +19,141 @@ use tm_ir::expr::Expr;
 use tm_ir::op::{Join, Op, TriplePattern, Values};
 use tm_ir::{TermOrVar, Var};
 
-/// The sensitive predicates of the database, as raw ObjectIds.
-fn sensitive_ids(exec: &mut dyn Executor) -> Result<HashSet<i64>> {
-    let mut out = HashSet::new();
-    let (Some(flag), Some(yes)) = (
-        TermReader::encode(exec, &Value::iri(vocab::SYS_SENSITIVE))?,
-        TermReader::encode(exec, &Value::Bool(true))?,
-    ) else {
-        return Ok(out);
-    };
-    exec.query(
-        "SELECT s FROM triple WHERE p = ?1 AND o = ?2",
-        &[SqlValue::Integer(flag.raw()), SqlValue::Integer(yes.raw())],
-        &mut |r| {
-            if let Some(s) = r[0].as_i64() {
-                out.insert(s);
-            }
+/// What the rewrite reads from a database: the SQL connection of the SQL engine or a
+/// storage-trait snapshot (the native runner over redb).
+pub(crate) trait SealedData {
+    /// The id of a value, `None` when the database has no such term.
+    fn encode(&mut self, v: &Value) -> Result<Option<ObjectId>>;
+    /// The sensitive predicates, as raw ObjectIds. Empty when none was ever flagged
+    /// or no key was ever made.
+    fn sensitive(&mut self) -> Result<HashSet<i64>>;
+    /// The sealed ids (ever stored) of predicate `p`, restricted to subject `s`.
+    fn sealed_objects(&mut self, p: i64, s: Option<i64>) -> Result<Vec<i64>>;
+    /// The plaintext of the sealed term with id `id` (`Erased` once its key is gone).
+    fn unseal(&mut self, keys: &SealKeys, id: i64) -> Result<Option<Value>>;
+}
+
+/// [`SealedData`] on a SQL connection.
+struct SqlData<'a>(&'a mut dyn Executor);
+
+impl SealedData for SqlData<'_> {
+    fn encode(&mut self, v: &Value) -> Result<Option<ObjectId>> {
+        TermReader::encode(self.0, v)
+    }
+
+    fn sensitive(&mut self) -> Result<HashSet<i64>> {
+        // no key was ever made, so nothing is sealed: skip without touching the dictionary
+        match self.0.query_i64("SELECT 1 FROM seal_key LIMIT 1", &[]) {
+            Ok(Some(_)) => {}
+            Ok(None) => return Ok(HashSet::new()),
+            Err(e) if e.to_string().contains("no such table") => return Ok(HashSet::new()),
+            Err(e) => return Err(e),
+        }
+        let mut out = HashSet::new();
+        let (Some(flag), Some(yes)) = (
+            TermReader::encode(self.0, &Value::iri(vocab::SYS_SENSITIVE))?,
+            TermReader::encode(self.0, &Value::Bool(true))?,
+        ) else {
+            return Ok(out);
+        };
+        self.0.query(
+            "SELECT s FROM triple WHERE p = ?1 AND o = ?2",
+            &[SqlValue::Integer(flag.raw()), SqlValue::Integer(yes.raw())],
+            &mut |r| {
+                if let Some(s) = r[0].as_i64() {
+                    out.insert(s);
+                }
+                Ok(())
+            },
+        )?;
+        Ok(out)
+    }
+
+    fn sealed_objects(&mut self, p: i64, s: Option<i64>) -> Result<Vec<i64>> {
+        let mut sql = "SELECT DISTINCT o FROM triple WHERE p = ?1 AND (o & 15) = ?2".to_string();
+        let mut params = vec![SqlValue::Integer(p), SqlValue::Integer(Tag::Sealed as i64)];
+        if let Some(s) = s {
+            sql.push_str(" AND s = ?3");
+            params.push(SqlValue::Integer(s));
+        }
+        let mut ids = Vec::new();
+        self.0.query(&sql, &params, &mut |r| {
+            ids.extend(r[0].as_i64());
             Ok(())
-        },
-    )?;
-    Ok(out)
+        })?;
+        Ok(ids)
+    }
+
+    fn unseal(&mut self, keys: &SealKeys, id: i64) -> Result<Option<Value>> {
+        let lex = self
+            .0
+            .first_row("SELECT lex FROM term WHERE id = ?1", &[SqlValue::Integer(id >> 4)])?;
+        let Some(lex) = lex.as_ref().and_then(|r| r[0].as_str().map(str::to_string)) else {
+            return Ok(None);
+        };
+        keys.unseal(&mut tm_core::seal::SqlKeys(self.0), &lex).map(Some)
+    }
+}
+
+/// [`SealedData`] on a storage-trait snapshot.
+struct StoreData<'a>(&'a dyn tm_core::store::ReadStore);
+
+impl SealedData for StoreData<'_> {
+    fn encode(&mut self, v: &Value) -> Result<Option<ObjectId>> {
+        tm_core::term::lookup_value(self.0, v)
+    }
+
+    fn sensitive(&mut self) -> Result<HashSet<i64>> {
+        let (Some(flag), Some(yes)) = (
+            tm_core::term::lookup_value(self.0, &Value::iri(vocab::SYS_SENSITIVE))?,
+            tm_core::term::lookup_value(self.0, &Value::Bool(true))?,
+        ) else {
+            return Ok(HashSet::new());
+        };
+        let mut out = HashSet::new();
+        for r in self.0.scan(
+            tm_core::store::Pattern::new(None, Some(flag.raw()), Some(yes.raw())),
+            tm_core::store::Scope::All,
+        )? {
+            out.insert(r?.s);
+        }
+        Ok(out)
+    }
+
+    fn sealed_objects(&mut self, p: i64, s: Option<i64>) -> Result<Vec<i64>> {
+        let mut out = std::collections::BTreeSet::new();
+        for r in self
+            .0
+            .scan(tm_core::store::Pattern::new(s, Some(p), None), tm_core::store::Scope::All)?
+        {
+            let o = r?.o;
+            if (o & 15) == Tag::Sealed as i64 {
+                out.insert(o);
+            }
+        }
+        Ok(out.into_iter().collect())
+    }
+
+    fn unseal(&mut self, _keys: &SealKeys, id: i64) -> Result<Option<Value>> {
+        // the snapshot carries the key manager of its store
+        let Some(t) = self.0.term(id >> 4)? else {
+            return Ok(None);
+        };
+        self.0.unseal(&t.lex).map(Some)
+    }
 }
 
 /// The raw id of a constant position, `None` when it names nothing in the database.
-fn resolve(exec: &mut dyn Executor, t: &TermOrVar) -> Result<Option<Option<i64>>> {
+fn resolve(data: &mut dyn SealedData, t: &TermOrVar) -> Result<Option<Option<i64>>> {
     Ok(match t {
-        TermOrVar::Const(v) => Some(TermReader::encode(exec, v)?.map(ObjectId::raw)),
+        TermOrVar::Const(v) => Some(data.encode(v)?.map(ObjectId::raw)),
         TermOrVar::Id(id) => Some(Some(id.raw())),
         _ => None,
     })
 }
 
 struct Rewriter<'a> {
-    exec: &'a mut dyn Executor,
+    data: &'a mut dyn SealedData,
     keys: &'a SealKeys,
     sensitive: HashSet<i64>,
     fresh: usize,
@@ -63,26 +165,9 @@ impl Rewriter<'_> {
     /// The sealed ids of predicate `p` (and subject `s`, when given) whose
     /// plaintext is `want`.
     fn matching(&mut self, p: i64, s: Option<i64>, want: &Value) -> Result<Vec<i64>> {
-        let mut sql = "SELECT DISTINCT o FROM triple WHERE p = ?1 AND (o & 15) = ?2".to_string();
-        let mut params = vec![SqlValue::Integer(p), SqlValue::Integer(Tag::Sealed as i64)];
-        if let Some(s) = s {
-            sql.push_str(" AND s = ?3");
-            params.push(SqlValue::Integer(s));
-        }
-        let mut ids = Vec::new();
-        self.exec.query(&sql, &params, &mut |r| {
-            ids.extend(r[0].as_i64());
-            Ok(())
-        })?;
         let mut out = Vec::new();
-        for id in ids {
-            let lex = self
-                .exec
-                .first_row("SELECT lex FROM term WHERE id = ?1", &[SqlValue::Integer(id >> 4)])?;
-            let Some(lex) = lex.as_ref().and_then(|r| r[0].as_str().map(str::to_string)) else {
-                continue;
-            };
-            if &self.keys.unseal(self.exec, &lex)? == want {
+        for id in self.data.sealed_objects(p, s)? {
+            if self.data.unseal(self.keys, id)?.as_ref() == Some(want) {
                 out.push(id);
             }
         }
@@ -91,7 +176,7 @@ impl Rewriter<'_> {
 
     fn op(&mut self, op: &mut Op) -> Result<()> {
         if let Op::Triple(t) = op {
-            if let Some(p) = resolve(self.exec, &t.p)?.flatten() {
+            if let Some(p) = resolve(self.data, &t.p)?.flatten() {
                 if self.sensitive.contains(&p) {
                     return self.triple(op, p);
                 }
@@ -169,7 +254,7 @@ impl Rewriter<'_> {
         match op {
             Op::Filter(f) => self.bind_equal(&mut f.input, v, want),
             Op::Triple(t) if t.o == TermOrVar::Var(v.clone()) => {
-                let Some(p) = resolve(self.exec, &t.p)?.flatten() else {
+                let Some(p) = resolve(self.data, &t.p)?.flatten() else {
                     return Ok(false);
                 };
                 if !self.sensitive.contains(&p) {
@@ -189,7 +274,7 @@ impl Rewriter<'_> {
     /// The subject restriction of a scan: none for a variable, an id that matches
     /// nothing for a constant the database does not know.
     fn subject_filter(&mut self, s: &TermOrVar) -> Result<Option<i64>> {
-        Ok(match resolve(self.exec, s)? {
+        Ok(match resolve(self.data, s)? {
             None => None,
             Some(Some(s)) => Some(s),
             Some(None) => Some(i64::MIN),
@@ -325,23 +410,34 @@ pub(crate) fn rewrite(
     keys: &SealKeys,
     q: &tm_ir::IrQuery,
 ) -> Result<Option<tm_ir::IrQuery>> {
+    rewrite_with(&mut SqlData(exec), keys, q)
+}
+
+/// [`rewrite`] over a storage-trait snapshot, for the native runner.
+// @tg: implements:: [[openspec:crypto-shredding#Sealing on redb]]
+pub fn rewrite_store(
+    store: &dyn tm_core::store::ReadStore,
+    keys: &SealKeys,
+    q: &tm_ir::IrQuery,
+) -> Result<Option<tm_ir::IrQuery>> {
+    rewrite_with(&mut StoreData(store), keys, q)
+}
+
+fn rewrite_with(
+    data: &mut dyn SealedData,
+    keys: &SealKeys,
+    q: &tm_ir::IrQuery,
+) -> Result<Option<tm_ir::IrQuery>> {
     if !keys.is_enabled() {
         return Ok(None);
     }
-    // no key was ever made, so nothing is sealed: skip without touching the dictionary
-    match exec.query_i64("SELECT 1 FROM seal_key LIMIT 1", &[]) {
-        Ok(Some(_)) => {}
-        Ok(None) => return Ok(None),
-        Err(e) if e.to_string().contains("no such table") => return Ok(None),
-        Err(e) => return Err(e),
-    }
-    let sensitive = sensitive_ids(exec)?;
+    let sensitive = data.sensitive()?;
     if sensitive.is_empty() {
         return Ok(None);
     }
     let mut out = q.clone();
     let mut rw = Rewriter {
-        exec,
+        data,
         keys,
         sensitive,
         fresh: 0,

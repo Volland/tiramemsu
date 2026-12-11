@@ -190,6 +190,40 @@ pub fn register(exec: &mut dyn Executor, row: &OriginRow) -> Result<()> {
     Ok(())
 }
 
+/// Whether registering `row` against the registry `held` adds a row (`true`) or
+/// repeats one (`false`).
+///
+/// # Errors
+///
+/// `OriginConflict` for a number outside 1 to 4095, a number held by another UUID, or
+/// a UUID that already holds another number.
+pub fn check_registration(held: &[OriginRow], row: &OriginRow) -> Result<bool> {
+    if row.n == 0 || row.n > MAX_ORIGIN {
+        return Err(Error::OriginConflict {
+            origin: row.n,
+            reason: "origin numbers run from 1 to 4095".to_string(),
+        });
+    }
+    for h in held {
+        if h.n == row.n && h.uuid == row.uuid {
+            return Ok(false);
+        }
+        if h.n == row.n {
+            return Err(Error::OriginConflict {
+                origin: row.n,
+                reason: format!("held by {}, not {}", h.uuid, row.uuid),
+            });
+        }
+        if h.uuid == row.uuid {
+            return Err(Error::OriginConflict {
+                origin: row.n,
+                reason: format!("{} already holds origin {}", row.uuid, h.n),
+            });
+        }
+    }
+    Ok(true)
+}
+
 /// Adds an inherited range, idempotently.
 ///
 /// # Errors
@@ -205,6 +239,19 @@ pub fn add_range(exec: &mut dyn Executor, r: &OriginRange) -> Result<()> {
         ],
     )?;
     Ok(())
+}
+
+/// The next free number given the registry `held`.
+///
+/// # Errors
+///
+/// `OriginsExhausted` past 4 095.
+pub fn next_free_in(held: &[OriginRow]) -> Result<u16> {
+    let top = held.iter().map(|o| o.n).max().unwrap_or(0);
+    if top >= MAX_ORIGIN {
+        return Err(Error::OriginsExhausted);
+    }
+    Ok(top + 1)
 }
 
 /// The next free origin number: one above the highest registered, since numbers
@@ -398,6 +445,114 @@ thread_local! {
 /// Installs an [`OriginContext`] on this thread until dropped; scopes nest.
 pub struct OriginScope {
     prev: Option<std::sync::Arc<OriginContext>>,
+}
+
+/// The context of the current scope when it carries an origin precedence list.
+pub fn current_precedence() -> Option<std::sync::Arc<OriginContext>> {
+    SCOPE.with(|s| {
+        s.borrow()
+            .as_ref()
+            .filter(|c| c.precedence[0] != 0)
+            .cloned()
+    })
+}
+
+impl OriginContext {
+    /// The rank of statement `eid` (raw) in the precedence list: 0 is highest, 99
+    /// when its origin is unlisted.
+    pub fn rank_of(&self, eid: i64) -> usize {
+        let id = ObjectId::from_raw(eid);
+        let origin = match id.origin() {
+            Some(o) if o != 0 => o,
+            _ => self.canonical(IdKind::Stmt, id.counter().unwrap_or(0)).0,
+        };
+        self.precedence
+            .iter()
+            .take_while(|o| **o != 0)
+            .position(|o| *o == origin)
+            .unwrap_or(99)
+    }
+}
+
+/// The read policy `origin_precedence` over a storage-trait store: hides a live
+/// `sys:one` value when an overlapping live value of the same subject comes from an
+/// origin that ranks higher. The storage-trait counterpart of
+/// [`OriginContext::precedence_condition`].
+pub struct PrecedenceFilter<'a> {
+    store: &'a dyn crate::store::ReadStore,
+    ctx: std::sync::Arc<OriginContext>,
+    card: Option<ObjectId>,
+    one: Option<ObjectId>,
+    one_preds: std::cell::RefCell<std::collections::HashMap<i64, bool>>,
+}
+
+impl<'a> PrecedenceFilter<'a> {
+    /// The filter of the current scope, `None` when it has no precedence list.
+    ///
+    /// # Errors
+    ///
+    /// A storage error.
+    pub fn current(store: &'a dyn crate::store::ReadStore) -> Result<Option<PrecedenceFilter<'a>>> {
+        let Some(ctx) = current_precedence() else {
+            return Ok(None);
+        };
+        let find = |iri: &str| crate::term::lookup_value(store, &crate::value::Value::iri(iri));
+        Ok(Some(PrecedenceFilter {
+            store,
+            ctx,
+            card: find(crate::vocab::SYS_CARDINALITY)?,
+            one: find(crate::vocab::SYS_ONE)?,
+            one_preds: Default::default(),
+        }))
+    }
+
+    fn is_one(&self, p: i64) -> Result<bool> {
+        let (Some(card), Some(one)) = (self.card, self.one) else {
+            return Ok(false);
+        };
+        if let Some(b) = self.one_preds.borrow().get(&p) {
+            return Ok(*b);
+        }
+        let pat = crate::store::Pattern {
+            s: Some(p),
+            p: Some(card.raw()),
+            o: Some(one.raw()),
+        };
+        let found = self
+            .store
+            .scan(pat, crate::store::Scope::Live)?
+            .next()
+            .transpose()?
+            .is_some();
+        self.one_preds.borrow_mut().insert(p, found);
+        Ok(found)
+    }
+
+    /// True when `r` (a live row) is hidden by the policy.
+    ///
+    /// # Errors
+    ///
+    /// A storage error.
+    pub fn hides(&self, r: &crate::store::StmtRow) -> Result<bool> {
+        if r.t_ret.is_some() || !self.is_one(r.p)? {
+            return Ok(false);
+        }
+        let mine = self.ctx.rank_of(r.eid);
+        let pat = crate::store::Pattern {
+            s: Some(r.s),
+            p: Some(r.p),
+            o: None,
+        };
+        for other in self.store.scan(pat, crate::store::Scope::Live)? {
+            let other = other?;
+            let overlap = (r.v_from.is_none() || other.v_to.is_none() || r.v_from < other.v_to)
+                && (other.v_from.is_none() || r.v_to.is_none() || other.v_from < r.v_to);
+            if other.eid != r.eid && overlap && self.ctx.rank_of(other.eid) < mine {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 /// The precedence condition of the current scope for alias `a`, if it has one.

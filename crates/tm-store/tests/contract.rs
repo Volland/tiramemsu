@@ -30,6 +30,18 @@ fn second_retraction_is_refused() {
 }
 
 // @tg: verifies:: [[openspec:storage-trait#Never forget by construction#Duplicate key is refused]] {since: "2026-10-27", level: unit}
+// @tg: verifies:: [[openspec:memory-merge#Peer sync on both backends]] {level: integration}
+#[test]
+fn peer_sync_rows_round_trip() {
+    contract::peer_sync_rows_round_trip(&MemStore::new());
+}
+
+// @tg: verifies:: [[openspec:crypto-shredding#Key storage options]] {level: integration}
+#[test]
+fn seal_keys_round_trip() {
+    contract::seal_keys_round_trip(&MemStore::new());
+}
+
 #[test]
 fn duplicate_key_is_refused() {
     contract::duplicate_key_is_refused(&MemStore::new());

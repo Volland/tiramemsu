@@ -158,6 +158,92 @@ pub fn duplicate_key_is_refused(b: &dyn Backend) {
     assert_eq!(r.tx_instant(1).unwrap(), Some(100));
 }
 
+/// The peer-sync tables round-trip: origins, inherited ranges, `merged_from` and
+/// cursors are stored, read back in order, and cursors only move forward.
+pub fn peer_sync_rows_round_trip(b: &dyn Backend) {
+    use tm_core::sync::{IdKind, OriginRange, OriginRow};
+    let mut w = b.write().unwrap();
+    for (n, uuid, label) in [(2u16, "bbbb", Some("laptop")), (1, "aaaa", None)] {
+        w.insert_origin(&OriginRow {
+            n,
+            uuid: uuid.into(),
+            label: label.map(str::to_string),
+            registered_t: 7,
+        })
+        .unwrap();
+    }
+    // a registered number is left as it is
+    w.insert_origin(&OriginRow {
+        n: 1,
+        uuid: "zzzz".into(),
+        label: None,
+        registered_t: 99,
+    })
+    .unwrap();
+    let ranges = [
+        OriginRange { kind: IdKind::Node, hi: 4, origin: 1 },
+        OriginRange { kind: IdKind::Stmt, hi: 40, origin: 1 },
+        OriginRange { kind: IdKind::Stmt, hi: 10, origin: 3 },
+    ];
+    for r in &ranges {
+        w.insert_origin_range(r).unwrap();
+        w.insert_origin_range(r).unwrap();
+    }
+    w.insert_merged_from(5, 2, 41, 1_000).unwrap();
+    assert!(w.insert_merged_from(5, 3, 1, 1).is_err());
+    w.advance_sync_peer("p1", Some(10), None).unwrap();
+    w.advance_sync_peer("p1", Some(4), Some(8)).unwrap();
+    w.commit().unwrap();
+    let r = b.read().unwrap();
+    let origins = r.origins().unwrap();
+    assert_eq!(origins.iter().map(|o| o.n).collect::<Vec<_>>(), vec![1, 2]);
+    assert_eq!(origins[0].uuid, "aaaa");
+    assert_eq!(origins[1].label.as_deref(), Some("laptop"));
+    assert_eq!(origins[1].registered_t, 7);
+    let got = r.origin_ranges().unwrap();
+    assert_eq!(got.len(), 3);
+    assert!(got.iter().any(|x| x.kind == IdKind::Stmt && x.hi == 10 && x.origin == 3));
+    assert_eq!(r.merged_from_all().unwrap(), vec![(5, 2, 41, 1_000)]);
+    assert_eq!(r.merged_from_rows(5).unwrap(), vec![(2, 41, 1_000)]);
+    assert!(r.merged_from_rows(6).unwrap().is_empty());
+    assert_eq!(r.sync_peers().unwrap(), vec![("p1".to_string(), 10, 8)]);
+    drop(r);
+    let mut w = b.write().unwrap();
+    w.clear_sync_peers().unwrap();
+    w.commit().unwrap();
+    assert!(b.read().unwrap().sync_peers().unwrap().is_empty());
+}
+
+/// Sealing key rows: stored, read back by generation, destroyed once with the bytes
+/// gone, and never created twice.
+pub fn seal_keys_round_trip(b: &dyn Backend) {
+    use tm_core::seal::KeyRows;
+    let mut w = b.write().unwrap();
+    w.insert_seal_key(7, 1, Some(&[9u8; 72]), None, 3).unwrap();
+    w.insert_seal_key(7, 2, None, Some("ref-2"), 5).unwrap();
+    w.insert_seal_key(8, 1, Some(&[1u8; 64]), None, 5).unwrap();
+    assert!(w.insert_seal_key(7, 1, None, None, 9).is_err());
+    w.destroy_seal_key(7, 1, 6).unwrap();
+    assert!(w.destroy_seal_key(7, 1, 7).is_err(), "destroyed once");
+    assert!(w.destroy_seal_key(9, 1, 7).is_err(), "no such key");
+    let r = w.random_bytes(64).unwrap();
+    assert_eq!(r.len(), 64);
+    w.commit().unwrap();
+    let r = b.read().unwrap();
+    let k = r.seal_key_row(7, 1).unwrap().unwrap();
+    assert!(k.destroyed && k.key.is_none(), "the bytes are gone");
+    let k2 = r.seal_key_row(7, 2).unwrap().unwrap();
+    assert_eq!((k2.destroyed, k2.provider_ref.as_deref()), (false, Some("ref-2")));
+    assert_eq!(r.seal_key_row(8, 1).unwrap().unwrap().key, Some(vec![1u8; 64]));
+    assert_eq!(r.seal_key_latest(7).unwrap(), Some((2, false)));
+    assert_eq!(r.seal_key_live(7).unwrap(), Some((2, Some("ref-2".to_string()))));
+    assert_eq!(r.seal_key_generations(7).unwrap(), vec![(1, 3, Some(6)), (2, 5, None)]);
+    assert_eq!(r.seal_key_latest(9).unwrap(), None);
+    // the key manager reads them through the read-only adapter
+    let mut keys = tm_core::seal::ReadKeys(&*r);
+    assert_eq!(keys.latest(8).unwrap(), Some((1, false)));
+}
+
 fn engine(b: Arc<dyn Backend>) -> Engine {
     Engine::open(
         b,

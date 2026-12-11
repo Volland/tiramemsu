@@ -90,9 +90,21 @@ impl View {
         pat: Pattern,
     ) -> Result<impl Iterator<Item = Result<StmtRow>> + 's> {
         let me = *self;
-        Ok(store
-            .scan(pat, self.scope())?
-            .filter(move |r| r.as_ref().map_or(true, |r| me.selects(r))))
+        // the read policy `origin_precedence` (live views only)
+        let policy = if self.tx == ViewTx::Now {
+            tm_core::sync::PrecedenceFilter::current(store)?
+        } else {
+            None
+        };
+        Ok(store.scan(pat, self.scope())?.filter(move |r| match r {
+            Err(_) => true,
+            Ok(r) => {
+                me.selects(r)
+                    && !policy
+                        .as_ref()
+                        .is_some_and(|p| p.hides(r).unwrap_or(false))
+            }
+        }))
     }
 
     /// Streams every statement of `pat` selected by this view to `f` without
@@ -104,8 +116,13 @@ impl View {
         f: &mut dyn FnMut(&StmtRow) -> Result<ControlFlow<()>>,
     ) -> Result<()> {
         let me = *self;
+        let policy = if self.tx == ViewTx::Now {
+            tm_core::sync::PrecedenceFilter::current(store)?
+        } else {
+            None
+        };
         store.scan_each(pat, self.scope(), &mut |r| {
-            if me.selects(r) {
+            if me.selects(r) && !policy.as_ref().map_or(Ok(false), |p| p.hides(r))? {
                 f(r)
             } else {
                 Ok(ControlFlow::Continue(()))

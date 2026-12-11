@@ -954,7 +954,7 @@ fn resolve_sealed(e: &mut dyn Executor, keys: &tm_core::seal::SealKeys, a: &mut 
         };
         let lex = e.first_row("SELECT lex FROM term WHERE id = ?1", &[SqlValue::Integer(id >> 4)])?;
         let v = match lex {
-            Some(r) => keys.unseal(e, text_col(&r, 0)?)?,
+            Some(r) => keys.unseal(&mut tm_core::seal::SqlKeys(e), text_col(&r, 0)?)?,
             None => Value::Erased,
         };
         *cell = term_json(&v);

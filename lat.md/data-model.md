@@ -318,7 +318,7 @@ Predicates may carry optional schema flags, stored as `sys:` triples with the pr
 | `sys:valueType` | a tag or datatype IRI | Asserts with any other object type are rejected |
 | `sys:subjectType` | a subject tag IRI: `sys:IRI`, `sys:NODE`, `sys:BNODE`, `sys:STMT`, `sys:TX` | Asserts whose subject has another kind fail with `SubjectTypeMismatch`. Several values mean any-of |
 | `sys:isEdge` | `true` / `false` | Forces the relationship or property view in Cypher, whatever the object kind |
-| `sys:sensitive` | `true` | Objects of this predicate are sealed with the data subject's key (a literal only; never IRIs). Only an unused predicate can take the flag, it is permanent, and it does not combine with `sys:unique`. Redb and files of a build without sealing refuse it. See [[time-model#Erasure]] |
+| `sys:sensitive` | `true` | Objects of this predicate are sealed with the data subject's key (a literal only; never IRIs). Only an unused predicate can take the flag, it is permanent, and it does not combine with `sys:unique`. A build without sealing refuses it. See [[time-model#Erasure]] |
 
 - Schema triples are ordinary triples, so they are versioned and queryable (`MATCH (p:Predicate)`).
 - Each flag holds one live value, and a new value retracts the old one with kind `cardinality`, except `sys:subjectType`, whose values accumulate.

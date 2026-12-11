@@ -2,8 +2,7 @@
 //! `add-crypto-shredding`): which generations exist and which were destroyed.
 //! Key bytes never leave the key manager; this reads bookkeeping only.
 
-use tm_core::term::TermReader;
-use tm_core::{Error, Result, Value};
+use tm_core::{Result, Value};
 
 use crate::db::Db;
 
@@ -31,33 +30,21 @@ impl Db {
     ///
     /// # Errors
     ///
-    /// `Unsupported` on a redb file, or a storage error.
+    /// A storage error.
     // @tg: implements:: [[openspec:crypto-shredding#Key storage options]]
     pub fn seal_key_status(&self, subject: &Value) -> Result<Vec<SealKeyInfo>> {
-        if self.kv().is_some() {
-            return Err(Error::Unsupported {
-                feature: "sealing keys on a redb file".to_string(),
-            });
-        }
-        self.read_committed(|e| {
-            let Some(id) = TermReader::encode(e, subject)? else {
+        self.with_read_store(|r| {
+            let Some(id) = tm_core::term::lookup_value(r, subject)? else {
                 return Ok(Vec::new());
             };
-            let mut out = Vec::new();
-            e.query(
-                "SELECT generation, created_t, destroyed_t FROM seal_key \
-                 WHERE subject = ?1 ORDER BY generation",
-                &[tm_core::SqlValue::Integer(id.raw())],
-                &mut |r| {
-                    out.push(SealKeyInfo {
-                        generation: r[0].as_i64().unwrap_or(0).max(0) as u64,
-                        created_t: r[1].as_i64().unwrap_or(0).max(0) as u64,
-                        destroyed_t: r[2].as_i64().map(|t| t.max(0) as u64),
-                    });
-                    Ok(())
-                },
-            )?;
-            Ok(out)
+            Ok(r.seal_key_generations(id.raw())?
+                .into_iter()
+                .map(|(g, created, destroyed)| SealKeyInfo {
+                    generation: g.max(0) as u64,
+                    created_t: created.max(0) as u64,
+                    destroyed_t: destroyed.map(|t| t.max(0) as u64),
+                })
+                .collect())
         })
     }
 }

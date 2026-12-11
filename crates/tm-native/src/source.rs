@@ -51,6 +51,11 @@ impl TermLoad for StoreLoad<'_> {
     fn load(&mut self, id: i64) -> Result<Option<Term>> {
         tm_store::dict::load_term(self.0, id)
     }
+
+    fn unseal(&mut self, _keys: &tm_core::seal::SealKeys, lex: &str) -> Result<tm_core::Value> {
+        // the snapshot carries the key manager of its store
+        self.0.unseal(lex)
+    }
 }
 
 /// The columns of one term row a value operation reads (`lex`, `num`, `lang`, `dt`).

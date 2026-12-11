@@ -1031,18 +1031,227 @@ fn a_merged_store_costs_a_few_bytes_more_per_foreign_statement() {
     assert!(per_row < 128.0, "{per_row} bytes more per merged statement");
 }
 
-// @tg: verifies:: [[openspec:memory-merge#Peer sync is SQLite only#redb file refuses sync]]
-#[cfg(feature = "redb")]
-#[test]
-fn a_redb_file_refuses_peer_sync() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = Db::open(
-        dir.path().join("r.redb"),
-        OpenOptions { backend: Backend::Redb, ..OpenOptions::default() },
-    )
-    .unwrap();
-    assert!(matches!(db.origin(), Err(Error::Unsupported { .. })));
-    assert!(matches!(db.set_origin(2), Err(Error::Unsupported { .. })));
-    assert!(matches!(db.export_changes(0, &ExportOptions::default()), Err(Error::Unsupported { .. })));
-}
 
+// ---------------------------------------------------------------------------
+// Both backends
+
+#[cfg(feature = "redb")]
+mod backends {
+    use super::*;
+
+    fn open_on(dir: &std::path::Path, name: &str, b: Backend) -> Db {
+        Db::open(dir.join(name), OpenOptions { backend: b, ..OpenOptions::default() }).unwrap()
+    }
+
+    /// A fork of `db` on backend `b`: forked in place, then converted when it differs.
+    fn fork_on(db: &Db, dir: &std::path::Path, name: &str, b: Backend) -> Db {
+        if db.backend() == b {
+            return fork(db, dir, name);
+        }
+        let src = format!("{name}.src");
+        let info = db.fork(dir.join(&src), &ForkOptions::default()).unwrap();
+        tiramemsu::convert(&info.path, &dir.join(name), b).unwrap();
+        open_on(dir, name, b)
+    }
+
+    /// A root on `bs[0]` with peer forks on `bs[1]` and `bs[2]`, and an unrelated file on `bs[3]`.
+    fn fleet_on(bs: [Backend; 4]) -> (tempfile::TempDir, [Db; 4]) {
+        let dir = tempfile::tempdir().unwrap();
+        let p = open_on(dir.path(), "p.db", bs[0]);
+        let a = fork_on(&p, dir.path(), "a.db", bs[1]);
+        let b = fork_on(&p, dir.path(), "b.db", bs[2]);
+        p.make_peer(&a).unwrap();
+        p.make_peer(&b).unwrap();
+        let d = open_on(dir.path(), "d.db", bs[3]);
+        d.set_origin(9).unwrap();
+        (dir, [p, a, b, d])
+    }
+
+    const COMBOS: [[Backend; 4]; 4] = [
+        [Backend::Sqlite, Backend::Redb, Backend::Redb, Backend::Redb],
+        [Backend::Redb, Backend::Sqlite, Backend::Redb, Backend::Sqlite],
+        [Backend::Redb, Backend::Redb, Backend::Redb, Backend::Redb],
+        [Backend::Sqlite, Backend::Redb, Backend::Sqlite, Backend::Redb],
+    ];
+
+    // @tg: verifies:: [[openspec:memory-merge#Peer sync on both backends#A fleet mixes backends]]
+    #[test]
+    fn a_fleet_mixes_backends_and_converges() {
+        for bs in COMBOS {
+            let (_dir, files) = fleet_on(bs);
+            let [p, a, b, d] = &files;
+            assert_eq!((p.origin().unwrap(), a.origin().unwrap(), b.origin().unwrap()), (1, 2, 3));
+            assert_eq!(p.origins().unwrap().len(), 3);
+            let ea = assert_one(a, "x", "p", "from-a");
+            let eb = assert_one(b, "y", "p", "from-b");
+            assert_one(p, "z", "p", "from-p");
+            assert_one(d, "w", "p", "from-d");
+            a.transact(TxOptions::default(), |tx| tx.retract(ea).map(|_| ())).unwrap();
+            let _ = eb;
+            for _ in 0..2 {
+                for (i, j) in (0..4).flat_map(|i| (0..4).map(move |j| (i, j))).filter(|(i, j)| i != j) {
+                    files[j].merge(&export(&files[i], 0), &MergeOptions::default()).unwrap_or_else(|e| panic!("{bs:?} {i}->{j}: {e}"));
+                }
+            }
+            let want = canonical_set(p);
+            assert_eq!(want.len(), 4, "{bs:?}");
+            for (k, f) in files.iter().enumerate() {
+                assert_eq!(canonical_set(f), want, "{bs:?} file {k}");
+            }
+            let again = a.merge(&export(p, 0), &MergeOptions::default()).unwrap();
+            assert!(again.inserted.is_empty() && again.retracted.is_empty(), "{bs:?}");
+            // authorship and cursors work on every backend
+            assert!(!a.sync_peers().unwrap().is_empty());
+        }
+    }
+
+    // @tg: verifies:: [[openspec:memory-merge#Peer sync on both backends#A fleet mixes backends]]
+    #[test]
+    fn the_random_fleet_converges_on_mixed_backends() {
+        for (round, bs) in COMBOS.iter().enumerate() {
+            for seed in 1..=6u64 {
+                let (_dir, files) = fleet_on(*bs);
+                let mut rng = Rng((seed + 100 * round as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+                let mut fresh = 0;
+                for _ in 0..30 {
+                    match rng.below(10) {
+                        0..=3 => {
+                            fresh += 1;
+                            assert_one(&files[rng.below(4)], &format!("s{}", rng.below(4)), "p", &format!("o{fresh}"));
+                        }
+                        4 => {
+                            let db = &files[rng.below(4)];
+                            let live = live_statements(db);
+                            if !live.is_empty() {
+                                let e = live[rng.below(live.len())];
+                                db.transact(TxOptions::default(), |tx| tx.retract(e).map(|_| ())).unwrap();
+                            }
+                        }
+                        5 => {
+                            let db = &files[rng.below(4)];
+                            let live = live_statements(db);
+                            if !live.is_empty() {
+                                let e = live[rng.below(live.len())];
+                                fresh += 1;
+                                db.transact(TxOptions::default(), |tx| {
+                                    tx.assert(e, v("note"), Value::str(format!("n{fresh}")), Valid::ALWAYS).map(|_| ())
+                                })
+                                .unwrap();
+                            }
+                        }
+                        _ => {
+                            let (i, j) = (rng.below(4), rng.below(4));
+                            if i != j {
+                                let _ = files[j].merge(&export(&files[i], 0), &MergeOptions::default());
+                            }
+                        }
+                    }
+                }
+                for _ in 0..2 {
+                    for i in 0..4 {
+                        for j in 0..4 {
+                            if i != j {
+                                files[j].merge(&export(&files[i], 0), &MergeOptions::default()).unwrap_or_else(|e| panic!("{bs:?} seed {seed}: {e}"));
+                            }
+                        }
+                    }
+                }
+                let want = canonical_set(&files[0]);
+                for (k, f) in files.iter().enumerate() {
+                    assert_eq!(canonical_set(f), want, "{bs:?} seed {seed} file {k}");
+                }
+            }
+        }
+    }
+
+    // @tg: verifies:: [[openspec:memory-merge#Peer sync on both backends#Converting a peer keeps its identity]]
+    #[test]
+    fn converting_a_peer_keeps_its_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, a) = {
+            let p = open_on(dir.path(), "p.db", Backend::Sqlite);
+            let a = fork(&p, dir.path(), "a.db");
+            p.make_peer(&a).unwrap();
+            (p, a)
+        };
+        assert_one(&p, "x", "p", "one");
+        assert_one(&a, "y", "p", "two");
+        a.merge(&export(&p, 0), &MergeOptions::default()).unwrap();
+        p.merge(&export(&a, 0), &MergeOptions::default()).unwrap();
+        let (origin, origins, peers, set) = (a.origin().unwrap(), a.origins().unwrap(), a.sync_peers().unwrap(), canonical_set(&a));
+        drop(a);
+        tiramemsu::convert(&dir.path().join("a.db"), &dir.path().join("a.redb"), Backend::Redb).unwrap();
+        tiramemsu::convert(&dir.path().join("a.redb"), &dir.path().join("a2.db"), Backend::Sqlite).unwrap();
+        for (name, b) in [("a.redb", Backend::Redb), ("a2.db", Backend::Sqlite)] {
+            let c = open_on(dir.path(), name, b);
+            assert_eq!(c.origin().unwrap(), origin, "{name}");
+            assert_eq!(c.origins().unwrap(), origins, "{name}");
+            assert_eq!(c.sync_peers().unwrap(), peers, "{name}");
+            assert_eq!(canonical_set(&c), set, "{name}");
+            // and it still syncs with its old parent
+            assert_one(&p, "q", "p", &format!("after-{name}"));
+            c.merge(&export(&p, 0), &MergeOptions::default()).unwrap();
+        }
+    }
+
+    // @tg: verifies:: [[openspec:memory-merge#Peer sync on both backends#Origin precedence on redb]]
+    #[test]
+    fn origin_precedence_reads_the_same_on_every_backend() {
+        for b in [Backend::Sqlite, Backend::Redb] {
+            let dir = tempfile::tempdir().unwrap();
+            let p = open_on(dir.path(), "p.db", b);
+            p.transact(TxOptions::default(), |tx| {
+                tx.assert(
+                    v("age"),
+                    Value::iri("urn:tiramemsu:sys:cardinality"),
+                    Value::iri("urn:tiramemsu:sys:one"),
+                    Valid::ALWAYS,
+                )
+                .map(|_| ())
+            })
+            .unwrap();
+            let a = fork_on(&p, dir.path(), "a.db", b);
+            let c = fork_on(&p, dir.path(), "c.db", b);
+            p.make_peer(&a).unwrap();
+            p.make_peer(&c).unwrap();
+            age(&a, 30);
+            age(&c, 31);
+            a.merge(&export(&c, 0), &MergeOptions::default()).unwrap();
+            let sparql = |view: &View<'_>| -> Vec<Value> {
+                view.sparql("SELECT ?a WHERE { <urn:tiramemsu:v:alice> <urn:tiramemsu:v:age> ?a }")
+                    .unwrap()
+                    .solutions()
+                    .unwrap()
+                    .rows
+                    .iter()
+                    .filter_map(|r| r[0].clone())
+                    .collect()
+            };
+            let cypher = |view: &View<'_>| -> String {
+                let r = view
+                    .cypher("MATCH (n) WHERE n.age IS NOT NULL RETURN n.age AS age", &Default::default())
+                    .unwrap()
+                    .to_json();
+                r["rows"][0][0].to_string()
+            };
+            let rust = |view: &View<'_>| -> Vec<Value> {
+                view.triples(None, None, None)
+                    .unwrap()
+                    .iter()
+                    .filter(|t| view.decode(t.p).unwrap() == v("age"))
+                    .map(|t| view.decode(t.o).unwrap())
+                    .collect()
+            };
+            assert_eq!(sparql(&a.now()).len(), 2, "{b:?}");
+            let c_first = a.now().with_origin_precedence(&[3, 2]).unwrap();
+            assert_eq!(sparql(&c_first), vec![Value::Int(31)], "{b:?}");
+            assert_eq!(rust(&c_first), vec![Value::Int(31)], "{b:?}");
+            assert_eq!(cypher(&c_first), "31", "{b:?}");
+            let a_first = a.now().with_origin_precedence(&[2]).unwrap();
+            assert_eq!(sparql(&a_first), vec![Value::Int(30)], "{b:?}");
+            assert_eq!(rust(&a_first), vec![Value::Int(30)], "{b:?}");
+            assert_eq!(cypher(&a_first), "30", "{b:?}");
+            assert_eq!(rust(&a.now()).len(), 2, "the data is untouched on {b:?}");
+        }
+    }
+}

@@ -138,11 +138,170 @@ impl std::fmt::Debug for SealKeys {
 }
 
 /// A key row of `seal_key`.
-struct Row {
-    key: Option<Vec<u8>>,
-    provider_ref: Option<String>,
-    destroyed: bool,
+pub struct KeyRow {
+    /// The raw or wrapped key bytes; `None` when held by a provider or destroyed.
+    pub key: Option<Vec<u8>>,
+    /// The provider's reference, for a key held outside the file.
+    pub provider_ref: Option<String>,
+    /// True once the key was destroyed.
+    pub destroyed: bool,
 }
+
+/// Where a key manager keeps its key rows: the `seal_key` table of a SQLite file
+/// ([`SqlKeys`]) or of a storage-trait store.
+pub trait KeyRows {
+    /// The row `(subject, generation)`.
+    fn row(&mut self, subject: i64, generation: i64) -> Result<Option<KeyRow>>;
+    /// The newest generation of `subject` and whether it was destroyed.
+    fn latest(&mut self, subject: i64) -> Result<Option<(i64, bool)>>;
+    /// The generation of `subject` that is live, with its provider reference.
+    fn live(&mut self, subject: i64) -> Result<Option<(i64, Option<String>)>>;
+    /// Stores a new key row.
+    fn insert(
+        &mut self,
+        subject: i64,
+        generation: i64,
+        key: Option<&[u8]>,
+        provider_ref: Option<&str>,
+        created_t: i64,
+    ) -> Result<()>;
+    /// Overwrites the key of a live row with nothing and records the transaction.
+    fn destroy(&mut self, subject: i64, generation: i64, t: i64) -> Result<()>;
+    /// [`KEY_LEN`] random bytes.
+    fn random_key(&mut self) -> Result<Vec<u8>>;
+}
+
+/// [`KeyRows`] over a SQLite connection.
+pub struct SqlKeys<'a>(pub &'a mut dyn Executor);
+
+impl KeyRows for SqlKeys<'_> {
+    fn row(&mut self, subject: i64, generation: i64) -> Result<Option<KeyRow>> {
+        let r = self.0.first_row(
+            "SELECT key, provider_ref, destroyed_t FROM seal_key WHERE subject = ?1 AND generation = ?2",
+            &[SqlValue::Integer(subject), SqlValue::Integer(generation)],
+        )?;
+        Ok(r.map(|r| KeyRow {
+            key: r[0].as_blob().map(<[u8]>::to_vec),
+            provider_ref: r[1].as_str().map(str::to_string),
+            destroyed: !r[2].is_null(),
+        }))
+    }
+
+    fn latest(&mut self, subject: i64) -> Result<Option<(i64, bool)>> {
+        let r = self.0.first_row(
+            "SELECT generation, destroyed_t IS NOT NULL FROM seal_key WHERE subject = ?1 \
+             ORDER BY generation DESC LIMIT 1",
+            &[SqlValue::Integer(subject)],
+        )?;
+        Ok(r.map(|r| (r[0].as_i64().unwrap_or(1), r[1].as_i64() == Some(1))))
+    }
+
+    fn live(&mut self, subject: i64) -> Result<Option<(i64, Option<String>)>> {
+        let r = self.0.first_row(
+            "SELECT generation, provider_ref FROM seal_key WHERE subject = ?1 \
+             AND destroyed_t IS NULL",
+            &[SqlValue::Integer(subject)],
+        )?;
+        Ok(r.map(|r| (r[0].as_i64().unwrap_or(1), r[1].as_str().map(str::to_string))))
+    }
+
+    fn insert(
+        &mut self,
+        subject: i64,
+        generation: i64,
+        key: Option<&[u8]>,
+        provider_ref: Option<&str>,
+        created_t: i64,
+    ) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO seal_key(subject, generation, key, provider_ref, created_t) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            &[
+                SqlValue::Integer(subject),
+                SqlValue::Integer(generation),
+                key.map_or(SqlValue::Null, |k| SqlValue::Blob(k.to_vec())),
+                provider_ref.map_or(SqlValue::Null, SqlValue::from),
+                SqlValue::Integer(created_t),
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn destroy(&mut self, subject: i64, generation: i64, t: i64) -> Result<()> {
+        self.0.execute(
+            "UPDATE seal_key SET key = NULL, destroyed_t = ?3 WHERE subject = ?1 AND generation = ?2",
+            &[
+                SqlValue::Integer(subject),
+                SqlValue::Integer(generation),
+                SqlValue::Integer(t),
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn random_key(&mut self) -> Result<Vec<u8>> {
+        random_key(self.0)
+    }
+}
+
+/// [`KeyRows`] over a writable storage-trait store.
+pub struct StoreKeys<'a>(pub &'a mut dyn crate::store::WriteStore);
+
+impl KeyRows for StoreKeys<'_> {
+    fn row(&mut self, subject: i64, generation: i64) -> Result<Option<KeyRow>> {
+        self.0.seal_key_row(subject, generation)
+    }
+    fn latest(&mut self, subject: i64) -> Result<Option<(i64, bool)>> {
+        self.0.seal_key_latest(subject)
+    }
+    fn live(&mut self, subject: i64) -> Result<Option<(i64, Option<String>)>> {
+        self.0.seal_key_live(subject)
+    }
+    fn insert(
+        &mut self,
+        subject: i64,
+        generation: i64,
+        key: Option<&[u8]>,
+        provider_ref: Option<&str>,
+        created_t: i64,
+    ) -> Result<()> {
+        self.0.insert_seal_key(subject, generation, key, provider_ref, created_t)
+    }
+    fn destroy(&mut self, subject: i64, generation: i64, t: i64) -> Result<()> {
+        self.0.destroy_seal_key(subject, generation, t)
+    }
+    fn random_key(&mut self) -> Result<Vec<u8>> {
+        self.0.random_bytes(KEY_LEN)
+    }
+}
+
+/// [`KeyRows`] over a read-only store: enough to unseal, never to create or destroy.
+pub struct ReadKeys<'a>(pub &'a dyn crate::store::ReadStore);
+
+impl KeyRows for ReadKeys<'_> {
+    fn row(&mut self, subject: i64, generation: i64) -> Result<Option<KeyRow>> {
+        self.0.seal_key_row(subject, generation)
+    }
+    fn latest(&mut self, subject: i64) -> Result<Option<(i64, bool)>> {
+        self.0.seal_key_latest(subject)
+    }
+    fn live(&mut self, subject: i64) -> Result<Option<(i64, Option<String>)>> {
+        self.0.seal_key_live(subject)
+    }
+    fn insert(&mut self, _: i64, _: i64, _: Option<&[u8]>, _: Option<&str>, _: i64) -> Result<()> {
+        Err(Error::unsupported("creating a sealing key in a read-only snapshot"))
+    }
+    fn destroy(&mut self, _: i64, _: i64, _: i64) -> Result<()> {
+        Err(Error::unsupported("destroying a sealing key in a read-only snapshot"))
+    }
+    fn random_key(&mut self) -> Result<Vec<u8>> {
+        Err(Error::unsupported("creating a sealing key in a read-only snapshot"))
+    }
+}
+
+/// A key row of `seal_key` as the manager reads it.
+type Row = KeyRow;
+
 
 impl SealKeys {
     /// A key manager with no key-encryption key and no provider: keys live raw in
@@ -208,18 +367,6 @@ impl SealKeys {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn row(exec: &mut dyn Executor, subject: i64, generation: i64) -> Result<Option<Row>> {
-        let r = exec.first_row(
-            "SELECT key, provider_ref, destroyed_t FROM seal_key WHERE subject = ?1 AND generation = ?2",
-            &[SqlValue::Integer(subject), SqlValue::Integer(generation)],
-        )?;
-        Ok(r.map(|r| Row {
-            key: r[0].as_blob().map(<[u8]>::to_vec),
-            provider_ref: r[1].as_str().map(str::to_string),
-            destroyed: !r[2].is_null(),
-        }))
-    }
-
     /// Looks the key `(subject, generation)` up: the cache first, then the file
     /// (unwrapping it, or fetching it from the provider).
     ///
@@ -228,7 +375,7 @@ impl SealKeys {
     /// `KeyUnavailable` when the key is wrapped and no key-encryption key was
     /// given, is external and no provider was given, or the provider fails, and
     /// `InvalidTerm` when no such key exists.
-    pub fn key(&self, exec: &mut dyn Executor, subject: i64, generation: i64) -> Result<KeyState> {
+    pub fn key(&self, rows: &mut dyn KeyRows, subject: i64, generation: i64) -> Result<KeyState> {
         self.require_enabled()?;
         {
             let st = self.state();
@@ -239,7 +386,7 @@ impl SealKeys {
                 return Ok(KeyState::Live(k.clone()));
             }
         }
-        let row = Self::row(exec, subject, generation)?.ok_or_else(|| Error::InvalidTerm {
+        let row = rows.row(subject, generation)?.ok_or_else(|| Error::InvalidTerm {
             position: Position::Value,
             reason: format!("no sealing key for subject {subject} generation {generation}"),
         })?;
@@ -290,50 +437,34 @@ impl SealKeys {
     /// create a key.
     pub fn current(
         &self,
-        exec: &mut dyn Executor,
+        rows: &mut dyn KeyRows,
         subject: ObjectId,
         t: i64,
     ) -> Result<(i64, Arc<Key>)> {
         self.require_enabled()?;
         let s = subject.raw();
-        let last = exec.first_row(
-            "SELECT generation, destroyed_t IS NOT NULL FROM seal_key WHERE subject = ?1 \
-             ORDER BY generation DESC LIMIT 1",
-            &[SqlValue::Integer(s)],
-        )?;
-        let next = match last {
-            Some(r) if r[1].as_i64() == Some(0) => {
-                let g = r[0].as_i64().unwrap_or(1);
-                return match self.key(exec, s, g)? {
+        let next = match rows.latest(s)? {
+            Some((g, false)) => {
+                return match self.key(rows, s, g)? {
                     KeyState::Live(k) => Ok((g, k)),
                     KeyState::Destroyed => Err(unavailable("the current key was destroyed")),
                 };
             }
-            Some(r) => r[0].as_i64().unwrap_or(0) + 1,
+            Some((g, true)) => g + 1,
             None => 1,
         };
         let (stored, provider_ref, key) = if let Some(p) = &self.provider {
             let (r, bytes) = p.create(&format!("{subject}"))?;
             (None, Some(r), Key::new(bytes)?)
         } else {
-            let bytes = random_key(exec)?;
+            let bytes = rows.random_key()?;
             let stored = match &self.kek {
                 Some(kek) => wrap_key(kek.as_slice(), &bytes)?,
                 None => bytes.clone(),
             };
             (Some(stored), None, Key::new(bytes)?)
         };
-        exec.execute(
-            "INSERT INTO seal_key(subject, generation, key, provider_ref, created_t) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            &[
-                SqlValue::Integer(s),
-                SqlValue::Integer(next),
-                stored.map_or(SqlValue::Null, SqlValue::Blob),
-                provider_ref.map_or(SqlValue::Null, SqlValue::Text),
-                SqlValue::Integer(t),
-            ],
-        )?;
+        rows.insert(s, next, stored.as_deref(), provider_ref.as_deref(), t)?;
         let key = Arc::new(key);
         self.state().live.insert((s, next), key.clone());
         Ok((next, key))
@@ -350,35 +481,22 @@ impl SealKeys {
     /// `KeyUnavailable` when the provider's `destroy` fails.
     pub fn destroy(
         &self,
-        exec: &mut dyn Executor,
+        rows: &mut dyn KeyRows,
         subject: ObjectId,
         t: i64,
     ) -> Result<Option<i64>> {
         self.require_enabled()?;
         let s = subject.raw();
-        let Some(r) = exec.first_row(
-            "SELECT generation, provider_ref FROM seal_key WHERE subject = ?1 \
-             AND destroyed_t IS NULL",
-            &[SqlValue::Integer(s)],
-        )?
-        else {
+        let Some((generation, provider_ref)) = rows.live(s)? else {
             return Ok(None);
         };
-        let generation = r[0].as_i64().unwrap_or(1);
-        if let Some(reference) = r[1].as_str() {
+        if let Some(reference) = provider_ref.as_deref() {
             let p = self.provider.as_ref().ok_or_else(|| {
                 unavailable("the key is held by a key provider and none was given")
             })?;
             p.destroy(reference)?;
         }
-        exec.execute(
-            "UPDATE seal_key SET key = NULL, destroyed_t = ?3 WHERE subject = ?1 AND generation = ?2",
-            &[
-                SqlValue::Integer(s),
-                SqlValue::Integer(generation),
-                SqlValue::Integer(t),
-            ],
-        )?;
+        rows.destroy(s, generation, t)?;
         self.state().live.remove(&(s, generation));
         Ok(Some(generation))
     }
@@ -408,14 +526,14 @@ impl SealKeys {
     /// `MissingCapability("sealing")` as for the key and the build.
     pub fn seal(
         &self,
-        exec: &mut dyn Executor,
+        rows: &mut dyn KeyRows,
         subject: ObjectId,
         predicate: ObjectId,
         v: &Value,
         t: i64,
     ) -> Result<String> {
         let plain = plain_bytes(v)?;
-        let (generation, key) = self.current(exec, subject, t)?;
+        let (generation, key) = self.current(rows, subject, t)?;
         let ct = encrypt(key.bytes(), predicate, &plain.0)?;
         Ok(format!(
             "{}.{generation}.{}:{}",
@@ -432,9 +550,9 @@ impl SealKeys {
     ///
     /// `KeyUnavailable` when the key cannot be obtained, and `InvalidTerm` for a
     /// malformed term or one that does not authenticate.
-    pub fn unseal(&self, exec: &mut dyn Executor, lex: &str) -> Result<Value> {
+    pub fn unseal(&self, rows: &mut dyn KeyRows, lex: &str) -> Result<Value> {
         let parsed = parse_lex(lex)?;
-        match self.key(exec, parsed.subject, parsed.generation)? {
+        match self.key(rows, parsed.subject, parsed.generation)? {
             KeyState::Destroyed => Ok(Value::Erased),
             KeyState::Live(key) => {
                 let plain = decrypt(key.bytes(), ObjectId::from_raw(parsed.predicate), &parsed.ct)?;

@@ -11,12 +11,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::error::{Error, Result};
-use crate::exec::{Executor, SqlValue};
 use crate::id::{Eid, ObjectId, Tag};
 use crate::lineage::Role;
+use crate::merge_back::decode_store_value;
 use crate::report::{RetKind, Valid};
 use crate::sync::{self, IdKind, OriginContext, OriginRow};
-use crate::term::TermReader;
+use crate::store::{Pattern, ReadStore, Scope, StmtRow};
 use crate::value::Value;
 use crate::vocab;
 
@@ -203,35 +203,24 @@ struct Row {
     valid: Valid,
 }
 
-fn load_row(exec: &mut dyn Executor, eid: i64) -> Result<Option<Row>> {
-    Ok(exec
-        .first_row(
-            "SELECT eid, s, p, o, t_add, t_ret, ret_kind, v_from, v_to FROM triple WHERE eid = ?1",
-            &[SqlValue::Integer(eid)],
-        )?
-        .map(|r| row_of(&r)))
-}
-
-fn row_of(r: &[SqlValue]) -> Row {
+fn row_of(r: &StmtRow) -> Row {
     Row {
-        eid: r[0].as_i64().unwrap_or(0),
-        s: ObjectId::from_raw(r[1].as_i64().unwrap_or(0)),
-        p: ObjectId::from_raw(r[2].as_i64().unwrap_or(0)),
-        o: ObjectId::from_raw(r[3].as_i64().unwrap_or(0)),
-        t_add: r[4].as_i64().unwrap_or(0),
-        t_ret: r[5].as_i64(),
-        ret_kind: r[6].as_i64(),
+        eid: r.eid,
+        s: ObjectId::from_raw(r.s),
+        p: ObjectId::from_raw(r.p),
+        o: ObjectId::from_raw(r.o),
+        t_add: r.t_add,
+        t_ret: r.t_ret,
+        ret_kind: r.ret_kind,
         valid: Valid {
-            from: r[7].as_i64(),
-            to: r[8].as_i64(),
+            from: r.v_from,
+            to: r.v_to,
         },
     }
 }
 
-fn instant_of(exec: &mut dyn Executor, t: i64) -> Result<i64> {
-    Ok(exec
-        .query_i64("SELECT instant FROM tx WHERE t = ?1", &[SqlValue::Integer(t)])?
-        .unwrap_or(0))
+fn load_row(store: &dyn ReadStore, eid: i64) -> Result<Option<Row>> {
+    Ok(store.statement(eid)?.map(|r| row_of(&r)))
 }
 
 /// The lineage UUID of this file.
@@ -239,12 +228,16 @@ fn instant_of(exec: &mut dyn Executor, t: i64) -> Result<i64> {
 /// # Errors
 ///
 /// A storage error, or `InvalidTerm` when the file has no identity.
-pub fn own_uuid(exec: &mut dyn Executor) -> Result<String> {
-    use crate::store::ReadStore;
-    crate::sqlstore::SqlStore::new(exec)
+pub fn own_uuid(store: &dyn ReadStore) -> Result<String> {
+    store
         .lineage(Role::SelfRow)?
         .map(|r| r.uuid)
         .ok_or_else(|| Error::storage("the file has no identity (no `self` lineage row)"))
+}
+
+/// This file's origin number (`meta.origin`), 0 when it is not a peer.
+pub fn own_origin_of(store: &dyn ReadStore) -> Result<u16> {
+    Ok(store.meta("origin")?.unwrap_or(0) as u16)
 }
 
 /// Exports the changes of this file's transactions `(since_t, last_t]`.
@@ -263,22 +256,19 @@ pub fn own_uuid(exec: &mut dyn Executor) -> Result<String> {
 /// peer UUID, or a storage error.
 // @tg: implements:: [[openspec:memory-merge#Incremental change sets]]
 pub fn export_changes(
-    exec: &mut dyn Executor,
+    store: &dyn ReadStore,
     since_t: u64,
     opts: &ExportOptions,
 ) -> Result<ChangeSet> {
-    let own = sync::own_origin(exec)?;
+    let own = own_origin_of(store)?;
     if own == 0 {
         return Err(Error::OriginUnset);
     }
-    let registry = sync::origins(exec)?;
-    let ranges = sync::ranges(exec)?;
+    let registry = store.origins()?;
+    let ranges = store.origin_ranges()?;
     let ctx = OriginContext::new(own, &registry, &ranges);
-    let source_uuid = own_uuid(exec)?;
-    let to_t = exec
-        .query_i64("SELECT value FROM meta WHERE key = 'last_t'", &[])?
-        .unwrap_or(0)
-        .max(0) as u64;
+    let source_uuid = own_uuid(store)?;
+    let to_t = store.meta("last_t")?.unwrap_or(0).max(0) as u64;
     let peer_origin = match &opts.peer {
         None => None,
         Some(uuid) => Some(
@@ -289,33 +279,35 @@ pub fn export_changes(
                 .ok_or_else(|| Error::unsupported(format!("export for unknown peer {uuid}")))?,
         ),
     };
-    let terms = TermReader::new(64);
-    let ids = ExportIds::new(exec)?;
-    // 1. the rows the range touched
-    let mut touched: Vec<Row> = Vec::new();
-    exec.query(
-        "SELECT eid, s, p, o, t_add, t_ret, ret_kind, v_from, v_to FROM triple \
-         WHERE (t_add > ?1 AND t_add <= ?2) OR (t_ret > ?1 AND t_ret <= ?2) ORDER BY eid",
-        &[SqlValue::Integer(since_t as i64), SqlValue::Integer(to_t as i64)],
-        &mut |r| {
-            touched.push(row_of(r));
-            Ok(())
-        },
-    )?;
+    let ids = ExportIds::new(store)?;
+    // 1. the rows the range touched: asserted or retracted after `since_t`, up to `to_t`
     let in_range = |t: i64| t > since_t as i64 && t <= to_t as i64;
+    let mut touched: BTreeMap<i64, Row> = BTreeMap::new();
+    for r in store.added_since(since_t as i64)? {
+        let r = r?;
+        if in_range(r.t_add) {
+            touched.insert(r.eid, row_of(&r));
+        }
+    }
+    for r in store.retracted_since(since_t as i64)? {
+        let r = r?;
+        if r.t_ret.is_some_and(in_range) {
+            touched.insert(r.eid, row_of(&r));
+        }
+    }
     // 2. which touched rows are roots: allowed by kind, filter and graph
     let graphs = match &opts.filter {
-        Some(f) if !f.graphs.is_empty() => Some(graph_members(exec, &terms, &f.graphs)?),
+        Some(f) if !f.graphs.is_empty() => Some(graph_members(store, &f.graphs)?),
         _ => None,
     };
     let mut rows: BTreeMap<i64, Row> = BTreeMap::new();
     let mut roots: Vec<i64> = Vec::new();
-    for r in touched {
-        if !ids.travels(exec, &terms, &r, opts.metadata)? {
+    for (_, r) in touched {
+        if !ids.travels(store, &r, opts.metadata)? {
             continue;
         }
         if let Some(f) = &opts.filter {
-            let p_iri = ids.iri(exec, &terms, r.p)?;
+            let p_iri = ids.iri(store, r.p)?;
             let by_pred = f.predicates.is_empty() || f.predicates.contains(&p_iri);
             let by_graph = graphs.as_ref().is_none_or(|g| g.contains(&r.eid));
             if !(by_pred && by_graph) {
@@ -341,8 +333,8 @@ pub fn export_changes(
             if rows.contains_key(&t) || excluded.contains(&t) {
                 continue;
             }
-            match load_row(exec, t)? {
-                Some(row) if ids.travels(exec, &terms, &row, opts.metadata)? => {
+            match load_row(store, t)? {
+                Some(row) if ids.travels(store, &row, opts.metadata)? => {
                     rows.insert(t, row);
                     queue.push(t);
                 }
@@ -383,18 +375,14 @@ pub fn export_changes(
         }
         for t in txs {
             let tx_oid = ObjectId::from_unsigned(Tag::Tx, t as u64);
-            let mut found = Vec::new();
-            exec.query(
-                "SELECT eid, s, p, o, t_add, t_ret, ret_kind, v_from, v_to FROM triple \
-                 WHERE s = ?1 ORDER BY eid",
-                &[SqlValue::Integer(tx_oid.raw())],
-                &mut |r| {
-                    found.push(row_of(r));
-                    Ok(())
-                },
-            )?;
-            for r in found {
-                if !rows.contains_key(&r.eid) && ids.travels(exec, &terms, &r, true)? {
+            let pat = Pattern {
+                s: Some(tx_oid.raw()),
+                p: None,
+                o: None,
+            };
+            for r in store.scan(pat, Scope::All)? {
+                let r = row_of(&r?);
+                if !rows.contains_key(&r.eid) && ids.travels(store, &r, true)? {
                     meta_rows.push(r);
                 }
             }
@@ -414,12 +402,12 @@ pub fn export_changes(
         let r = &rows[eid];
         let id = canon_of(&ctx, ObjectId::from_raw(r.eid)).ok_or_else(|| bad("a statement id"))?;
         // what the origin knows of the statement's own transaction
-        let (origin_t, origin_instant) = ids.origin_time(exec, ObjectId::from_raw(r.eid), r.t_add)?;
+        let (origin_t, origin_instant) = ids.origin_time(store, ObjectId::from_raw(r.eid), r.t_add)?;
         let skip_assertion = peer_origin == Some(id.origin);
-        let s = cterm(exec, &terms, &ctx, r.s, &mut mentioned)?;
-        let o = cterm(exec, &terms, &ctx, r.o, &mut mentioned)?;
+        let s = cterm(store, &ctx, r.s, &mut mentioned)?;
+        let o = cterm(store, &ctx, r.o, &mut mentioned)?;
         mentioned.insert(id.origin);
-        let p = ids.value(exec, &terms, r.p)?;
+        let p = decode_store_value(store, r.p)?;
         if !skip_assertion {
             statements.push(ChangeStatement {
                 id,
@@ -456,8 +444,7 @@ pub fn export_changes(
 }
 
 fn cterm(
-    exec: &mut dyn Executor,
-    terms: &TermReader,
+    store: &dyn ReadStore,
     ctx: &OriginContext,
     id: ObjectId,
     mentioned: &mut BTreeSet<u16>,
@@ -472,33 +459,28 @@ fn cterm(
         Tag::Node => CTerm::Node(canon(mentioned)?),
         Tag::BNode => CTerm::BNode(canon(mentioned)?),
         Tag::Tx => CTerm::Tx(canon(mentioned)?),
-        _ => CTerm::Value(terms.decode(exec, id, true)?),
+        _ => CTerm::Value(decode_store_value(store, id)?),
     })
 }
 
-/// Eids that are members of one of the graphs (`sys:inGraph` rows visible now).
-fn graph_members(
-    exec: &mut dyn Executor,
-    terms: &TermReader,
-    graphs: &[String],
-) -> Result<HashSet<i64>> {
+/// Eids that are members of one of the graphs (`sys:inGraph` rows live now).
+fn graph_members(store: &dyn ReadStore, graphs: &[String]) -> Result<HashSet<i64>> {
     let mut out = HashSet::new();
-    let Some(ig) = TermReader::encode(exec, &Value::iri(vocab::SYS_IN_GRAPH))? else {
+    let Some(ig) = crate::term::lookup_value(store, &Value::iri(vocab::SYS_IN_GRAPH))? else {
         return Ok(out);
     };
-    let _ = terms;
     for g in graphs {
-        let Some(gid) = TermReader::encode(exec, &Value::iri(g.as_str()))? else {
+        let Some(gid) = crate::term::lookup_value(store, &Value::iri(g.as_str()))? else {
             continue;
         };
-        exec.query(
-            "SELECT s FROM triple WHERE p = ?1 AND o = ?2",
-            &[SqlValue::Integer(ig.raw()), SqlValue::Integer(gid.raw())],
-            &mut |r| {
-                out.extend(r[0].as_i64());
-                Ok(())
-            },
-        )?;
+        let pat = Pattern {
+            s: None,
+            p: Some(ig.raw()),
+            o: Some(gid.raw()),
+        };
+        for r in store.scan(pat, Scope::Live)? {
+            out.insert(r?.s);
+        }
     }
     Ok(out)
 }
@@ -551,28 +533,16 @@ struct ExportIds {
 }
 
 impl ExportIds {
-    fn new(exec: &mut dyn Executor) -> Result<ExportIds> {
-        let mut merged = HashMap::new();
-        let r = exec.query(
-            "SELECT eid, origin_t, origin_instant FROM merged_from",
-            &[],
-            &mut |r| {
-                merged.insert(
-                    r[0].as_i64().unwrap_or(0),
-                    (r[1].as_i64().unwrap_or(0), r[2].as_i64().unwrap_or(0)),
-                );
-                Ok(())
-            },
-        );
-        if let Err(e) = r {
-            if !e.to_string().contains("no such table") {
-                return Err(e);
-            }
-        }
-        let tag_pred = TermReader::encode(exec, &Value::iri(vocab::SYS_TAG))?;
+    fn new(store: &dyn ReadStore) -> Result<ExportIds> {
+        let merged = store
+            .merged_from_all()?
+            .into_iter()
+            .map(|(e, _, t, i)| (e, (t, i)))
+            .collect();
+        let tag_pred = crate::term::lookup_value(store, &Value::iri(vocab::SYS_TAG))?;
         let mut lineage = HashSet::new();
         for p in vocab::SYS_LINEAGE {
-            if let Some(id) = TermReader::encode(exec, &Value::iri(p))? {
+            if let Some(id) = crate::term::lookup_value(store, &Value::iri(p))? {
                 lineage.insert(id.raw());
             }
         }
@@ -583,12 +553,8 @@ impl ExportIds {
         })
     }
 
-    fn value(&self, exec: &mut dyn Executor, terms: &TermReader, id: ObjectId) -> Result<Value> {
-        terms.decode(exec, id, true)
-    }
-
-    fn iri(&self, exec: &mut dyn Executor, terms: &TermReader, id: ObjectId) -> Result<String> {
-        Ok(match self.value(exec, terms, id)? {
+    fn iri(&self, store: &dyn ReadStore, id: ObjectId) -> Result<String> {
+        Ok(match decode_store_value(store, id)? {
             Value::Iri(s) => s,
             other => other.to_string(),
         })
@@ -596,22 +562,16 @@ impl ExportIds {
 
     /// The origin transaction and instant of a statement: where a sync recorded it,
     /// else this file's own `t_add`.
-    fn origin_time(&self, exec: &mut dyn Executor, eid: ObjectId, t_add: i64) -> Result<(i64, i64)> {
+    fn origin_time(&self, store: &dyn ReadStore, eid: ObjectId, t_add: i64) -> Result<(i64, i64)> {
         match self.merged.get(&eid.raw()) {
             Some(x) => Ok(*x),
-            None => Ok((t_add, instant_of(exec, t_add)?)),
+            None => Ok((t_add, store.tx_instant(t_add)?.unwrap_or(0))),
         }
     }
 
     /// Whether a row may travel: not bookkeeping, not sealed, and a transaction
     /// subject only as metadata.
-    fn travels(
-        &self,
-        exec: &mut dyn Executor,
-        terms: &TermReader,
-        r: &Row,
-        metadata: bool,
-    ) -> Result<bool> {
+    fn travels(&self, store: &dyn ReadStore, r: &Row, metadata: bool) -> Result<bool> {
         if r.o.tag()? == Tag::Sealed {
             return Ok(false);
         }
@@ -619,7 +579,7 @@ impl ExportIds {
             return Ok(false);
         }
         let st = r.s.tag()?;
-        let p_iri = self.iri(exec, terms, r.p)?;
+        let p_iri = self.iri(store, r.p)?;
         let travels = p_iri == vocab::SYS_IN_GRAPH || p_iri == vocab::SYS_DERIVED_FROM;
         if !travels && crate::engine::reserved::check_predicate(&p_iri, st).is_err() {
             return Ok(false);
@@ -629,4 +589,264 @@ impl ExportIds {
         }
         Ok(true)
     }
+}
+
+// ---------------------------------------------------------------------------
+// Merge
+
+/// A statement as a host stores it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KnownRow {
+    /// Subject.
+    pub s: ObjectId,
+    /// Predicate.
+    pub p: ObjectId,
+    /// Object.
+    pub o: ObjectId,
+    /// Valid time.
+    pub valid: Valid,
+    /// False once retracted.
+    pub live: bool,
+}
+
+/// What a transaction engine offers [`merge_into`]: the registry, the statement rows,
+/// the insert that keeps a canonical id, and the cascade. Both engines (SQL and the
+/// storage-trait one) implement it, so a merge is one algorithm on every backend.
+pub trait MergeHost {
+    /// This file's origin number, 0 when it is not a peer.
+    fn own_origin(&mut self) -> Result<u16>;
+    /// This file's lineage UUID.
+    fn own_uuid(&mut self) -> Result<String>;
+    /// The registered origins.
+    fn origins(&mut self) -> Result<Vec<OriginRow>>;
+    /// The inherited id ranges.
+    fn ranges(&mut self) -> Result<Vec<sync::OriginRange>>;
+    /// Registers an origin (already checked against the registry).
+    fn insert_origin(&mut self, row: &OriginRow) -> Result<()>;
+    /// Sets this file's own origin number (`meta.origin`).
+    fn set_own_origin(&mut self, n: u16) -> Result<()>;
+    /// This transaction's number.
+    fn tx_number(&self) -> u64;
+    /// Interns a value and returns its id.
+    fn intern(&mut self, v: &Value) -> Result<ObjectId>;
+    /// The stored row of a statement, if any.
+    fn known(&mut self, eid: Eid) -> Result<Option<KnownRow>>;
+    /// Inserts a statement under `eid`, checking positions and nothing else.
+    fn insert_canonical(&mut self, eid: Eid, s: ObjectId, p: ObjectId, o: ObjectId, valid: Valid) -> Result<()>;
+    /// Records where a merged statement came from.
+    fn insert_merged_from(&mut self, eid: Eid, origin: u16, origin_t: i64, instant: i64) -> Result<()>;
+    /// Retracts a statement with `kind` and its dependents with `cascade`; the
+    /// statement first in the result, empty when it was not live.
+    fn retract_cascade(&mut self, eid: Eid, kind: RetKind) -> Result<Vec<Eid>>;
+    /// Advances the cursor of the peer `uuid` to its transaction `received_to_t`.
+    fn advance_peer(&mut self, uuid: &str, received_to_t: i64) -> Result<()>;
+}
+
+/// Merges a peer's change set through `host`. See `Tx::merge` for the semantics.
+///
+/// # Errors
+///
+/// `OriginUnset`, `SameIdentity`, `OriginConflict`, `MergeConflict`, `MergeRefused`,
+/// `Unsupported` for an unregistered origin, or a storage error.
+// @tg: implements:: [[openspec:memory-merge#Merge is union with earliest retraction]]
+pub fn merge_into(host: &mut dyn MergeHost, cs: &ChangeSet, opts: &MergeOptions) -> Result<MergeReport> {
+    use std::sync::Arc;
+    let own = host.own_origin()?;
+    if own == 0 {
+        return Err(Error::OriginUnset);
+    }
+    let my_uuid = host.own_uuid()?;
+    if cs.source_uuid == my_uuid {
+        return Err(Error::SameIdentity { uuid: my_uuid });
+    }
+    if cs.origin == 0 || cs.origin > sync::MAX_ORIGIN || cs.origin == own {
+        return Err(Error::OriginConflict {
+            origin: cs.origin,
+            reason: format!("the change set claims number {}, this file is {own}", cs.origin),
+        });
+    }
+    let mut report = MergeReport {
+        source_uuid: cs.source_uuid.clone(),
+        received_to_t: cs.to_t,
+        ..MergeReport::default()
+    };
+    // 1. the registry: the source and every origin the change set mentions
+    if !cs.origins.iter().any(|o| o.n == cs.origin && o.uuid == cs.source_uuid) {
+        return Err(Error::OriginConflict {
+            origin: cs.origin,
+            reason: "the change set does not register its own source".to_string(),
+        });
+    }
+    let mut held = host.origins()?;
+    for row in &cs.origins {
+        if row.n == own {
+            if row.uuid != my_uuid {
+                return Err(Error::OriginConflict {
+                    origin: row.n,
+                    reason: format!("this file's number is held by {}, not {}", row.uuid, my_uuid),
+                });
+            }
+            continue;
+        }
+        let row = OriginRow {
+            registered_t: host.tx_number() as i64,
+            ..row.clone()
+        };
+        if sync::check_registration(&held, &row)? {
+            host.insert_origin(&row)?;
+            held.push(row.clone());
+            report.registered.push(row);
+        }
+    }
+    let ctx = Arc::new(OriginContext::new(own, &held, &host.ranges()?));
+    let _scope = sync::OriginScope::enter(ctx.clone());
+    let local = |kind: Option<IdKind>, tag: Tag, id: &CanonId| -> Result<ObjectId> {
+        let payload = ctx.localize(kind, id.origin, id.counter);
+        let origin = (payload >> crate::id::COUNTER_BITS) as u16;
+        if origin != 0 && !sync::accepts(origin) {
+            return Err(Error::Unsupported {
+                feature: crate::id::origin_feature(origin),
+            });
+        }
+        Ok(ObjectId::from_unsigned(tag, payload))
+    };
+    let term = |host: &mut dyn MergeHost, t: &CTerm| -> Result<ObjectId> {
+        Ok(match t {
+            CTerm::Stmt(c) => local(Some(IdKind::Stmt), Tag::Stmt, c)?,
+            CTerm::Node(c) => local(Some(IdKind::Node), Tag::Node, c)?,
+            CTerm::BNode(c) => local(Some(IdKind::BNode), Tag::BNode, c)?,
+            CTerm::Tx(c) => local(None, Tag::Tx, c)?,
+            CTerm::Value(v) => host.intern(v)?,
+        })
+    };
+    let retracted_in_cs: HashSet<CanonId> = cs.retractions.iter().map(|r| r.id).collect();
+    // 2. statements: union by canonical id
+    for st in &cs.statements {
+        let eid = Eid::from_oid(local(Some(IdKind::Stmt), Tag::Stmt, &st.id)?).expect("a statement id");
+        let s = term(host, &st.s)?;
+        let p = host.intern(&st.p)?;
+        let o = term(host, &st.o)?;
+        if let Some(k) = host.known(eid)? {
+            let same = k.s == s && k.p == p && k.o == o && k.valid == st.valid;
+            if !same {
+                return Err(Error::MergeConflict {
+                    id: st.id.to_string(),
+                    reason: "the id is held with other content".to_string(),
+                });
+            }
+            report.unchanged += 1;
+            continue;
+        }
+        // a referent retracted here, or in this change set, makes a late arrival
+        let mut late = false;
+        for (id, c) in [(s, &st.s), (o, &st.o)] {
+            if let Some(e) = Eid::from_oid(id) {
+                let retracted_here = host.known(e)?.is_some_and(|k| !k.live);
+                let in_cs = matches!(c, CTerm::Stmt(cid) if retracted_in_cs.contains(cid));
+                late |= retracted_here || in_cs;
+            }
+        }
+        host.insert_canonical(eid, s, p, o, st.valid)?;
+        host.insert_merged_from(eid, st.id.origin, st.origin_t, st.origin_instant)?;
+        report.inserted.push(eid);
+        if late {
+            host.retract_cascade(eid, RetKind::Cascade)?;
+            report.late_arrivals.push(eid);
+        }
+    }
+    // 3. retractions: the earliest one wins
+    for r in &cs.retractions {
+        let eid = Eid::from_oid(local(Some(IdKind::Stmt), Tag::Stmt, &r.id)?).expect("a statement id");
+        if !host.known(eid)?.is_some_and(|k| k.live) {
+            continue;
+        }
+        let set = host.retract_cascade(eid, r.kind)?;
+        report.retracted.push((eid, r.kind));
+        report.cascaded.extend(set.iter().skip(1).copied());
+        let (origin, _) = ctx.canonical(IdKind::Stmt, eid.oid().counter().unwrap_or(0));
+        if origin == own {
+            report.retracts_local.push(eid);
+        }
+    }
+    if let Some(max) = opts.max_retracts_local {
+        if report.retracts_local.len() > max {
+            return Err(Error::MergeRefused {
+                retracts_local: report.retracts_local.len(),
+                max,
+            });
+        }
+    }
+    // 4. the cursor
+    host.advance_peer(&cs.source_uuid, cs.to_t as i64)?;
+    Ok(report)
+}
+
+/// What [`assign_peer`] decided.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PeerAssigned {
+    /// The fork's origin number.
+    pub origin: u16,
+    /// False when the fork already held it.
+    pub new: bool,
+    /// This file's own number (taken first when it had none).
+    pub parent_origin: u16,
+    /// The registry after the assignment, for the fork to receive.
+    pub registry: Vec<OriginRow>,
+}
+
+/// Gives the fork `child_uuid` an origin number in this file's registry (a root file
+/// without a number takes the next one first). Idempotent for a fork that already
+/// holds one.
+///
+/// # Errors
+///
+/// `OriginUnset` when this file is itself a fork without a number,
+/// `OriginsExhausted`, `OriginConflict`.
+// @tg: implements:: [[openspec:memory-merge#Peers take origin numbers from their parent]]
+pub fn assign_peer(
+    host: &mut dyn MergeHost,
+    child_uuid: &str,
+    label: Option<String>,
+    parent_is_fork: bool,
+) -> Result<PeerAssigned> {
+    let t = host.tx_number() as i64;
+    let mut parent_origin = host.own_origin()?;
+    let mut held = host.origins()?;
+    if parent_origin == 0 {
+        if parent_is_fork {
+            return Err(Error::OriginUnset);
+        }
+        let row = OriginRow {
+            n: sync::next_free_in(&held)?,
+            uuid: host.own_uuid()?,
+            label: None,
+            registered_t: t,
+        };
+        sync::check_registration(&held, &row)?;
+        host.insert_origin(&row)?;
+        host.set_own_origin(row.n)?;
+        parent_origin = row.n;
+        held.push(row);
+    }
+    let (origin, new) = match held.iter().find(|o| o.uuid == child_uuid) {
+        Some(o) => (o.n, false),
+        None => {
+            let row = OriginRow {
+                n: sync::next_free_in(&held)?,
+                uuid: child_uuid.to_string(),
+                label,
+                registered_t: t,
+            };
+            sync::check_registration(&held, &row)?;
+            host.insert_origin(&row)?;
+            held.push(row.clone());
+            (row.n, true)
+        }
+    };
+    Ok(PeerAssigned {
+        origin,
+        new,
+        parent_origin,
+        registry: held,
+    })
 }

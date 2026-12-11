@@ -11,6 +11,8 @@ mod config;
 mod derive;
 mod embedding;
 mod graph;
+mod merge;
+mod seal;
 mod ops;
 mod schema;
 mod supersede;
@@ -160,6 +162,8 @@ struct CommitCache {
     multi_added: Vec<ObjectId>,
     in_graph: Option<Option<ObjectId>>,
     pred_info_added: Vec<(ObjectId, PredInfo)>,
+    erased: Vec<(ObjectId, i64)>,
+    keys: Arc<tm_core::seal::SealKeys>,
 }
 
 /// The writer side of a database on the storage traits. Not thread-safe by
@@ -313,7 +317,10 @@ impl Engine {
                     }
                 };
                 let body = f.take().expect("write_with runs closure once");
+                let keys = tx.keys.clone();
                 if let Err(e) = body(&mut tx) {
+                    // keys created or destroyed by this transaction leave the cache
+                    keys.clear_cache();
                     out = Some(Err(e));
                     return Ok(false);
                 }
@@ -324,6 +331,7 @@ impl Engine {
                         Ok(true)
                     }
                     Err(e) => {
+                        keys.clear_cache();
                         out = Some(Err(e));
                         Ok(false)
                     }
@@ -335,6 +343,10 @@ impl Engine {
                 Some(Ok(report)) => {
                     self.dict.commit();
                     if let Some(cc) = commit_cache {
+                        // the key is gone for good: no reader serves it from a stale snapshot
+                        for (subject, generation) in &cc.erased {
+                            cc.keys.confirm_destroyed(*subject, *generation);
+                        }
                         self.apply_commit_cache(cc);
                     }
                     Ok(report)
@@ -434,6 +446,7 @@ impl Engine {
                     (after.take().unwrap())(&mut tx)
                 }));
                 c1 = Some(tx.counters());
+                tx.keys.clear_cache();
                 match r {
                     Ok(r) => {
                         out = Some(r);
@@ -493,6 +506,8 @@ fn bump(counter: &mut i64, kind: Tag) -> Result<u64> {
 /// backend's write transaction; a failed operation fails the whole transaction.
 pub struct Tx<'a> {
     store: &'a mut dyn WriteStore,
+    keys: Arc<tm_core::seal::SealKeys>,
+    erased: Vec<(ObjectId, i64)>,
     dict: &'a mut TermDict,
     base_cache: &'a WriterCache,
     cache_fresh: bool,
@@ -526,6 +541,16 @@ impl std::fmt::Debug for Tx<'_> {
 pub trait IntoObject {
     /// Encodes (interning on the write path) and returns the ObjectId.
     fn into_object(self, tx: &mut Tx<'_>) -> Result<ObjectId>;
+
+    /// Encodes the object of a statement `(s, p, self)`: a fresh [`Value`] given
+    /// for a `sys:sensitive` predicate is sealed under the key of its data subject
+    /// instead of being interned, so its plaintext never reaches the dictionary.
+    fn into_object_for(self, tx: &mut Tx<'_>, _s: ObjectId, _p: ObjectId) -> Result<ObjectId>
+    where
+        Self: Sized,
+    {
+        self.into_object(tx)
+    }
 }
 
 impl IntoObject for ObjectId {
@@ -554,11 +579,23 @@ impl IntoObject for Value {
     fn into_object(self, tx: &mut Tx<'_>) -> Result<ObjectId> {
         tx.dict.intern(tx.store, &self)
     }
+
+    fn into_object_for(self, tx: &mut Tx<'_>, s: ObjectId, p: ObjectId) -> Result<ObjectId> {
+        (&self).into_object_for(tx, s, p)
+    }
 }
 
 impl IntoObject for &Value {
     fn into_object(self, tx: &mut Tx<'_>) -> Result<ObjectId> {
         tx.dict.intern(tx.store, self)
+    }
+
+    fn into_object_for(self, tx: &mut Tx<'_>, s: ObjectId, p: ObjectId) -> Result<ObjectId> {
+        if tx.is_sensitive(p)? {
+            tx.seal_object(s, p, self)
+        } else {
+            tx.dict.intern(tx.store, self)
+        }
     }
 }
 
@@ -578,6 +615,8 @@ impl<'a> Tx<'a> {
         dict.begin(c0.next_term);
         store.insert_tx(t as i64, instant)?;
         Ok(Tx {
+            keys: store.seal_keys(),
+            erased: Vec::new(),
             store,
             dict,
             base_cache,
@@ -623,6 +662,8 @@ impl<'a> Tx<'a> {
             multi_added: self.multi_seen.into_iter().collect(),
             in_graph: self.in_graph,
             pred_info_added: self.pred_info.into_iter().collect(),
+            erased: self.erased,
+            keys: self.keys,
         };
         Ok((report, cc))
     }
@@ -685,6 +726,7 @@ impl<'a> Tx<'a> {
             superseded: self.superseded.clone(),
             memberships: self.memberships.clone(),
             memberships_retracted: self.memberships_retracted.clone(),
+            erased: self.erased.iter().map(|(s, _)| *s).collect(),
             ..TxReport::default()
         }
     }
@@ -960,6 +1002,13 @@ impl IntoObject for tm_core::Obj {
         match self {
             tm_core::Obj::Id(id) => id.into_object(tx),
             tm_core::Obj::Val(v) => v.into_object(tx),
+        }
+    }
+
+    fn into_object_for(self, tx: &mut Tx<'_>, s: ObjectId, p: ObjectId) -> Result<ObjectId> {
+        match self {
+            tm_core::Obj::Id(id) => id.into_object(tx),
+            tm_core::Obj::Val(v) => v.into_object_for(tx, s, p),
         }
     }
 }

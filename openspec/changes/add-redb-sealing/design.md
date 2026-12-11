@@ -8,9 +8,9 @@ On SQLite the guarantee is: the key row is overwritten inside the erase transact
 
 After the erase commit the facade calls redb's compaction so no page of the previous B-tree version survives, then the same byte-scan test as on SQLite runs on the redb file. If the file cannot be compacted (a reader holds a snapshot), erasure waits or fails with a clear error rather than reporting success.
 
-### S2. Wrapped keys are the recommended mode on redb
+### S2. A key-encryption key does not make a stale page safe
 
-With `key_encryption_key`, a stale page holds only a wrapped key, which is useless without the key-encryption key. The docs say so; the in-file raw mode remains available and compacts.
+With `key_encryption_key`, a stale page holds a wrapped key, but the key-encryption key is global: it unwraps the old copy as well. Only compaction (S1) or a key provider that holds keys outside the file makes erasure final. The docs say so; wrapped keys still keep a file or backup from opening without the key-encryption key.
 
 ### S3. The key manager is shared
 

@@ -541,11 +541,13 @@ impl Db {
             flush_commits: opts.flush_commits,
             ..Default::default()
         };
+        let keys = seal_keys(&opts)?; // validates the key-encryption key before the file is touched
         let redb = Arc::new(if create || !path.exists() {
             tm_redb::RedbStore::create(path, ropts)?
         } else {
             tm_redb::RedbStore::open(path, ropts)?
         });
+        redb.set_seal_keys(keys);
         let store: Arc<dyn tm_store::Backend> = redb.clone();
         let query_engine = build_engine(&opts);
         let mut engine = tm_store::Engine::open(
@@ -558,7 +560,7 @@ impl Db {
         if opts.text_index {
             engine.enable_text_index()?;
         }
-        Ok(Db {
+        let db = Db {
             id: NEXT_DB_ID.fetch_add(1, Ordering::Relaxed),
             writer: Mutex::new(Writer::Kv(engine)),
             kv: Some(Kv {
@@ -583,7 +585,10 @@ impl Db {
             import_lease: AtomicU64::new(0),
             constraint_budget: opts.constraint_budget,
             sync_ctx: Default::default(),
-        })
+        };
+        // a peer's registry is read from the file, as for SQLite
+        db.refresh_origin_context()?;
+        Ok(db)
     }
 
     #[cfg(not(feature = "redb"))]
@@ -982,11 +987,11 @@ impl Db {
 
     /// Reloads the origin context after the registry changed.
     pub(crate) fn refresh_origin_context(&self) -> Result<()> {
-        let ctx = self.read_committed(|e| {
+        let ctx = self.with_read_store(|s| {
             Ok(tm_core::sync::OriginContext::new(
-                tm_core::sync::own_origin(e)?,
-                &tm_core::sync::origins(e)?,
-                &tm_core::sync::ranges(e)?,
+                s.meta("origin")?.unwrap_or(0) as u16,
+                &s.origins()?,
+                &s.origin_ranges()?,
             ))
         })?;
         if let Ok(mut w) = self.sync_ctx.write() {
@@ -1263,12 +1268,22 @@ impl Db {
         // the forks that still hold a destroyed key are read once the write is over
         drop(guard);
         drop(held);
-        report.map(|mut r| {
-            if !r.erased.is_empty() {
-                r.forks_holding_key = self.forks_holding_key_before(r.t.0);
+        let mut report = report?;
+        if !report.erased.is_empty() {
+            report.forks_holding_key = self.forks_holding_key_before(report.t.0);
+            // redb is copy-on-write: the pages of the previous tree version, which hold
+            // the destroyed key, leave the file only when it is compacted
+            #[cfg(feature = "redb")]
+            if let Some(kv) = &self.kv {
+                kv.redb.compact().map_err(|e| {
+                    Error::storage(format!(
+                        "the subject was erased, but the file could not be compacted, so old pages \
+                         may still hold its key: {e}"
+                    ))
+                })?;
             }
-            r
-        })
+        }
+        Ok(report)
     }
 
     /// [`Db::transact`] as one operation bounded by `budget`. The deadline and the

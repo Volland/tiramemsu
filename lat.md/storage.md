@@ -330,7 +330,7 @@ CREATE INDEX embedding_bits ON embedding(model, eid, bits);  -- covering index f
 
 ## redb Layout
 
-The second backend keeps the same logical rows in one redb file (layout 3, `tm-redb`): every integer is the one SQLite stores, encoded big-endian with the sign bit flipped so that byte order is numeric order.
+The second backend keeps the same logical rows in one redb file (layout 4, `tm-redb`): every integer is the one SQLite stores, encoded big-endian with the sign bit flipped so that byte order is numeric order.
 
 Keys and values are byte strings compared with `memcmp`, so redb can shorten the separators of its internal nodes. Decisions are in [[backends#Six Live Permutations]] and [[backends#Same Logical Database]]; the code is [[crates/tm-redb/src/store.rs#RedbStore]].
 
@@ -342,9 +342,11 @@ Keys and values are byte strings compared with `memcmp`, so redb can shorten the
 | `log_add`, `log_ret` | `(t, eid)` | — |
 | `term`, `term_key` | id / encoded `(tag, dt, lang, lex)` | encoded term / id |
 | `tx`, `tx_instant` | t / instant | instant / t |
-| `meta`, `info` | counter or format key | value; `info` holds `engine = tiramemsu`, `layout = 3` |
+| `meta`, `info` | counter or format key | value; `info` holds `engine = tiramemsu`, `layout = 4` |
 | `lineage` | role (`self`, `parent`) | encoded [[crates/tm-core/src/lineage.rs#LineageRow]]: UUID, creation instant and, in a fork, the parent record |
 | `merge_map`, `merge_cursor`, `merge_source`, `merge_source_tx`, `rebase_map` | `(fork, kind, id)` / `fork` / `(eid, merge_t, op, fork, child_eid)` | squash merge-back id maps, cursors, provenance rows and rebase id maps ([[branching#Squash Keeps Inherited Ids And Maps New Ones]]) |
+| `origin`, `origin_range`, `merged_from`, `sync_peer` | number / `(kind, hi)` / eid / peer UUID | `registered_t`, UUID and label / origin / `(origin, origin_t, instant)` / `(received_to_t, sent_to_t)`: [[branching#Sync Origins Come From The Parent]] |
+| `seal_key` | `enc(subject) enc(generation)` | flags, `created_t`, `destroyed_t`, key bytes, provider reference (destroyed once, bytes dropped) |
 | `pred_multi`, `pred_stats` | predicate | — / live statements, distinct live subjects, distinct live objects |
 | `volatile`, `embedding` | `(s, key)` / `(model, eid)` | value / `t`, sign bits, vector |
 | `text_doc`, `text_token`, `text_post` | value / token / `token 0 value` | token count and language / document frequency / positions |
@@ -356,6 +358,7 @@ Keys and values are byte strings compared with `memcmp`, so redb can shorten the
 - **Text index:** postings with token positions, document lengths and frequencies in redb tables, written in the statement's transaction. Matching and `bm25()` follow FTS5 exactly ([[crates/tm-store/src/search.rs#match_values]]), so recall is identical on both backends.
 - **Zero-copy values:** fixed-width values are read as `&[u8; N]`, which redb stores under the same type name as `[u8; N]`, so the file format is unchanged; the owned array type decodes byte by byte and was the largest cost of a scan.
 - **Readers:** a view is one redb read transaction whose `ReadOnlyTable` handles open lazily via `OnceLock`; query entry points share one MVCC snapshot across settings, planning, execution, and decoding. There is no pool and no wait for the writer. Compaction (`Db::compact`) needs no other open transaction and uses redb's `CompactionMode::Balanced`: pages move to the front and the file is truncated, but partly filled pages are not repacked.
+- **Layout 3 → 4:** layout 4 adds the four peer-sync tables and `seal_key` above and `meta.origin` (absent means 0); a layout 3 file gains them in place on open and its `meta.format_version` moves to 9. `convert` copies them, and the sealing keys, in both directions.
 - **Layout 2 → 3:** layout 2 added `lineage` ([[branching#Files Have An Identity And A Lineage]]). Layout 3 adds `merge_map`, `merge_cursor`, `merge_source`, `merge_source_tx` and `rebase_map` (`meta.format_version` moves to 7, `info.layout` becomes 3). Layout-1 and layout-2 files upgrade in place on open inside one write transaction without touching any graph row. The UUID for layout-1 upgrades comes from the `getrandom` crate.
 - **redb version:** redb 5 since 0.13.0 (releases 0.8.0–0.12.0 shipped 4.4.0). Every table is a byte string, `&[u8; N]`, `&str`, an integer or `()`, never an `Option` or a custom `Value`, so redb 5's new `Option` encoding does not affect the layout. Files from earlier releases open unchanged, still at layout 1; a file written by redb 4.4 is kept as a test fixture (OpenSpec change `upgrade-redb`). The file is opened read-write in redb's default `ExclusiveWriter` mode, so a second process, of this or an older release, is refused.
 - **Durability:** `OpenOptions::durability` ([[backends#Durability Modes]]): `Normal` commits non-durably and a flusher makes the file durable within `flush_interval` (50 ms) or every `flush_commits` (1000) commits; `Immediate` fsyncs every commit; `None` only on `Db::sync` and close. A crash returns the file to its last durable commit.

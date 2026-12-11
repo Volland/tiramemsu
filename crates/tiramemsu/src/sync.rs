@@ -1,14 +1,15 @@
 //! Peers and origin numbers (OpenSpec change `add-memory-merge`): a file keeps
 //! origin 0 for its own ids forever and becomes a peer when it receives a number
 //! from its parent ([`Db::make_peer`]) or from the operator ([`Db::set_origin`]).
-//! SQLite only; a key-value file answers `Unsupported`.
+//! Both backends: every operation goes through the storage traits.
 
 use tm_core::merge::{self, ChangeSet, ExportOptions, MergeOptions, MergeReport};
+use tm_core::store::WriteStore;
 use tm_core::sync::{self, IdKind, OriginRange, OriginRow};
-use tm_core::{SqlValue, TxId, TxReport};
+use tm_core::{TxId, TxReport};
 
 use crate::review::PreviewScope;
-use tm_core::{Error, Executor, Result};
+use tm_core::{Error, Result};
 
 use crate::db::{Db, Writer};
 use crate::fork::ForkState;
@@ -60,21 +61,24 @@ impl MergePreview {
     }
 }
 
-fn no_redb() -> Error {
-    Error::Unsupported {
-        feature: "peer sync on a redb file".to_string(),
-    }
-}
-
 impl Db {
-    /// Runs `f` in one write transaction on this file's SQLite connection.
-    fn sync_write<R>(&self, f: impl FnOnce(&mut dyn Executor) -> Result<R>) -> Result<R> {
+    /// Runs `f` in one write transaction on this file's storage, on either backend,
+    /// outside the transaction engine (the registry and cursors are bookkeeping, not
+    /// history).
+    pub(crate) fn sync_write<R>(
+        &self,
+        f: impl FnOnce(&mut dyn WriteStore) -> Result<R>,
+    ) -> Result<R> {
         let mut w = self.lock()?;
         match &mut *w {
             Writer::Sql(store) => {
                 let ex = store.executor();
                 ex.begin_immediate()?;
-                match f(&mut *ex) {
+                let done = {
+                    let mut st = tm_core::sqlstore::SqlStore::new(&mut *ex);
+                    f(&mut st)
+                };
+                match done {
                     Ok(r) => ex.commit().map(|()| r),
                     Err(e) => {
                         let _ = ex.rollback();
@@ -82,21 +86,25 @@ impl Db {
                     }
                 }
             }
-            Writer::Kv(_) => Err(no_redb()),
+            Writer::Kv(_) => {
+                let kv = self
+                    .kv()
+                    .ok_or_else(|| Error::storage("no key-value store"))?;
+                let mut t = kv.store.write()?;
+                let r = f(&mut *t)?;
+                t.commit()?;
+                Ok(r)
+            }
         }
     }
 
     /// Clears what a copied file must not keep of its source: its own origin number
     /// and its sync cursors. The registry and inherited ranges stay (they describe
-    /// shared history). A no-op on redb.
+    /// shared history).
     pub(crate) fn reset_peer_state(&self) -> Result<()> {
-        if self.kv().is_some() {
-            return Ok(());
-        }
-        self.sync_write(|e| {
-            e.execute("UPDATE meta SET value = 0 WHERE key = 'origin'", &[])?;
-            e.execute("DELETE FROM sync_peer", &[])?;
-            Ok(())
+        self.sync_write(|st| {
+            st.set_meta("origin", 0)?;
+            st.clear_sync_peers()
         })?;
         self.refresh_origin_context()
     }
@@ -105,24 +113,18 @@ impl Db {
     ///
     /// # Errors
     ///
-    /// `Unsupported` on a redb file, or a storage error.
+    /// A storage error.
     pub fn origin(&self) -> Result<u16> {
-        if self.kv().is_some() {
-            return Err(no_redb());
-        }
-        self.read_committed(|e| sync::own_origin(e))
+        self.with_read_store(|s| Ok(s.meta("origin")?.unwrap_or(0) as u16))
     }
 
     /// The origin registry of this file: the numbers it knows, with their UUIDs.
     ///
     /// # Errors
     ///
-    /// `Unsupported` on a redb file, or a storage error.
+    /// A storage error.
     pub fn origins(&self) -> Result<Vec<OriginRow>> {
-        if self.kv().is_some() {
-            return Err(no_redb());
-        }
-        self.read_committed(|e| sync::origins(e))
+        self.with_read_store(|s| s.origins())
     }
 
     /// Gives a file that has no lineage parent the origin number `n`, once. Calling
@@ -132,7 +134,7 @@ impl Db {
     ///
     /// `OriginConflict` when the file already has another number, when it is a fork
     /// (a fork takes its number from its parent, [`Db::make_peer`]) or when `n` is
-    /// outside 1 to 4095; `Unsupported` on a redb file.
+    /// outside 1 to 4095.
     // @tg: implements:: [[openspec:memory-merge#Origin registry]]
     pub fn set_origin(&self, n: u16) -> Result<()> {
         if n == 0 || n > sync::MAX_ORIGIN {
@@ -148,8 +150,8 @@ impl Db {
                 reason: "a fork takes its number from its parent (make_peer)".to_string(),
             });
         }
-        self.sync_write(|e| {
-            let own = sync::own_origin(e)?;
+        self.sync_write(|st| {
+            let own = st.meta("origin")?.unwrap_or(0) as u16;
             if own == n {
                 return Ok(());
             }
@@ -159,16 +161,16 @@ impl Db {
                     reason: format!("this file already has origin {own}"),
                 });
             }
-            sync::register(
-                e,
-                &OriginRow {
-                    n,
-                    uuid: id.uuid.clone(),
-                    label: None,
-                    registered_t: 0,
-                },
-            )?;
-            sync::set_own_origin(e, n)
+            let row = OriginRow {
+                n,
+                uuid: id.uuid.clone(),
+                label: None,
+                registered_t: 0,
+            };
+            if sync::check_registration(&st.origins()?, &row)? {
+                st.insert_origin(&row)?;
+            }
+            st.set_meta("origin", i64::from(n))
         })?;
         self.refresh_origin_context()
     }
@@ -182,10 +184,9 @@ impl Db {
     ///
     /// # Errors
     ///
-    /// `SameIdentity`, `UnknownFork`, `ForkRebased`, `Unsupported` (merged back,
-    /// made at a checkpoint or discarded),
-    /// `OriginUnset` (this file is itself a fork without a number),
-    /// `OriginsExhausted`; `Unsupported` also on a redb file.
+    /// `SameIdentity`, `UnknownFork`, `ForkRebased`, `Unsupported` (merged back, made
+    /// at a checkpoint or discarded), `OriginUnset` (this file is itself a fork
+    /// without a number), `OriginsExhausted`.
     // @tg: implements:: [[openspec:memory-merge#Peers take origin numbers from their parent]]
     pub fn make_peer(&self, child: &Db) -> Result<PeerAssignment> {
         let me = self.identity()?;
@@ -225,73 +226,38 @@ impl Db {
         let child_uuid = theirs.uuid.clone();
         let label = entry.label.clone();
         let parent_is_fork = me.parent.is_some();
-        let my_uuid = me.uuid.clone();
         // 1. this file: its own number, the child's number, the history statement
-        let (n, new, parent_origin, registry) = {
-            let mut out = None;
-            self.transact(Default::default(), |tx| {
-                let t = tx.t().0 as i64;
-                let (n, new, po, reg) = tx.read_with(|e| {
-                    let mut po = sync::own_origin(e)?;
-                    if po == 0 {
-                        if parent_is_fork {
-                            return Err(Error::OriginUnset);
-                        }
-                        let row = OriginRow {
-                            n: sync::next_free(e)?,
-                            uuid: my_uuid.clone(),
-                            label: None,
-                            registered_t: t,
-                        };
-                        sync::register(e, &row)?;
-                        sync::set_own_origin(e, row.n)?;
-                        po = row.n;
-                    }
-                    let held = sync::origins(e)?
-                        .into_iter()
-                        .find(|o| o.uuid == child_uuid);
-                    let (n, new) = match held {
-                        Some(o) => (o.n, false),
-                        None => {
-                            let n = sync::next_free(e)?;
-                            sync::register(
-                                e,
-                                &OriginRow {
-                                    n,
-                                    uuid: child_uuid.clone(),
-                                    label: label.clone(),
-                                    registered_t: t,
-                                },
-                            )?;
-                            (n, true)
-                        }
-                    };
-                    Ok((n, new, po, sync::origins(e)?))
-                })?;
-                if new {
-                    tx.record_peer_origin(&child_uuid, n)?;
-                }
-                out = Some((n, new, po, reg));
-                Ok(())
-            })?;
-            out.expect("transaction body ran")
-        };
+        let mut out = None;
+        self.transact(Default::default(), |tx| {
+            let r = tx.assign_peer(&child_uuid, label.clone(), parent_is_fork)?;
+            if r.new {
+                tx.record_peer_origin(&child_uuid, r.origin)?;
+            }
+            out = Some(r);
+            Ok(())
+        })?;
+        let assigned = out.expect("transaction body ran");
         // 2. the child: the registry, its number, the ranges it inherited
-        let parent_ranges = self.read_committed(|e| sync::ranges(e))?;
-        child.sync_write(|e| {
-            let own = sync::own_origin(e)?;
+        let parent_ranges = self.with_read_store(|s| s.origin_ranges())?;
+        let n = assigned.origin;
+        child.sync_write(|st| {
+            let own = st.meta("origin")?.unwrap_or(0) as u16;
             if own != 0 && own != n {
                 return Err(Error::OriginConflict {
                     origin: n,
                     reason: format!("the fork already has origin {own}"),
                 });
             }
-            for row in &registry {
-                sync::register(e, row)?;
+            let mut held = st.origins()?;
+            for row in &assigned.registry {
+                if sync::check_registration(&held, row)? {
+                    st.insert_origin(row)?;
+                    held.push(row.clone());
+                }
             }
-            sync::set_own_origin(e, n)?;
+            st.set_meta("origin", i64::from(n))?;
             for r in &parent_ranges {
-                sync::add_range(e, r)?;
+                st.insert_origin_range(r)?;
             }
             for (kind, hi) in [
                 (IdKind::Stmt, record.hw_stmt),
@@ -299,14 +265,11 @@ impl Db {
                 (IdKind::BNode, record.hw_bnode),
             ] {
                 if hi > 0 {
-                    sync::add_range(
-                        e,
-                        &OriginRange {
-                            kind,
-                            hi,
-                            origin: parent_origin,
-                        },
-                    )?;
+                    st.insert_origin_range(&OriginRange {
+                        kind,
+                        hi,
+                        origin: assigned.parent_origin,
+                    })?;
                 }
             }
             Ok(())
@@ -316,7 +279,7 @@ impl Db {
         Ok(PeerAssignment {
             uuid: child_uuid,
             origin: n,
-            new,
+            new: assigned.new,
         })
     }
 
@@ -326,24 +289,15 @@ impl Db {
     ///
     /// `Unsupported` on a redb file, or a storage error.
     pub fn sync_peers(&self) -> Result<Vec<SyncPeer>> {
-        if self.kv().is_some() {
-            return Err(no_redb());
-        }
-        self.read_committed(|e| {
-            let mut out = Vec::new();
-            e.query(
-                "SELECT uuid, received_to_t, sent_to_t FROM sync_peer ORDER BY uuid",
-                &[],
-                &mut |r| {
-                    out.push(SyncPeer {
-                        uuid: r[0].as_str().unwrap_or_default().to_string(),
-                        received_to_t: r[1].as_i64().unwrap_or(0).max(0) as u64,
-                        sent_to_t: r[2].as_i64().unwrap_or(0).max(0) as u64,
-                    });
-                    Ok(())
-                },
-            )?;
-            Ok(out)
+        self.with_read_store(|s| {
+            Ok(s.sync_peers()?
+                .into_iter()
+                .map(|(uuid, r, t)| SyncPeer {
+                    uuid,
+                    received_to_t: r.max(0) as u64,
+                    sent_to_t: t.max(0) as u64,
+                })
+                .collect())
         })
     }
 
@@ -356,10 +310,7 @@ impl Db {
     /// file, or a storage error.
     // @tg: implements:: [[openspec:memory-merge#Incremental change sets]]
     pub fn export_changes(&self, since_t: u64, opts: &ExportOptions) -> Result<ChangeSet> {
-        if self.kv().is_some() {
-            return Err(no_redb());
-        }
-        self.read_committed(|e| merge::export_changes(e, since_t, opts))
+        self.with_read_store(|store| merge::export_changes(store, since_t, opts))
     }
 
     /// The changes for the peer `uuid` since the last export to it, without its own
@@ -380,14 +331,7 @@ impl Db {
             ..opts.clone()
         };
         let cs = self.export_changes(since, &opts)?;
-        self.sync_write(|e| {
-            e.execute(
-                "INSERT INTO sync_peer(uuid, received_to_t, sent_to_t) VALUES (?1, 0, ?2) \
-                 ON CONFLICT(uuid) DO UPDATE SET sent_to_t = max(sent_to_t, excluded.sent_to_t)",
-                &[SqlValue::from(uuid), SqlValue::Integer(cs.to_t as i64)],
-            )?;
-            Ok(())
-        })?;
+        self.sync_write(|st| st.advance_sync_peer(uuid, None, Some(cs.to_t as i64)))?;
         Ok(cs)
     }
 

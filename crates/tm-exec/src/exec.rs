@@ -30,6 +30,15 @@ pub struct Prepared {
 }
 
 impl Prepared {
+    /// `like` with its query replaced (the sealed-equality rewrite of the native runner).
+    #[doc(hidden)]
+    pub fn with_query(query: IrQuery, like: &Prepared) -> Prepared {
+        Prepared {
+            query,
+            columns: like.columns.clone(),
+        }
+    }
+
     /// The result columns.
     pub fn columns(&self) -> &[Var] {
         &self.columns

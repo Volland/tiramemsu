@@ -78,7 +78,7 @@ impl Tx<'_> {
             _ => return Err(Error::NotLive(root)),
         };
         let new_o = match patch.o {
-            Some(v) => v.into_object(self)?,
+            Some(v) => v.into_object_for(self, row.s, row.p)?,
             None => row.o,
         };
         let new_valid = Valid {
@@ -95,7 +95,6 @@ impl Tx<'_> {
         self.check_positions(row.s, row.p, new_o)?;
         let p_iri = self.iri_of(row.p)?.unwrap_or_default();
         reserved::check_predicate(&p_iri, row.s.tag()?)?;
-        reserved::check_backend_cannot_seal(&p_iri)?;
         let flag = Flag::from_iri(&p_iri);
         match flag {
             Some(f) => {

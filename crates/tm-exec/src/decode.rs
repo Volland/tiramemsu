@@ -219,7 +219,7 @@ pub trait TermLoad {
     fn load(&mut self, id: i64) -> Result<Option<tm_core::term::Term>>;
 
     /// The value of a sealed term (`Value::Erased` once its key is destroyed).
-    /// A storage-trait snapshot has no sealed terms, so the default refuses.
+    /// A snapshot with no key manager refuses.
     fn unseal(&mut self, _keys: &tm_core::seal::SealKeys, _lex: &str) -> Result<Value> {
         Err(invalid("a sealed value on a backend without sealing".to_string()))
     }
@@ -234,7 +234,7 @@ impl TermLoad for ExecLoad<'_> {
     }
 
     fn unseal(&mut self, keys: &tm_core::seal::SealKeys, lex: &str) -> Result<Value> {
-        keys.unseal(self.0, lex)
+        keys.unseal(&mut tm_core::seal::SqlKeys(self.0), lex)
     }
 }
 

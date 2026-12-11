@@ -14,7 +14,7 @@ pub mod plan;
 pub mod recall;
 pub mod result;
 pub mod scan;
-pub(crate) mod sealed_query;
+pub mod sealed_query;
 pub mod sqlgen;
 pub mod text;
 pub mod udf;

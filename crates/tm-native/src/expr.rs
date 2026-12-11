@@ -493,7 +493,7 @@ impl Exec<'_> {
                 };
                 let out = match (&v.dom, f) {
                     (Dom::Term, Func::IsIri) => tagged(&[0, 1, 3, 4]),
-                    (Dom::Term, Func::IsLiteral) => tagged(&[5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
+                    (Dom::Term, Func::IsLiteral) => tagged(&[5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]),
                     (Dom::Term, _) => tagged(&[5, 13, 14]),
                     (Dom::Computed(VClass::Iri), Func::IsIri) => {
                         if x.is_null() {

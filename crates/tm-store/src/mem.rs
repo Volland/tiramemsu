@@ -69,9 +69,26 @@ fn pad(prefix: &[i64], fill: i64) -> Key4 {
     (at(0), at(1), at(2), at(3))
 }
 
+/// The key manager of a [`MemStore`], shared by every snapshot.
+#[derive(Clone)]
+struct MemKeys(Arc<tm_core::seal::SealKeys>);
+
+impl Default for MemKeys {
+    fn default() -> Self {
+        MemKeys(Arc::new(tm_core::seal::SealKeys::new()))
+    }
+}
+
+impl std::fmt::Debug for MemKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MemKeys")
+    }
+}
+
 /// The whole state of a [`MemStore`].
 #[derive(Clone, Debug, Default)]
 struct State {
+    keys: MemKeys,
     meta: BTreeMap<String, i64>,
     terms: BTreeMap<i64, TermRow>,
     term_keys: HashMap<TermKey, i64>,
@@ -91,6 +108,12 @@ struct State {
     #[allow(clippy::type_complexity)]
     merge_source: BTreeMap<(i64, i64, MergeSourceOp, String, i64), (i64, i64)>,
     rebase_map: BTreeMap<(String, MapKind, i64), i64>,
+    #[allow(clippy::type_complexity)]
+    seal_keys: BTreeMap<(i64, i64), (i64, Option<i64>, Option<Vec<u8>>, Option<String>)>,
+    origins: BTreeMap<u16, tm_core::sync::OriginRow>,
+    origin_ranges: BTreeSet<(u8, u64, u16)>,
+    merged_from: BTreeMap<i64, (u16, i64, i64)>,
+    sync_peers: BTreeMap<String, (i64, i64)>,
     text_docs: BTreeMap<i64, TextDoc>,
     postings: BTreeMap<(String, i64), Vec<u32>>,
     text_total: u64,
@@ -264,6 +287,108 @@ macro_rules! read_impl {
                         child_id: *child_id,
                         parent_id,
                     })
+                    .collect())
+            }
+
+            fn unseal(&self, lex: &str) -> Result<tm_core::Value> {
+                let keys = self.$state().keys.0.clone();
+                keys.unseal(&mut tm_core::seal::ReadKeys(self), lex)
+            }
+
+            fn seal_key_row(&self, subject: i64, generation: i64) -> Result<Option<tm_core::seal::KeyRow>> {
+                Ok(self.$state().seal_keys.get(&(subject, generation)).map(
+                    |(_, destroyed, key, provider_ref)| tm_core::seal::KeyRow {
+                        key: key.clone(),
+                        provider_ref: provider_ref.clone(),
+                        destroyed: destroyed.is_some(),
+                    },
+                ))
+            }
+
+            fn seal_keys_all(&self) -> Result<Vec<tm_core::store::SealKeyRow>> {
+                Ok(self
+                    .$state()
+                    .seal_keys
+                    .iter()
+                    .map(|((s, g), (c, d, k, r))| tm_core::store::SealKeyRow {
+                        subject: *s,
+                        generation: *g,
+                        created_t: *c,
+                        destroyed_t: *d,
+                        key: k.clone(),
+                        provider_ref: r.clone(),
+                    })
+                    .collect())
+            }
+
+            fn seal_key_latest(&self, subject: i64) -> Result<Option<(i64, bool)>> {
+                Ok(self
+                    .$state()
+                    .seal_keys
+                    .range((subject, i64::MIN)..=(subject, i64::MAX))
+                    .next_back()
+                    .map(|((_, g), (_, d, _, _))| (*g, d.is_some())))
+            }
+
+            fn seal_key_live(&self, subject: i64) -> Result<Option<(i64, Option<String>)>> {
+                Ok(self
+                    .$state()
+                    .seal_keys
+                    .range((subject, i64::MIN)..=(subject, i64::MAX))
+                    .find(|(_, (_, d, _, _))| d.is_none())
+                    .map(|((_, g), (_, _, _, r))| (*g, r.clone())))
+            }
+
+            fn seal_key_generations(&self, subject: i64) -> Result<Vec<(i64, i64, Option<i64>)>> {
+                Ok(self
+                    .$state()
+                    .seal_keys
+                    .range((subject, i64::MIN)..=(subject, i64::MAX))
+                    .map(|((_, g), (c, d, _, _))| (*g, *c, *d))
+                    .collect())
+            }
+
+            fn origins(&self) -> Result<Vec<tm_core::sync::OriginRow>> {
+                Ok(self.$state().origins.values().cloned().collect())
+            }
+
+            fn origin_ranges(&self) -> Result<Vec<tm_core::sync::OriginRange>> {
+                use tm_core::sync::{IdKind, OriginRange};
+                Ok(self
+                    .$state()
+                    .origin_ranges
+                    .iter()
+                    .map(|&(k, hi, origin)| OriginRange {
+                        kind: match k {
+                            1 => IdKind::Node,
+                            2 => IdKind::BNode,
+                            _ => IdKind::Stmt,
+                        },
+                        hi,
+                        origin,
+                    })
+                    .collect())
+            }
+
+            fn merged_from_all(&self) -> Result<Vec<(i64, u16, i64, i64)>> {
+                Ok(self
+                    .$state()
+                    .merged_from
+                    .iter()
+                    .map(|(&e, &(o, t, i))| (e, o, t, i))
+                    .collect())
+            }
+
+            fn merged_from_rows(&self, eid: i64) -> Result<Vec<(u16, i64, i64)>> {
+                Ok(self.$state().merged_from.get(&eid).copied().into_iter().collect())
+            }
+
+            fn sync_peers(&self) -> Result<Vec<(String, i64, i64)>> {
+                Ok(self
+                    .$state()
+                    .sync_peers
+                    .iter()
+                    .map(|(u, &(r, s))| (u.clone(), r, s))
                     .collect())
             }
 
@@ -538,8 +663,94 @@ impl WriteStore for MemWriter {
         Ok(())
     }
 
+    fn delete_embedding(&mut self, model: i64, eid: i64) -> Result<()> {
+        self.state.embeddings.remove(&(model, eid));
+        Ok(())
+    }
+
+    fn seal_keys(&self) -> std::sync::Arc<tm_core::seal::SealKeys> {
+        self.state.keys.0.clone()
+    }
+
     fn put_lineage(&mut self, role: Role, row: &LineageRow) -> Result<()> {
         self.state.lineage.insert(role.as_str(), row.clone());
+        Ok(())
+    }
+
+    fn insert_seal_key(
+        &mut self,
+        subject: i64,
+        generation: i64,
+        key: Option<&[u8]>,
+        provider_ref: Option<&str>,
+        created_t: i64,
+    ) -> Result<()> {
+        if self.state.seal_keys.contains_key(&(subject, generation)) {
+            return Err(duplicate("seal_key", format!("({subject}, {generation})")));
+        }
+        self.state.seal_keys.insert(
+            (subject, generation),
+            (created_t, None, key.map(<[u8]>::to_vec), provider_ref.map(str::to_string)),
+        );
+        Ok(())
+    }
+
+    fn destroy_seal_key(&mut self, subject: i64, generation: i64, t: i64) -> Result<()> {
+        match self.state.seal_keys.get_mut(&(subject, generation)) {
+            Some(row) if row.1.is_none() => {
+                row.1 = Some(t);
+                row.2 = None;
+                Ok(())
+            }
+            _ => Err(tm_core::Error::storage("no live sealing key to destroy")),
+        }
+    }
+
+    fn random_bytes(&mut self, n: usize) -> Result<Vec<u8>> {
+        // an in-memory oracle for tests: not a source of secrets
+        let mut x = self.state.seal_keys.len() as u64 + 0x9E37_79B9_7F4A_7C15;
+        Ok((0..n)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect())
+    }
+
+    fn insert_origin(&mut self, row: &tm_core::sync::OriginRow) -> Result<()> {
+        self.state.origins.entry(row.n).or_insert_with(|| row.clone());
+        Ok(())
+    }
+
+    fn insert_origin_range(&mut self, r: &tm_core::sync::OriginRange) -> Result<()> {
+        self.state.origin_ranges.insert((r.kind as u8, r.hi, r.origin));
+        Ok(())
+    }
+
+    fn insert_merged_from(&mut self, eid: i64, origin: u16, origin_t: i64, instant: i64) -> Result<()> {
+        if self.state.merged_from.contains_key(&eid) {
+            return Err(duplicate("merged_from", eid.to_string()));
+        }
+        self.state.merged_from.insert(eid, (origin, origin_t, instant));
+        Ok(())
+    }
+
+    fn advance_sync_peer(
+        &mut self,
+        uuid: &str,
+        received_to_t: Option<i64>,
+        sent_to_t: Option<i64>,
+    ) -> Result<()> {
+        let e = self.state.sync_peers.entry(uuid.to_string()).or_insert((0, 0));
+        e.0 = e.0.max(received_to_t.unwrap_or(0));
+        e.1 = e.1.max(sent_to_t.unwrap_or(0));
+        Ok(())
+    }
+
+    fn clear_sync_peers(&mut self) -> Result<()> {
+        self.state.sync_peers.clear();
         Ok(())
     }
 

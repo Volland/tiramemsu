@@ -43,6 +43,17 @@ pub const MERGE_SOURCE_TX: TableDefinition<&[u8], &'static [u8; 16]> =
     TableDefinition::new("merge_source_tx");
 /// `fork 0x00 kind enc(old_id)` → `new_id` (append-only). Layout 3.
 pub const REBASE_MAP: TableDefinition<&[u8], i64> = TableDefinition::new("rebase_map");
+/// `enc(subject) enc(generation)` → key row: flags, `created_t`, `destroyed_t`, key and
+/// provider reference (crypto-shredding). Layout 4.
+pub const SEAL_KEY: TableDefinition<&[u8], &[u8]> = TableDefinition::new("seal_key");
+/// Origin number → `registered_t`, label flag, UUID and label (peer sync). Layout 4.
+pub const ORIGIN: TableDefinition<u16, &[u8]> = TableDefinition::new("origin");
+/// `kind (1 byte) enc(hi)` → origin of the counters up to `hi` (peer sync). Layout 4.
+pub const ORIGIN_RANGE: TableDefinition<&[u8], u16> = TableDefinition::new("origin_range");
+/// `eid` → `(origin, origin_t, origin_instant)` of a merged statement. Layout 4.
+pub const MERGED_FROM: TableDefinition<i64, (i64, i64, i64)> = TableDefinition::new("merged_from");
+/// Peer UUID → `(received_to_t, sent_to_t)`. Layout 4.
+pub const SYNC_PEER: TableDefinition<&str, (i64, i64)> = TableDefinition::new("sync_peer");
 /// Indexed string value → token count and language.
 pub const TEXT_DOC: TableDefinition<i64, &[u8]> = TableDefinition::new("text_doc");
 /// Token → number of indexed values holding it.

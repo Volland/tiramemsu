@@ -172,6 +172,10 @@ impl Tx<'_> {
         if self.live(eid)? != Some(true) {
             return Err(Error::NotLive(eid));
         }
+        // a vector can leak what the sealed value said
+        if self.is_sealed(eid)? {
+            return Err(Error::SealedValue { eid });
+        }
         let m = self.model_id(model)?;
         let Some(def) = self.embedding_model(m)? else {
             return Err(Error::invalid_query(format!(

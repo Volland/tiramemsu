@@ -161,6 +161,24 @@ pub enum Scope {
     All,
 }
 
+/// One `seal_key` row as stored (the key bytes are as the key manager wrote them,
+/// wrapped or raw; none once destroyed or held by a provider).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SealKeyRow {
+    /// The data subject (raw ObjectId).
+    pub subject: i64,
+    /// The generation, from 1.
+    pub generation: i64,
+    /// The transaction that created it.
+    pub created_t: i64,
+    /// The transaction that destroyed it.
+    pub destroyed_t: Option<i64>,
+    /// The stored key bytes.
+    pub key: Option<Vec<u8>>,
+    /// The provider's reference for the key.
+    pub provider_ref: Option<String>,
+}
+
 /// A fallible row iterator borrowed from a store.
 pub type RowIter<'a> = Box<dyn Iterator<Item = Result<StmtRow>> + 'a>;
 
@@ -185,8 +203,25 @@ pub trait ReadStore {
 
     /// The data subjects (raw ids) whose sealing key was destroyed after
     /// transaction `t` and has no live generation now.
-    fn erased_subjects_since(&self, _t: i64) -> Result<Vec<i64>> {
-        Ok(Vec::new())
+    fn erased_subjects_since(&self, t: i64) -> Result<Vec<i64>> {
+        use std::collections::{BTreeMap, BTreeSet};
+        let mut live: BTreeSet<i64> = BTreeSet::new();
+        let mut destroyed_after: BTreeMap<i64, ()> = BTreeMap::new();
+        for k in self.seal_keys_all()? {
+            match k.destroyed_t {
+                None => {
+                    live.insert(k.subject);
+                }
+                Some(d) if d > t => {
+                    destroyed_after.insert(k.subject, ());
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(destroyed_after
+            .into_keys()
+            .filter(|s| !live.contains(s))
+            .collect())
     }
 
     /// The id of the term with this key.
@@ -349,6 +384,57 @@ pub trait ReadStore {
         Ok(Vec::new())
     }
 
+    /// The sealing key row `(subject, generation)` (crypto-shredding), `None` when
+    /// the store keeps none.
+    fn seal_key_row(&self, subject: i64, generation: i64) -> Result<Option<crate::seal::KeyRow>> {
+        let _ = (subject, generation);
+        Ok(None)
+    }
+
+    /// The newest key generation of `subject` and whether it was destroyed.
+    fn seal_key_latest(&self, subject: i64) -> Result<Option<(i64, bool)>> {
+        let _ = subject;
+        Ok(None)
+    }
+
+    /// The live key generation of `subject` with its provider reference.
+    fn seal_key_live(&self, subject: i64) -> Result<Option<(i64, Option<String>)>> {
+        let _ = subject;
+        Ok(None)
+    }
+
+    /// Every sealing key row of the store, for a copy to another backend.
+    fn seal_keys_all(&self) -> Result<Vec<SealKeyRow>> {
+        Ok(Vec::new())
+    }
+
+    /// Every key generation of `subject`: `(generation, created_t, destroyed_t)`.
+    fn seal_key_generations(&self, subject: i64) -> Result<Vec<(i64, i64, Option<i64>)>> {
+        let _ = subject;
+        Ok(Vec::new())
+    }
+
+    /// Every registered origin of peer sync, ascending by number (empty in a file
+    /// that never took part).
+    fn origins(&self) -> Result<Vec<crate::sync::OriginRow>> {
+        Ok(Vec::new())
+    }
+
+    /// The inherited id ranges of peer sync, ascending by kind and `hi`.
+    fn origin_ranges(&self) -> Result<Vec<crate::sync::OriginRange>> {
+        Ok(Vec::new())
+    }
+
+    /// Every `merged_from` row: `(eid, origin, origin_t, origin_instant)`.
+    fn merged_from_all(&self) -> Result<Vec<(i64, u16, i64, i64)>> {
+        Ok(Vec::new())
+    }
+
+    /// The sync cursors per peer: `(uuid, received_to_t, sent_to_t)`, by UUID.
+    fn sync_peers(&self) -> Result<Vec<(String, i64, i64)>> {
+        Ok(Vec::new())
+    }
+
     /// All `merge_source` rows for merge transaction `(fork, merge_t)`, ordered by `(op, eid, child_eid)`.
     fn merge_source_for_tx(&self, fork: &str, merge_t: i64) -> Result<Vec<MergeSourceRow>> {
         let _ = (fork, merge_t);
@@ -435,6 +521,17 @@ pub trait WriteStore: ReadStore {
     /// Inserts an embedding. Fails when `(model, eid)` exists.
     fn insert_embedding(&mut self, row: &EmbeddingRow) -> Result<()>;
 
+    /// Deletes the embedding of `eid` under `model`, if any. Only the erase
+    /// transaction does this: a vector can leak what a sealed value said.
+    fn delete_embedding(&mut self, _model: i64, _eid: i64) -> Result<()> {
+        Err(Error::unsupported("deleting an embedding on this store"))
+    }
+
+    /// The key manager that seals and unseals values on this store.
+    fn seal_keys(&self) -> std::sync::Arc<crate::seal::SealKeys> {
+        std::sync::Arc::new(crate::seal::SealKeys::disabled())
+    }
+
     /// Writes the lineage record of `role`, replacing the previous one. Used by
     /// `convert` (which keeps a file's identity) and by `fork` (which rewrites the
     /// clone's identity once).
@@ -449,6 +546,68 @@ pub trait WriteStore: ReadStore {
     /// Updates `merge_cursor` for `fork` to `last_child_t`.
     fn set_merge_cursor(&mut self, fork: &str, last_child_t: i64) -> Result<()> {
         let _ = (fork, last_child_t);
+        Ok(())
+    }
+
+    /// Stores a new sealing key row.
+    fn insert_seal_key(
+        &mut self,
+        subject: i64,
+        generation: i64,
+        key: Option<&[u8]>,
+        provider_ref: Option<&str>,
+        created_t: i64,
+    ) -> Result<()> {
+        let _ = (subject, generation, key, provider_ref, created_t);
+        Err(Error::unsupported("sealing keys on this store"))
+    }
+
+    /// Destroys a live sealing key: the bytes are overwritten and `destroyed_t`
+    /// recorded. Fails for a row that is missing or already destroyed.
+    fn destroy_seal_key(&mut self, subject: i64, generation: i64, t: i64) -> Result<()> {
+        let _ = (subject, generation, t);
+        Err(Error::unsupported("sealing keys on this store"))
+    }
+
+    /// `n` random bytes for a new sealing key.
+    fn random_bytes(&mut self, n: usize) -> Result<Vec<u8>> {
+        let _ = n;
+        Err(Error::unsupported("random bytes on this store"))
+    }
+
+    /// Registers an origin. A number or UUID that is already registered is left as
+    /// it is (the caller checks for conflicts first).
+    fn insert_origin(&mut self, row: &crate::sync::OriginRow) -> Result<()> {
+        let _ = row;
+        Ok(())
+    }
+
+    /// Adds an inherited range, idempotently.
+    fn insert_origin_range(&mut self, range: &crate::sync::OriginRange) -> Result<()> {
+        let _ = range;
+        Ok(())
+    }
+
+    /// Records where a merged statement came from.
+    fn insert_merged_from(&mut self, eid: i64, origin: u16, origin_t: i64, instant: i64) -> Result<()> {
+        let _ = (eid, origin, origin_t, instant);
+        Ok(())
+    }
+
+    /// Advances a peer's cursors to at least the given transactions (a `None` keeps
+    /// the stored one; a new peer starts at 0).
+    fn advance_sync_peer(
+        &mut self,
+        uuid: &str,
+        received_to_t: Option<i64>,
+        sent_to_t: Option<i64>,
+    ) -> Result<()> {
+        let _ = (uuid, received_to_t, sent_to_t);
+        Ok(())
+    }
+
+    /// Clears every sync cursor (a copy of a peer is a new file).
+    fn clear_sync_peers(&mut self) -> Result<()> {
         Ok(())
     }
 

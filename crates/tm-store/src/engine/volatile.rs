@@ -7,37 +7,6 @@ use super::{IntoObject, Tx};
 use crate::store::VolatileRow;
 
 impl Tx<'_> {
-    /// Erasure needs sealing, which the redb store does not have yet (a follow-up
-    /// change gives it key destruction), so it is refused.
-    pub fn erase_subject(&mut self, _subject: impl IntoObject) -> Result<bool> {
-        Err(Error::Unsupported {
-            feature: "erase_subject on a backend without sealing (redb)".to_string(),
-        })
-    }
-
-    /// Peer sync is SQLite only for now.
-    pub fn merge(
-        &mut self,
-        _cs: &tm_core::merge::ChangeSet,
-        _opts: &tm_core::merge::MergeOptions,
-    ) -> Result<tm_core::merge::MergeReport> {
-        Err(Error::Unsupported {
-            feature: "peer sync on a redb file".to_string(),
-        })
-    }
-
-    /// A backend without sealing has nothing to seal with.
-    pub fn seal_for(
-        &mut self,
-        _s: impl IntoObject,
-        _p: impl IntoObject,
-        _value: &tm_core::Value,
-    ) -> Result<ObjectId> {
-        Err(Error::Unsupported {
-            feature: "sealed values on a backend without sealing (redb)".to_string(),
-        })
-    }
-
     fn volatile_key(&mut self, s: ObjectId, key: ObjectId) -> Result<()> {
         if !s.tag()?.is_subject() {
             return Err(Error::InvalidTerm {
@@ -68,6 +37,13 @@ impl Tx<'_> {
             value.into_object(self)?,
         );
         self.volatile_key(s, key)?;
+        // the volatile table is not sealed, so a sensitive key would hold plaintext
+        if self.is_sensitive(key)? {
+            return Err(Error::InvalidTerm {
+                position: Position::Key,
+                reason: "a sensitive predicate cannot be a volatile key".to_string(),
+            });
+        }
         self.check_known(value, Position::Value)?;
         self.store.put_volatile(
             s.raw(),

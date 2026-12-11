@@ -89,6 +89,27 @@ pub fn copy(src: &dyn ReadStore, dst: &mut dyn WriteStore) -> Result<CopyReport>
             dst.put_lineage(role, &row)?;
         }
     }
+    // peer sync: the registry, inherited ranges, origin of merged statements and cursors
+    for o in src.origins()? {
+        dst.insert_origin(&o)?;
+    }
+    for r in src.origin_ranges()? {
+        dst.insert_origin_range(&r)?;
+    }
+    for (eid, origin, t, instant) in src.merged_from_all()? {
+        dst.insert_merged_from(eid, origin, t, instant)?;
+    }
+    // crypto-shredding: the keys travel as stored, so sealed values stay readable
+    // and an erased subject stays erased
+    for k in src.seal_keys_all()? {
+        dst.insert_seal_key(k.subject, k.generation, k.key.as_deref(), k.provider_ref.as_deref(), k.created_t)?;
+        if let Some(t) = k.destroyed_t {
+            dst.destroy_seal_key(k.subject, k.generation, t)?;
+        }
+    }
+    for (uuid, received, sent) in src.sync_peers()? {
+        dst.advance_sync_peer(&uuid, Some(received), Some(sent))?;
+    }
     for row in src.merge_map_all()? {
         dst.insert_merge_map(&row)?;
     }
@@ -111,6 +132,11 @@ pub fn copy(src: &dyn ReadStore, dst: &mut dyn WriteStore) -> Result<CopyReport>
         ("multi_version", c.multi_version),
     ] {
         dst.set_meta(k, v)?;
+    }
+    // a peer keeps its origin number across backends
+    let origin = src.meta("origin")?.unwrap_or(0);
+    if origin != 0 {
+        dst.set_meta("origin", origin)?;
     }
     Ok(rep)
 }

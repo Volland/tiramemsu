@@ -307,6 +307,9 @@ impl TermDict {
             .term(store, id.unsigned_payload() as i64)?
             .filter(|t| t.tag == tag)
             .ok_or_else(|| unknown(id))?;
+        if t.tag == Tag::Sealed {
+            return store.unseal(&t.lex);
+        }
         let dt = match t.dt {
             Some(dt) => self.iri(store, dt)?,
             None => None,
@@ -461,6 +464,9 @@ impl TermCache {
             .term(store, id.unsigned_payload() as i64, use_cache)?
             .filter(|t| t.tag == tag)
             .ok_or_else(|| unknown(id))?;
+        if t.tag == Tag::Sealed {
+            return store.unseal(&t.lex);
+        }
         let dt = match t.dt {
             Some(dt) => self
                 .term(store, dt.unsigned_payload() as i64, use_cache)?

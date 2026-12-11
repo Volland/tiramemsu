@@ -36,19 +36,6 @@ pub fn check_predicate(p_iri: &str, s_tag: Tag) -> Result<()> {
     Ok(())
 }
 
-/// Rejects `sys:sensitive` on a backend that cannot seal values (the redb store and
-/// the native runner): accepting the flag there would store plaintext under a name
-/// users believe is protected.
-// @tg: implements:: [[openspec:crypto-shredding#Sensitive predicates]]
-pub fn check_backend_cannot_seal(p_iri: &str) -> Result<()> {
-    if p_iri == vocab::SYS_SENSITIVE {
-        return Err(Error::Unsupported {
-            feature: "sys:sensitive on a backend without sealing (redb)".to_string(),
-        });
-    }
-    Ok(())
-}
-
 /// Checks that a user write may use subject IRI `s_iri`.
 ///
 /// Subjects under `urn:tiramemsu:fork:` are engine-owned (lineage and merge-back

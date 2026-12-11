@@ -52,6 +52,18 @@ fn second_retraction_is_refused() {
     contract::second_retraction_is_refused(&fresh());
 }
 
+// @tg: verifies:: [[openspec:memory-merge#Peer sync on both backends]] {level: integration}
+#[test]
+fn peer_sync_rows_round_trip() {
+    contract::peer_sync_rows_round_trip(&fresh());
+}
+
+// @tg: verifies:: [[openspec:crypto-shredding#Key storage options]] {level: integration}
+#[test]
+fn seal_keys_round_trip() {
+    contract::seal_keys_round_trip(&fresh());
+}
+
 #[test]
 fn duplicate_key_is_refused() {
     contract::duplicate_key_is_refused(&fresh());

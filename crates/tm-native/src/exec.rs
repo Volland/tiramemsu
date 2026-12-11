@@ -87,6 +87,10 @@ pub fn execute(
     cache: CacheMode,
     p: &Prepared,
 ) -> Result<QueryResult> {
+    // a constant on a sensitive predicate becomes a join with the matching sealed ids
+    let sealed = tm_exec::sealed_query::rewrite_store(store, engine.seal_keys(), p.query())?
+        .map(|query| tm_exec::Prepared::with_query(query, p));
+    let p = sealed.as_ref().unwrap_or(p);
     let (node, synthetic) = plan(engine, store, cache, p)?;
     engine.run_hook();
     let mut ex = Exec::new(store, p.query().semantics, synthetic);
@@ -100,7 +104,8 @@ pub fn execute(
         Node::Empty(_) => (Vec::new(), Vec::new()),
         n => ex.root(n, p.columns())?,
     };
-    let mut dec = Decoder::new(engine.term_cache(), cache, &ex.synthetic);
+    let mut dec = Decoder::new(engine.term_cache(), cache, &ex.synthetic)
+        .with_keys(engine.seal_keys().clone());
     let metered = budget::active();
     let mut out = Vec::with_capacity(rows.len());
     let mut load = StoreLoad(store);

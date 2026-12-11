@@ -851,10 +851,17 @@ fn erase_with_forks_reports_the_fork_it_could_not_reach() {
 // @tg: verifies:: [[openspec:memory-merge#Retractions of local statements are shown and bounded#A peer retracts this file's statements]]
 #[test]
 fn sync_export_preview_and_apply_with_the_retraction_guard() {
+    for backend in ["sqlite", "redb"] {
+        sync_round_trip(backend);
+    }
+}
+
+fn sync_round_trip(backend: &str) {
     use tiramemsu::{Db, OpenOptions, TxOptions, Valid, Value};
     let dir = tempfile::tempdir().unwrap();
     let parent = p(dir.path(), "parent.db");
     let child = p(dir.path(), "child.db");
+    ok(&["create", &parent, "--backend", backend]);
     let v = |s: &str| Value::iri(format!("urn:tiramemsu:v:{s}"));
     let own = {
         let db = Db::open(&parent, OpenOptions::default()).unwrap();
@@ -867,7 +874,7 @@ fn sync_export_preview_and_apply_with_the_retraction_guard() {
         e.unwrap()
     };
     ok(&["fork", &parent, &child]);
-    assert!(ok(&["make-peer", &parent, &child]).contains("origin 2"));
+    assert!(ok(&["make-peer", &parent, &child]).contains("origin 2"), "{backend}");
     // the fork retracts the parent's statement and adds one of its own
     {
         let db = Db::open(&child, OpenOptions::default()).unwrap();

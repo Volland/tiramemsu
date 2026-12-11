@@ -165,7 +165,7 @@ impl ReadStore for SqlStore<'_> {
             .clone()
             .ok_or_else(|| Error::unsupported("sealed values without a key manager"))?;
         let mut exec = self.exec.try_borrow_mut().map_err(|_| Error::Reentrant)?;
-        keys.unseal(exec.get()?, lex)
+        keys.unseal(&mut crate::seal::SqlKeys(exec.get()?), lex)
     }
 
     fn erased_subjects_since(&self, t: i64) -> Result<Vec<i64>> {
@@ -422,6 +422,149 @@ impl ReadStore for SqlStore<'_> {
         rows.iter().map(|r| merge_source_of(r)).collect()
     }
 
+    fn seal_key_row(&self, subject: i64, generation: i64) -> Result<Option<crate::seal::KeyRow>> {
+        let mut exec = self.exec.try_borrow_mut().map_err(|_| Error::Reentrant)?;
+        crate::seal::KeyRows::row(&mut crate::seal::SqlKeys(exec.get()?), subject, generation)
+    }
+
+    fn seal_key_latest(&self, subject: i64) -> Result<Option<(i64, bool)>> {
+        let mut exec = self.exec.try_borrow_mut().map_err(|_| Error::Reentrant)?;
+        crate::seal::KeyRows::latest(&mut crate::seal::SqlKeys(exec.get()?), subject)
+    }
+
+    fn seal_key_live(&self, subject: i64) -> Result<Option<(i64, Option<String>)>> {
+        let mut exec = self.exec.try_borrow_mut().map_err(|_| Error::Reentrant)?;
+        crate::seal::KeyRows::live(&mut crate::seal::SqlKeys(exec.get()?), subject)
+    }
+
+    fn seal_keys_all(&self) -> Result<Vec<crate::store::SealKeyRow>> {
+        let rows = match self.rows(
+            "SELECT subject, generation, created_t, destroyed_t, key, provider_ref \
+             FROM seal_key ORDER BY subject, generation",
+            &[],
+        ) {
+            Ok(r) => r,
+            Err(e) if e.to_string().contains("no such table") => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        Ok(rows
+            .iter()
+            .map(|r| crate::store::SealKeyRow {
+                subject: r[0].as_i64().unwrap_or(0),
+                generation: r[1].as_i64().unwrap_or(0),
+                created_t: r[2].as_i64().unwrap_or(0),
+                destroyed_t: r[3].as_i64(),
+                key: match &r[4] {
+                    SqlValue::Blob(b) => Some(b.clone()),
+                    _ => None,
+                },
+                provider_ref: r[5].as_str().map(str::to_string),
+            })
+            .collect())
+    }
+
+    fn seal_key_generations(&self, subject: i64) -> Result<Vec<(i64, i64, Option<i64>)>> {
+        let rows = match self.rows(
+            "SELECT generation, created_t, destroyed_t FROM seal_key WHERE subject = ?1 ORDER BY generation",
+            &[SqlValue::Integer(subject)],
+        ) {
+            Ok(r) => r,
+            Err(e) if e.to_string().contains("no such table") => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        Ok(rows
+            .iter()
+            .map(|r| (r[0].as_i64().unwrap_or(0), r[1].as_i64().unwrap_or(0), r[2].as_i64()))
+            .collect())
+    }
+
+    fn origins(&self) -> Result<Vec<crate::sync::OriginRow>> {
+        let rows = match self.rows(
+            "SELECT n, uuid, label, registered_t FROM origin ORDER BY n",
+            &[],
+        ) {
+            Ok(r) => r,
+            Err(e) if e.to_string().contains("no such table") => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        Ok(rows
+            .iter()
+            .map(|r| crate::sync::OriginRow {
+                n: r[0].as_i64().unwrap_or(0) as u16,
+                uuid: r[1].as_str().unwrap_or_default().to_string(),
+                label: r[2].as_str().map(str::to_string),
+                registered_t: r[3].as_i64().unwrap_or(0),
+            })
+            .collect())
+    }
+
+    fn origin_ranges(&self) -> Result<Vec<crate::sync::OriginRange>> {
+        use crate::sync::{IdKind, OriginRange};
+        let rows = match self.rows(
+            "SELECT kind, hi, origin FROM origin_range ORDER BY kind, hi",
+            &[],
+        ) {
+            Ok(r) => r,
+            Err(e) if e.to_string().contains("no such table") => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        Ok(rows
+            .iter()
+            .map(|r| OriginRange {
+                kind: match r[0].as_i64() {
+                    Some(1) => IdKind::Node,
+                    Some(2) => IdKind::BNode,
+                    _ => IdKind::Stmt,
+                },
+                hi: r[1].as_i64().unwrap_or(0) as u64,
+                origin: r[2].as_i64().unwrap_or(0) as u16,
+            })
+            .collect())
+    }
+
+    fn merged_from_all(&self) -> Result<Vec<(i64, u16, i64, i64)>> {
+        let rows = match self.rows(
+            "SELECT eid, origin, origin_t, origin_instant FROM merged_from ORDER BY eid",
+            &[],
+        ) {
+            Ok(r) => r,
+            Err(e) if e.to_string().contains("no such table") => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        Ok(rows
+            .iter()
+            .map(|r| {
+                (
+                    r[0].as_i64().unwrap_or(0),
+                    r[1].as_i64().unwrap_or(0) as u16,
+                    r[2].as_i64().unwrap_or(0),
+                    r[3].as_i64().unwrap_or(0),
+                )
+            })
+            .collect())
+    }
+
+    fn sync_peers(&self) -> Result<Vec<(String, i64, i64)>> {
+        let rows = match self.rows(
+            "SELECT uuid, received_to_t, sent_to_t FROM sync_peer ORDER BY uuid",
+            &[],
+        ) {
+            Ok(r) => r,
+            Err(e) if e.to_string().contains("no such table") => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        Ok(rows
+            .iter()
+            .map(|r| {
+                (
+                    r[0].as_str().unwrap_or_default().to_string(),
+                    r[1].as_i64().unwrap_or(0),
+                    r[2].as_i64().unwrap_or(0),
+                )
+            })
+            .collect())
+    }
+
     fn merged_from_rows(&self, eid: i64) -> Result<Vec<(u16, i64, i64)>> {
         let rows = match self.rows(
             "SELECT origin, origin_t, origin_instant FROM merged_from WHERE eid = ?1",
@@ -628,6 +771,102 @@ impl WriteStore for SqlStore<'_> {
                 SqlValue::Integer(row.created_instant),
             ],
         )?;
+        Ok(())
+    }
+
+    fn insert_seal_key(
+        &mut self,
+        subject: i64,
+        generation: i64,
+        key: Option<&[u8]>,
+        provider_ref: Option<&str>,
+        created_t: i64,
+    ) -> Result<()> {
+        let mut exec = self.exec.try_borrow_mut().map_err(|_| Error::Reentrant)?;
+        crate::seal::KeyRows::insert(
+            &mut crate::seal::SqlKeys(exec.get()?),
+            subject,
+            generation,
+            key,
+            provider_ref,
+            created_t,
+        )
+    }
+
+    fn destroy_seal_key(&mut self, subject: i64, generation: i64, t: i64) -> Result<()> {
+        let mut exec = self.exec.try_borrow_mut().map_err(|_| Error::Reentrant)?;
+        crate::seal::KeyRows::destroy(&mut crate::seal::SqlKeys(exec.get()?), subject, generation, t)
+    }
+
+    fn random_bytes(&mut self, n: usize) -> Result<Vec<u8>> {
+        let mut exec = self.exec.try_borrow_mut().map_err(|_| Error::Reentrant)?;
+        let r = exec
+            .get()?
+            .first_row("SELECT randomblob(?1)", &[SqlValue::Integer(n as i64)])?;
+        r.and_then(|r| r[0].as_blob().map(<[u8]>::to_vec))
+            .ok_or_else(|| Error::storage("the host gave no random bytes"))
+    }
+
+    fn insert_origin(&mut self, row: &crate::sync::OriginRow) -> Result<()> {
+        self.execute(
+            "INSERT OR IGNORE INTO origin(n, uuid, label, registered_t) VALUES (?1, ?2, ?3, ?4)",
+            &[
+                SqlValue::Integer(i64::from(row.n)),
+                SqlValue::from(row.uuid.as_str()),
+                row.label.as_deref().map_or(SqlValue::Null, SqlValue::from),
+                SqlValue::Integer(row.registered_t),
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn insert_origin_range(&mut self, r: &crate::sync::OriginRange) -> Result<()> {
+        self.execute(
+            "INSERT OR IGNORE INTO origin_range(kind, hi, origin) VALUES (?1, ?2, ?3)",
+            &[
+                SqlValue::Integer(r.kind as i64),
+                SqlValue::Integer(r.hi as i64),
+                SqlValue::Integer(i64::from(r.origin)),
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn insert_merged_from(&mut self, eid: i64, origin: u16, origin_t: i64, instant: i64) -> Result<()> {
+        self.execute(
+            "INSERT INTO merged_from(eid, origin, origin_t, origin_instant) VALUES (?1, ?2, ?3, ?4)",
+            &[
+                SqlValue::Integer(eid),
+                SqlValue::Integer(i64::from(origin)),
+                SqlValue::Integer(origin_t),
+                SqlValue::Integer(instant),
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn advance_sync_peer(
+        &mut self,
+        uuid: &str,
+        received_to_t: Option<i64>,
+        sent_to_t: Option<i64>,
+    ) -> Result<()> {
+        self.execute(
+            "INSERT INTO sync_peer(uuid, received_to_t, sent_to_t) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(uuid) DO UPDATE SET \
+               received_to_t = max(received_to_t, excluded.received_to_t), \
+               sent_to_t = max(sent_to_t, excluded.sent_to_t)",
+            &[
+                SqlValue::from(uuid),
+                SqlValue::Integer(received_to_t.unwrap_or(0)),
+                SqlValue::Integer(sent_to_t.unwrap_or(0)),
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn clear_sync_peers(&mut self) -> Result<()> {
+        self.execute("DELETE FROM sync_peer", &[])?;
         Ok(())
     }
 

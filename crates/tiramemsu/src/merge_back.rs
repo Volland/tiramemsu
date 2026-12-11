@@ -86,6 +86,9 @@ impl Db {
         &self,
         f: impl FnOnce(&dyn ReadStore) -> Result<R>,
     ) -> Result<R> {
+        let _origins = self
+            .origin_context()
+            .and_then(tm_core::sync::OriginScope::enter_if_none);
         match self.kv() {
             Some(k) => f(&*k.store.read()?),
             None => {

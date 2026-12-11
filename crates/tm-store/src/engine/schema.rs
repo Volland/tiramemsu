@@ -18,6 +18,7 @@ pub(crate) enum Flag {
     ValueType,
     SubjectType,
     IsEdge,
+    Sensitive,
 }
 
 impl Flag {
@@ -28,6 +29,7 @@ impl Flag {
             vocab::SYS_VALUE_TYPE => Some(Flag::ValueType),
             vocab::SYS_SUBJECT_TYPE => Some(Flag::SubjectType),
             vocab::SYS_IS_EDGE => Some(Flag::IsEdge),
+            vocab::SYS_SENSITIVE => Some(Flag::Sensitive),
             _ => None,
         }
     }
@@ -71,6 +73,7 @@ impl Tx<'_> {
             self.sys_lookup(vocab::SYS_VALUE_TYPE)?,
             self.sys_lookup(vocab::SYS_IS_EDGE)?,
             self.sys_lookup(vocab::SYS_SUBJECT_TYPE)?,
+            self.sys_lookup(vocab::SYS_SENSITIVE)?,
         ];
         let mut schema = PredicateSchema::default();
         if ids.iter().any(Option::is_some) {
@@ -92,6 +95,8 @@ impl Tx<'_> {
                     schema.is_edge = Some(o == TRUE);
                 } else if fp == ids[4] {
                     schema.subject_types.push(o);
+                } else if fp == ids[5] {
+                    schema.sensitive = o == TRUE;
                 }
             }
         }
@@ -193,6 +198,19 @@ impl Tx<'_> {
     /// narrowed set of the remaining values. Retracting the last value lifts the
     /// constraint; retracting any other statement is not a schema change here.
     pub(crate) fn validate_flag_retraction(&mut self, e: Eid) -> Result<()> {
+        // `sys:sensitive` is permanent: a later value under a name users believe is
+        // protected would be plaintext
+        if let Some(sens) = self.sys_lookup(vocab::SYS_SENSITIVE)? {
+            let flagged = self
+                .store
+                .statement(e.oid().raw())?
+                .is_some_and(|r| r.live() && r.p == sens.raw());
+            if flagged {
+                return Err(Error::Unsupported {
+                    feature: "retracting sys:sensitive".to_string(),
+                });
+            }
+        }
         let Some(st) = self.sys_lookup(vocab::SYS_SUBJECT_TYPE)? else {
             return Ok(());
         };
@@ -249,6 +267,8 @@ impl Tx<'_> {
                 )
             }
             Flag::Unique | Flag::IsEdge => (otag == Tag::Bool, Tag::Bool),
+            // the flag has one meaning, so only `true` is a value
+            Flag::Sensitive => (o == TRUE, Tag::Bool),
             Flag::ValueType => {
                 let iri = self.iri_of(o)?;
                 let ok = match iri.as_deref() {
@@ -313,6 +333,11 @@ impl Tx<'_> {
                 if o != TRUE {
                     return Ok(());
                 }
+                if self.schema(x)?.sensitive {
+                    return Err(Error::Unsupported {
+                        feature: "sys:unique on a sys:sensitive predicate".to_string(),
+                    });
+                }
                 let rows = self.live_rows(None, Some(x), None)?;
                 let mut holders: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
                 for r in &rows {
@@ -345,6 +370,22 @@ impl Tx<'_> {
                 violating = self.subject_type_violations(x, &tags)?;
             }
             Flag::IsEdge => return Ok(()),
+            Flag::Sensitive => {
+                if self.schema(x)?.unique {
+                    return Err(Error::Unsupported {
+                        feature: "sys:sensitive on a sys:unique predicate".to_string(),
+                    });
+                }
+                // plaintext already stored under this predicate would stay in history
+                // forever, so the flag only goes on a predicate no statement has used
+                let rows = self.store.scan_eid(
+                    crate::Pattern::new(None, Some(x.raw()), None),
+                    crate::Scope::All,
+                )?;
+                for r in rows {
+                    push(&mut violating, r.eid);
+                }
+            }
         }
         if violating.is_empty() {
             return Ok(());

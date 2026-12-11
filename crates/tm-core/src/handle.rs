@@ -167,6 +167,7 @@ pub trait TxOps {
     fn erase_subject(&mut self, subject: Obj) -> Result<bool>;
     fn seal_for(&mut self, s: Obj, p: Obj, value: &Value) -> Result<ObjectId>;
     fn merge(&mut self, cs: &crate::merge::ChangeSet, opts: &crate::merge::MergeOptions) -> Result<crate::merge::MergeReport>;
+    fn assign_peer(&mut self, child_uuid: &str, label: Option<String>, parent_is_fork: bool) -> Result<crate::merge::PeerAssigned>;
     fn import_bundle(&mut self, bundle: &Bundle) -> Result<ImportReport>;
     fn embedding_model(&mut self, model: Obj) -> Result<Option<EmbeddingModel>>;
     fn define_embedding_model(&mut self, model: Obj, def: &EmbeddingModel) -> Result<bool>;
@@ -398,6 +399,14 @@ macro_rules! forward_tx_ops {
             subject: $crate::handle::__Obj,
         ) -> $crate::handle::__Result<bool> {
             Self::erase_subject(self, subject)
+        }
+        fn assign_peer(
+            &mut self,
+            child_uuid: &str,
+            label: Option<String>,
+            parent_is_fork: bool,
+        ) -> $crate::handle::__Result<$crate::merge::PeerAssigned> {
+            Self::assign_peer(self, child_uuid, label, parent_is_fork)
         }
         fn merge(
             &mut self,
@@ -767,6 +776,21 @@ impl<'a> TxHandle<'a> {
     #[doc(hidden)]
     pub fn seal_for(&mut self, s: impl IntoObj, p: impl IntoObj, value: &Value) -> Result<ObjectId> {
         self.ops.seal_for(s.into_obj(), p.into_obj(), value)
+    }
+
+    /// Gives the fork `child_uuid` an origin number from this file's registry (a root
+    /// file without a number takes one first); see [`crate::merge::assign_peer`].
+    ///
+    /// # Errors
+    ///
+    /// `OriginUnset`, `OriginsExhausted`, `OriginConflict`.
+    pub fn assign_peer(
+        &mut self,
+        child_uuid: &str,
+        label: Option<String>,
+        parent_is_fork: bool,
+    ) -> Result<crate::merge::PeerAssigned> {
+        self.ops.assign_peer(child_uuid, label, parent_is_fork)
     }
 
     /// Merges a peer's change set (see `Tx::merge` on the SQL engine).
