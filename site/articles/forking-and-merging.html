@@ -210,7 +210,7 @@ with db.transact() as tx:
     tx.erase_subject(alice)                          <span class="c"># the report lists `analysis` in forks_holding_key</span>
 db.now().triples(s=alice, p=email)                   <span class="c"># [sys:Erased]</span>
 Database(f["path"]).now().triples(s=alice, p=email)  <span class="c"># ['a@x.org']: the fork still holds the key</span></code></pre>
-<p><code>tm erase --with-forks DIR</code> erases in every fork it can open and fails, naming the rest. Merge-back re-seals child values under the parent&#8217;s key, leaves out a value the child already erased, and reports the subjects the child erased; with <code>propagate_erasure</code> (never through MCP) it destroys their keys in the parent too. Sealed values compare by ciphertext, so an erased copy and an intact one are the same content and not a conflict. On redb the file is compacted after an erase, because a copy-on-write file would otherwise keep the old key in a stale page.</p>
+<p><code>tm erase --with-forks DIR</code> erases in every fork it can open and fails, naming the rest. Merge-back re-seals child values under the parent&#8217;s key, leaves out a value the child already erased, and reports the subjects the child erased; with <code>propagate_erasure</code> (Rust and <code>tm merge-back --propagate-erasure</code>, never MCP) it destroys their keys in the parent too. Sealed values compare by ciphertext, so an erased copy and an intact one are the same content and not a conflict. On redb the file is compacted after an erase, because a copy-on-write file would otherwise keep the old key in a stale page.</p>
 
 <h2 id="rejected">What we rejected</h2>
 <ul>

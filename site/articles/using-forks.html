@@ -189,7 +189,7 @@ db.undo_merge_back(fix[<span class="s">"uuid"</span>], m[<span class="s">"mergeT
 
 <h2 id="peers">Peers and erasure</h2>
 <p>A fork is a sandbox: it talks to its parent and is discarded. Two memories that keep exchanging, a laptop and a server or a team of agents, are <em>peers</em>, and they exchange change sets, not merge-backs. <code>db.make_peer(path)</code> numbers a fork as a peer, <code>export_changes()</code> and <code>merge()</code> move the work in either direction, and <code>preview_merge()</code> shows what a merge would do first. A SQLite file and a redb file can be peers. A peer is not merged back, and a merged-back fork cannot become a peer. The mechanics are in <a href="branches-and-merge.html#sync">the design article</a>.</p>
-<p>Erasure crosses forks. A fork copies its parent&#8217;s sealing keys, so <code>erase_subject</code> reports the forks that still hold a key (<code>forks_holding_key</code>) and <code>tm erase --with-forks DIR</code> erases in each one it can open. A merge-back reports what the child erased and passes it on only with <code>propagate_erasure</code>, which is never offered over MCP.</p>
+<p>Erasure crosses forks. A fork copies its parent&#8217;s sealing keys, so <code>erase_subject</code> reports the forks that still hold a key (<code>forks_holding_key</code>) and <code>tm erase --with-forks DIR</code> erases in each one it can open. A merge-back reports what the child erased and passes it on only with <code>propagate_erasure</code> (the Rust API and <code>tm merge-back --propagate-erasure</code>; never over MCP, and not in the bridge yet).</p>
 
 <h2 id="organize">How to organize forks</h2>
 <ul>

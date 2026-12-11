@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How merge works, and how to control it: tiramemsu</title>
+<meta name="description" content="How tiramemsu merges memories: squash merge-back from a fork and peer sync between files. What is read, how ids are mapped, what happens to conflicts, late arrivals and derivations, every switch that controls a merge, and what a merge will not do. Samples were run against the built package.">
+<link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="../"><img src="../assets/logo.svg" alt="">Tiramemsu</a>
+  <nav class="menu"><a href="../features.html">Features</a><a href="../#start">Quick start</a><a href="./" aria-current="page">Articles</a><a href="../datalog/">Datalog</a><a href="../elpi/">ELPI</a><a href="../paper/">Papers</a><a href="https://github.com/Volland/tiramemsu">GitHub</a></nav>
+</div></header>
+
+<article class="post">
+<h1>How merge works, and how to control it</h1>
+<p class="meta">Tiramemsu articles · 11 December 2026 · deep dive</p>
+
+<p>Most agent-memory products have no merge. A copy is a copy, and what happens in it stays there. Tiramemsu has two, because memories are copied for two different reasons, and both are built on one property of the store: nothing is ever deleted or rewritten, so a merge is always an ordinary transaction that asserts and retracts, never a pointer that moves.</p>
+<p>This article explains what each merge reads, what it writes, what it refuses to do, and every switch you have. The Python code was run against the 0.14.0 package and the comments show what it returned. The same operations exist in Rust, Node.js (camelCase), the <code>tm</code> command line and, where noted, MCP. For the task-oriented view read <a href="using-forks.html">Using forks</a>; for the design history, <a href="branches-and-merge.html">Branches for agent memory</a>.</p>
+
+<ul class="toc">
+  <li><a href="#modes">Two merges, and which one you want</a></li>
+  <li><a href="#back">Merge-back: a fork comes home</a></li>
+  <li><a href="#rules">The rules, one failure each</a></li>
+  <li><a href="#control">Controlling a merge-back</a></li>
+  <li><a href="#review">Review: requests, digests, undo</a></li>
+  <li><a href="#sync">Sync: peers that keep exchanging</a></li>
+  <li><a href="#syncctl">Controlling a sync</a></li>
+  <li><a href="#erasure">Erasure and sealed values</a></li>
+  <li><a href="#surfaces">Where each switch lives</a></li>
+  <li><a href="#limits">What merge will not do</a></li>
+</ul>
+
+<h2 id="modes">Two merges, and which one you want</h2>
+<table>
+<thead><tr><th></th><th>Merge-back</th><th>Sync</th></tr></thead>
+<tbody>
+<tr><th>For</th><td>A sandbox: forked for a task, merged into its parent once or a few times, then discarded</td><td>Long-lived peers that keep exchanging: a laptop and a server, a team of agents</td></tr>
+<tr><th>Direction</th><td>A child into its own parent</td><td>Any peer to any peer, relayed through others</td></tr>
+<tr><th>Statement ids</th><td>The parent gives the child&#8217;s new statements fresh ids and remembers the mapping</td><td>One id per statement in every peer</td></tr>
+<tr><th>Costs an origin number</th><td>No</td><td>Yes, one of 4&#8239;095, for life</td></tr>
+<tr><th>Calls</th><td><code>preview_merge_back</code>, <code>merge_back</code>, <code>merge_back_if_clean</code></td><td><code>make_peer</code>, <code>export_changes</code>, <code>preview_merge</code>, <code>merge</code></td></tr>
+</tbody></table>
+<p>The split comes from a number. Every allocated id has 12 bits for an origin, so that a statement can keep one id across files. Twelve bits give 4&#8239;095 origins and they cannot be recycled, because ids that carry one may already exist elsewhere. An agent that forks once per task would run out, and a sandbox only ever talks to its parent, so it does not need a global name. The two modes never mix: a fork that was merged back cannot become a peer, and a peer is not merged back.</p>
+
+<h2 id="back">Merge-back: a fork comes home</h2>
+<p>Merge-back takes the child&#8217;s <em>net change</em> since the fork, or since its last merge-back, and applies it to the parent as one transaction. The child&#8217;s change is read with the same diff that checkpoints use, from the rows that have an event in the range, so a large memory is not scanned. A statement the child created and then retracted is left out, and a child that retracted an inherited fact and then reverted it cancels out. A fork where an agent tried something, regretted it and reverted merges as nothing.</p>
+<p>The example: <code>age</code> takes one value, Alice is 30 at Acme before the fork. In the child the agent sets 31 and adds a note on the Acme statement. Meanwhile, in the parent, someone sets 32 and retracts the Acme statement.</p>
+<pre><code>info  = db.fork("forks/fix-ages.db", label="fix-ages")
+p = db.preview_merge_back(info["path"])
+<span class="c"># {'clean': False, 'insertedTotal': 2, 'cascadedTotal': 1, 'conflictsTotal': 1,</span>
+<span class="c">#  'reviewReasons': [{'kind': 'Conflict', 'count': 1}]}</span>
+<span class="c"># p['conflicts']: one CardinalityOne on v:age</span></code></pre>
+<p>The preview runs the real merge inside a transaction that is rolled back, so what it says is what the apply does. Everything below explains why the answer is what it is.</p>
+
+<h2 id="rules">The rules, one failure each</h2>
+<p>Each rule exists because a naive merge goes wrong in one specific way.</p>
+<h3>Inherited ids stay, new ids are mapped</h3>
+<p>Every id at or below the fork&#8217;s high-water marks is the parent&#8217;s own, because the fork is a copy. A child that retracts or annotates statement 12 is talking about the parent&#8217;s statement 12, and the change is applied to that id. A child that creates statement 101 gets a fresh parent id, because the parent may have used 101 since, and references are rewritten in the same pass. The mapping is an append-only <code>merge_map</code>, so a second merge-back of the same child inserts nothing twice.</p>
+<h3>Content the parent already holds arrives once</h3>
+<p>Several agents sent to learn about one thing find the same facts. A child statement whose content is already live in the parent is not inserted: its id is mapped to the parent&#8217;s statement, it is reported as existing, and it still gets a provenance row. The parent holds each fact once and records every source that found it.</p>
+<h3>Nothing is replaced silently</h3>
+<p>A plain replay of the child&#8217;s <code>age = 31</code> would retract the parent&#8217;s 32 as an ordinary cardinality replacement, and the only trace would be that a later merge happened to win. Merge-back inserts without replacing and lets you choose with <code>on_conflict</code>:</p>
+<ul>
+  <li><code>keep_both</code> (the default): 31 and 32 are both live and the conflict is reported. <code>View::conflicts</code> lists them with their evidence at any time, so a conflict needs no record of its own.</li>
+  <li><code>prefer_parent</code>: 31 is recorded and retracted at once, so it stays in history but is not live.</li>
+  <li><code>prefer_child</code>: 32 is retracted as a cardinality replacement.</li>
+</ul>
+<p>A value that must be unique cannot keep both, so a clash on a unique value fails the merge unless you set a preference.</p>
+<h3>Late arrivals are kept, but not live</h3>
+<p>The child added a note on a statement the parent has since retracted. Inserting the note live would leave a live statement resting on a retracted one, which breaks grounded memory. Dropping it would lose work without a trace. Merge-back inserts the note and retracts it with kind <code>Cascade</code> in the same transaction, and reports it (<code>cascadedTotal: 1</code> above). It stays in history, so someone who disagrees with the parent&#8217;s retraction can bring both back.</p>
+<h3>Derivations are reused</h3>
+<p>If parent and child each derived the same conclusion from the same supporting facts, the parent should end with one conclusion. Derived statements merge through the same <code>derive</code> call that created them, with remapped supports, and <code>derive</code> returns the existing conclusion when the support set matches. <code>derived="skip"</code> leaves derived statements, their support links and their dependents out instead; the default is <code>carry</code>.</p>
+<h3>Bookkeeping stays home</h3>
+<p>Tag names are unique among live tags, so a child tag would collide with a parent tag, and child transaction numbers mean nothing in the parent. Tags and child transaction metadata are not merged. Provenance is kept anyway: for each merged statement the parent records the fork, the child&#8217;s statement and transaction, the instant, and the metadata the child recorded (author, reason, session, model), in the append-only <code>merge_source</code>. It is queryable:</p>
+<pre><code>db.merge_source(eid)
+<span class="c"># [{'fork': '0a115c97-…', 'childEid': 5, 'childT': 3, 'childInstant': 1796717089426,</span>
+<span class="c">#   'mergeT': 4, 'op': 'insert'}]</span></code></pre>
+<p>In SPARQL the same link is the virtual predicate <code>tm:mergedFrom</code>, in Cypher <code>tiramemsu.mergedFrom(r)</code>. Conflict evidence and recall list the source authors, so a merged fact does not look as if it was written by whoever ran the merge.</p>
+<h3>The parent is tagged first</h3>
+<p>Before applying, merge-back tags the parent&#8217;s previous transaction (<code>merge-back/&lt;label&gt;/&lt;t&gt;</code>), so <code>revert_to</code> that tag undoes it, and a reverted merge stays reverted: merging the same child again finds the mapped statements retracted and does not restore them.</p>
+
+<h2 id="control">Controlling a merge-back</h2>
+<p>Every switch is an argument of <code>preview_merge_back</code>, <code>merge_back</code> or <code>merge_back_if_clean</code>, except the policy, which belongs to the parent.</p>
+<table>
+<thead><tr><th>Switch</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>on_conflict</code></td><td><code>keep_both</code> (default), <code>prefer_parent</code>, <code>prefer_child</code>. The conflict policy.</td></tr>
+<tr><td><code>derived</code></td><td><code>carry</code> (default) or <code>skip</code>. What to do with derived statements.</td></tr>
+<tr><td><code>filter</code></td><td><code>{"graphs": […], "predicates": […]}</code>. A partial merge: only whole closures apply, and the cursor stays, so a later merge-back applies the rest and skips what is already mapped.</td></tr>
+<tr><td><code>through</code></td><td>Merge only the child&#8217;s transactions up to this one.</td></tr>
+<tr><td><code>expect</code></td><td>The preview&#8217;s digest. The apply fails with <code>PreviewStale</code> when what it would commit differs.</td></tr>
+<tr><td><code>tag_before</code></td><td>The name of the tag put on the parent first, instead of <code>merge-back/&lt;label&gt;/&lt;t&gt;</code>.</td></tr>
+<tr><td><code>allow_expired</code></td><td>Merge a fork whose expiry has passed.</td></tr>
+<tr><td><code>limit</code></td><td>Bounds every list in the report; totals stay exact.</td></tr>
+<tr><td><code>policy</code></td><td>What may apply without review (below).</td></tr>
+</tbody></table>
+<h3>The policy: what applies without a person</h3>
+<p><code>merge_back_if_clean</code> applies only when the preview is <em>clean</em>: no conflict, no failed schema or constraint check, no layer lost, no retraction of a parent statement beyond the corrections the policy allows, and inside the policy&#8217;s limits. Otherwise it commits nothing and returns the reasons, each with a count, so an agent can act on them. The policy is a value of the host or the MCP server, never an agent&#8217;s argument.</p>
+<pre><code>db.merge_back_if_clean(path, policy={"autoApply": True})
+<span class="c"># applied False: [{'kind': 'RetractsParent', 'count': 1}]  the child retracted a parent fact</span>
+db.merge_back_if_clean(path, policy={"autoApply": True, "maxChanges": 1})
+<span class="c"># applied False: RetractsParent 1, TooLarge 3</span>
+db.merge_back_if_clean(path, policy={"autoApply": True, "scopePredicates": ["urn:tiramemsu:v:allergy"]})
+<span class="c"># applied False: RetractsParent 1, OutOfScope 2</span></code></pre>
+<ul>
+  <li><code>maxChanges</code>: the most statements one automatic merge may carry (<code>TooLarge</code>).</li>
+  <li><code>scopeGraphs</code>, <code>scopePredicates</code>: where an automatic merge may write (<code>OutOfScope</code>).</li>
+  <li><code>maxBehind</code>: how far the parent may have moved since the fork. The store does not record what a fork read, so this is a proxy for a fork that reasoned over facts the parent has since dropped (<code>Stale</code>).</li>
+  <li><code>maxCorrections</code> (default 0): an inherited statement the child retracted by supersede or cardinality, whose replacement arrives in the same merge, is a correction. A consolidation agent may be allowed a bounded number of them unreviewed. Any other retraction of a parent statement always needs review.</li>
+</ul>
+<p>The strictness is deliberate: a sandbox that deletes the parent&#8217;s facts always needs a person or a policy to say so. The reasons also tell an agent what to do next: merge the plain facts in parts, or rebase to see the conflicts in its own branch.</p>
+<h3>Merging in parts</h3>
+<pre><code>f = {"predicates": ["urn:tiramemsu:v:allergy", "urn:tiramemsu:v:diet"]}
+db.preview_merge_back(path, filter=f)     <span class="c"># {'clean': True, 'insertedTotal': 2}</span>
+db.merge_back(path, filter=f)             <span class="c"># applied: True, mergeT 3</span>
+db.preview_merge_back(path)               <span class="c"># what is left: {'insertedTotal': 0, 'retractedTotal': 1,</span>
+                                          <span class="c">#  'reviewReasons': [RetractsParent 1]}</span></code></pre>
+<p>A reviewer can accept the plain facts and leave the correction for a second look, and an agent can split a merge the policy calls too large.</p>
+
+<h2 id="review">Review: requests, digests, undo</h2>
+<p>A merge that needs review is not lost when the agent goes away. <code>request_merge_back(path, note=…)</code> records a request in the parent&#8217;s lineage with the preview digest, the child transaction, the note and the reasons, and <code>forks()</code> lists the fork as <code>pending</code>. <code>merge_requests()</code> lists them for the reviewer. <code>decline_merge_back(uuid, reason)</code> records a refusal, which the agent reads through <code>fork_status</code>.</p>
+<p>The reviewer&#8217;s approval is bound to what was reviewed. The preview carries a SHA-256 digest of the child range and of every effect, by child id and content and never by minted parent id, so an unrelated write to the parent does not void the approval, and one that changes an effect does. An apply with <code>expect=digest</code> fails with <code>PreviewStale</code> and writes nothing otherwise. A digest also covers the options, so preview with the same <code>on_conflict</code> and <code>filter</code> you will merge with.</p>
+<p>A merge can be undone. <code>undo_merge_back(uuid, merge_t)</code> is the inverse of that one merge transaction: it retracts what the merge inserted, with dependents, and restores what it retracted. With several agents merging into one parent, <code>revert_to</code> the tag before the second of five merges would undo the last three too; undoing the merges of one fork removes that fork&#8217;s contribution, which is the answer to an agent that was wrong or was fed poisoned input. The id map stays, so undone statements are not merged again. <code>preview_undo_merge_back</code> shows the effect first:</p>
+<pre><code>db.preview_undo_merge_back(uuid, 3)
+<span class="c"># {'retractedTotal': 2, 'restoredTotal': 0, 'cascadedTotal': 0, 'undoT': None}</span></code></pre>
+
+<h2 id="sync">Sync: peers that keep exchanging</h2>
+<p>Peers need the opposite of merge-back: a statement cited as <code>stmt:42</code> in one file must mean the same statement in the other, and changes must pass through a third peer. Sync keeps one id per statement by using the origin bits. A peer&#8217;s own ids stay origin 0 on disk; foreign statements are stored with their origin and shown as <code>urn:tiramemsu:stmt:2.7</code>, so every IRI already cited keeps working.</p>
+<p>The store is already close to a CRDT: content never changes, ids are never reused, and a retraction is set once. A sync merge is therefore <em>the union of statements plus the earliest retraction of each</em> (a two-phase set), and the result does not depend on the order or the number of merges.</p>
+<h3>Where origins come from</h3>
+<p>An origin number comes from the parent. <code>make_peer(path)</code> numbers a fork and records <em>inherited ranges</em>: ids up to the fork&#8217;s high-water marks belong to the parent&#8217;s origin, or through the parent&#8217;s own ranges to an ancestor&#8217;s. Without that, a copied file would claim every pre-fork id as its own and duplicate the shared history at the first sync. A root file takes origin 1 first, and <code>set_origin</code> numbers an unrelated file once.</p>
+<pre><code>a.fork("b.db", label="laptop")
+a.make_peer("b.db")                       <span class="c"># {'origin': 2, 'new': True, 'uuid': …}</span>
+cs = b.export_changes()                   <span class="c"># 'tiramemsu-changeset/1'</span>
+a.preview_merge(cs)                       <span class="c"># {'wouldCommit': True, 'failure': None}</span>
+a.merge(cs)                               <span class="c"># inserted ['urn:tiramemsu:stmt:2.4'], lateArrivals [], retracted []</span>
+b.merge(a.export_changes(peer=uuid))      <span class="c"># each export resumes where the last one to that peer ended</span></code></pre>
+<h3>What a change set carries</h3>
+<p>A change set is read from the event log: every statement of any origin that was asserted or retracted in the range, with everything it references, references first. Tags, lineage and other bookkeeping stay home, and so do sealed values. The metadata of the origin transactions travels, so authorship survives and <code>tm:mergedFrom</code> reads the same after a sync as after a merge-back. With a peer named, its own assertions are not sent back to it.</p>
+<h3>What a merge does</h3>
+<p>One algorithm runs on both backends, so a SQLite file and a redb file exchange change sets freely. It inserts unknown ids, leaves equal content alone, fails with <code>MergeConflict</code> when an id arrives with different content, retracts with the reported kind and cascades local layers, and inserts a statement over a retracted referent and retracts it at once. That last rule, the late arrival, is what makes peers converge: if peer C receives a retraction before a note on the retracted statement and peer D receives them the other way round, both end in the same state.</p>
+<h3>Convergence, stated honestly</h3>
+<ul>
+  <li>A merge runs the receiving file&#8217;s constraints at commit and fails as a whole if they reject it. Peers with the same constraints converge; peers with different ones can differ, and the preview shows the refusal before anything is written.</li>
+  <li>Across origins, <code>sys:one</code> and <code>sys:unique</code> are not enforced: picking a winner during the merge would make the order matter. The violations show in <code>View::conflicts</code> with <code>cross_origin</code> set, and a view may rank origins to show one value (below).</li>
+  <li>Equal derivations made independently by two peers both stay, because which copy survives would depend on merge order; each falls with its own support.</li>
+</ul>
+
+<h2 id="syncctl">Controlling a sync</h2>
+<table>
+<thead><tr><th>Switch</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>preview_merge(cs)</code></td><td>The merge in a dry run: what would be inserted, retracted and cascaded, or why it would be refused. A refusal is reported, not raised.</td></tr>
+<tr><td><code>max_retracts_local</code></td><td>Refuses a merge that would retract more than this many statements the receiving file itself wrote.</td></tr>
+<tr><td><code>export_changes(since=…, peer=…)</code></td><td>Which range to export. With <code>peer</code> and no <code>since</code> the export starts where the last one to that peer ended.</td></tr>
+<tr><td><code>graphs=[…]</code>, <code>predicates=[…]</code></td><td>Export only these graphs or predicates.</td></tr>
+<tr><td><code>metadata=False</code></td><td>Leave the origin transactions&#8217; metadata out of the change set.</td></tr>
+<tr><td><code>View::with_origin_precedence(order)</code></td><td>A read policy (Rust): rank origins, and a live view hides lower-ranked <code>sys:one</code> values.</td></tr>
+</tbody></table>
+<p><code>max_retracts_local</code> matters because a retraction in a two-phase set spreads to every peer and cannot be taken back, so one confused peer can erase a fleet&#8217;s facts. In our run a peer retracted a statement the receiving file had written:</p>
+<pre><code>a.preview_merge(cs, max_retracts_local=0)
+<span class="c"># {'wouldCommit': False, 'failure': {'code': 'MergeRefused',</span>
+<span class="c">#   'message': 'merge refused: it retracts 1 local statements (allowed 0)'}}</span>
+a.preview_merge(cs)                        <span class="c"># without the limit: wouldCommit True, 'retractsLocal' reported</span></code></pre>
+<p>Origin precedence is applied wherever the engine scans: SQL planning applies it as a predicate and the storage scans (redb, and the native join and path regions) through the same filter, so SPARQL, Cypher and the Rust API agree. Datalog, ELPI and N3 reads do not apply it yet.</p>
+
+<h2 id="erasure">Erasure and sealed values</h2>
+<p>Values of <code>sys:sensitive</code> predicates are sealed per data subject, and erasing destroys the key. Merge handles that in three ways. A merge-back decrypts a child-new sealed value with the child&#8217;s key and seals it again under the parent&#8217;s, so the parent never holds the child&#8217;s key. A value the child already erased is left out and counted (<code>erased_skipped</code>). The subjects the child erased are reported (<code>erased_in_child</code>), and only <code>propagate_erasure</code> destroys their keys in the parent too. These three are in the Rust report and in <code>tm merge-back --propagate-erasure</code>; the JSON bridge, and so Python and Node, do not carry them yet, and MCP never offers propagation. Sealed values compare by ciphertext, so an erased copy and an intact copy of the same inherited statement are the same content and not a conflict. Sync change sets do not carry sealed values.</p>
+
+<h2 id="surfaces">Where each switch lives</h2>
+<table>
+<thead><tr><th></th><th>Merge-back</th><th>Sync</th></tr></thead>
+<tbody>
+<tr><th>Python / Node</th><td><code>preview_merge_back</code>, <code>merge_back</code>, <code>merge_back_if_clean</code>, <code>request_merge_back</code>, <code>undo_merge_back</code> (camelCase in Node)</td><td><code>make_peer</code>, <code>set_origin</code>, <code>export_changes</code>, <code>preview_merge</code>, <code>merge</code>, <code>sync_peers</code></td></tr>
+<tr><th><code>tm</code></th><td><code>tm merge-back</code> (<code>--dry-run</code> previews; <code>--expect</code>, <code>--filter-graph</code>, <code>--filter-predicate</code>), with <code>--propagate-erasure</code> for erasure</td><td><code>tm make-peer</code>, <code>tm set-origin</code>, <code>tm sync export|preview|apply</code></td></tr>
+<tr><th>MCP</th><td><code>preview_merge_back</code> always; <code>request_merge_back</code> and <code>merge_requests</code> always; <code>merge_back</code> only with <code>--allow-merge</code>, clean previews only, under the server&#8217;s <code>--merge-policy</code> file, with the conflict policy fixed at <code>keep_both</code>; <code>undo_merge_back</code> only with <code>--allow-revert</code>; none in read-only mode</td><td>Not offered: peers are set up by the operator, not by an agent</td></tr>
+</tbody></table>
+<p>The pattern is the same everywhere: an agent may fork, preview and ask; applying, undoing and propagating erasure are the operator&#8217;s switches.</p>
+
+<h2 id="limits">What merge will not do</h2>
+<ul>
+  <li><strong>It does not resolve a disagreement for you unless you say how.</strong> The default keeps both values and reports it. There is no last-writer-wins, because the losing value is a belief someone held.</li>
+  <li><strong>It does not merge tags, lineage or transaction numbers.</strong> They name moments of one file.</li>
+  <li><strong>It does not merge across the two modes.</strong> A merged-back fork, a rebased fork and a fork made at a checkpoint cannot become peers, and a peer is not merged back.</li>
+  <li><strong>It does not pull the parent into a fork.</strong> That is rebase: re-fork the parent now and replay the old fork&#8217;s work, with conflicts landing in the branch. The old file is never written.</li>
+  <li><strong>It does not decide which peer is right.</strong> Peers with different constraints can differ, and a retraction cannot be taken back; <code>max_retracts_local</code> and the preview are the guards.</li>
+  <li><strong>It does not carry sealed values between peers.</strong></li>
+</ul>
+<p>The decisions and their reasons are D61–D88 in <a href="https://github.com/Volland/tiramemsu/blob/main/lat.md/branching.md"><code>lat.md/branching.md</code></a>. Comments are welcome as <a href="https://github.com/Volland/tiramemsu/issues">GitHub issues</a>, or on Bluesky and Mastodon below.</p>
+<p>Next: <a href="using-forks.html">Using forks</a>, the seven patterns with code, or <a href="forking-and-merging.html">Forking and merging agent memory</a>, with the benchmarks.</p>
+</article>
+
+
+<footer><div class="wrap">
+  <span>Tiramemsu · MIT OR Apache-2.0 · <a href="https://github.com/Volland/tiramemsu">github.com/Volland/tiramemsu</a></span>
+  <span><a href="https://bsky.app/profile/tiramemsu.com" rel="me">Bluesky @tiramemsu.com</a> · <a href="https://fosstodon.org/@vpavlyshyn" rel="me">Mastodon @vpavlyshyn@fosstodon.org</a></span>
+  <span><a href="../">Home</a> · <a href="./">All articles</a></span>
+  <span><a href="../impressum.html">Impressum</a> · <a href="../datenschutz.html">Datenschutz</a> · <a href="../agb.html">AGB</a></span>
+</div></footer>
+</body>
+</html>

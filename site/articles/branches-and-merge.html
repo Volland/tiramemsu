@@ -18,7 +18,7 @@
 <h1>Branches for agent memory: fork, review, merge back</h1>
 <p class="meta">Tiramemsu articles · 4 December 2026 · design review, updated 11 December 2026 for what shipped</p>
 
-<div class="note"><strong>Updated (11 December 2026): all of it is built.</strong> This was the design review before code. Forking (<code>add-memory-fork</code>), squash merge-back (<code>add-memory-merge-back</code>), rebase (<code>add-memory-rebase</code>) and peer sync (<code>add-memory-merge</code>) are in the repository and archived, on both SQLite and redb, and so is erasure across forks. Samples below were run against the built package. The decisions are D61–D88 in <a href="https://github.com/Volland/tiramemsu/blob/main/lat.md/branching.md"><code>lat.md/branching.md</code></a>; <a href="using-forks.html">Using forks</a> is the task guide, <a href="forking-and-merging.html">Forking and merging agent memory</a> the measured long read.</div>
+<div class="note"><strong>Updated (11 December 2026): all of it is built.</strong> This was the design review before code. Forking (<code>add-memory-fork</code>), squash merge-back (<code>add-memory-merge-back</code>), rebase (<code>add-memory-rebase</code>) and peer sync (<code>add-memory-merge</code>) are in the repository and archived, on both SQLite and redb, and so is erasure across forks. Samples below were run against the built package. The decisions are D61–D88 in <a href="https://github.com/Volland/tiramemsu/blob/main/lat.md/branching.md"><code>lat.md/branching.md</code></a>; <a href="using-forks.html">Using forks</a> is the task guide, <a href="forking-and-merging.html">Forking and merging agent memory</a> the measured long read, and <a href="how-merge-works.html">How merge works and how to control it</a> goes deep on the merge rules and every switch.</div>
 
 <div class="note"><strong>Updated after the first feedback.</strong> The first version had no rebase: a long-running fork could not catch up with its parent. <a href="#rebase">Section 7</a> adds it, as decisions D75–D77 and the change <code>add-memory-rebase</code>.</div>
 
@@ -220,7 +220,7 @@ db.now().triples(s=alice, p=email)                     <span class="c"># [sys:Er
 Database(f["path"]).now().triples(s=alice, p=email)    <span class="c"># ['a@x.org']: the fork still holds the key</span></code></pre>
 <ul>
   <li><code>erase_subject</code> reports every live fork that still holds the subject's key (<code>forks_holding_key</code>), and <code>tm erase --with-forks DIR</code> erases in every fork it can open and fails naming the ones it could not.</li>
-  <li>Merge-back re-seals the child's new sensitive values under the parent's key and leaves out one the child already erased. An erasure done in the child is reported (<code>erased_in_child</code>) and reaches the parent only with <code>propagate_erasure</code>, never through MCP.</li>
+  <li>Merge-back re-seals the child's new sensitive values under the parent's key and leaves out one the child already erased. An erasure done in the child is reported (<code>erased_in_child</code>) and reaches the parent only with <code>propagate_erasure</code> (the Rust API and <code>tm merge-back --propagate-erasure</code>; never through MCP).</li>
   <li>Sealed values compare by their stored ciphertext. An erased copy and an intact copy of the same inherited statement are therefore the same content, not a conflict.</li>
   <li>On redb the file is compacted after an erase, because the copy-on-write file would otherwise keep the old key in a stale page.</li>
 </ul>
