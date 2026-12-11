@@ -67,6 +67,7 @@ fn stdio_session_end_to_end() {
         "diff",
         "text_search",
         "define_embedding_model",
+        "drop_embedding_model",
         "set_embedding",
         "vector_search",
         "recall",

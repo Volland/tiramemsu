@@ -1551,6 +1551,49 @@ fn vectors_through_the_bridge() {
         )
         .unwrap_err();
     assert_eq!(e.code(), "InvalidQuery");
+    // dropping retracts the live definition; as-of before the drop still searches;
+    // dropping again is idempotent; identical redefinition restores it.
+    let before = r["t"].clone();
+    let d1 = db
+        .call(
+            "transact",
+            &json!({ "ops": [{ "op": "dropEmbeddingModel", "model": model }] }),
+        )
+        .unwrap();
+    assert_eq!(d1["results"][0]["dropped"], json!(true));
+    let d2 = db
+        .call(
+            "transact",
+            &json!({ "ops": [{ "op": "dropEmbeddingModel", "model": model }] }),
+        )
+        .unwrap();
+    assert_eq!(d2["results"][0]["dropped"], json!(false));
+    let e = db
+        .call(
+            "vectorSearch",
+            &json!({ "model": model, "vector": [0.9, 0.1], "limit": 1 }),
+        )
+        .unwrap_err();
+    assert_eq!(e.code(), "InvalidQuery");
+    let past = db
+        .call(
+            "vectorSearch",
+            &json!({ "model": model, "vector": [0.9, 0.1], "limit": 1, "view": { "kind": "asOf", "tx": before } }),
+        )
+        .unwrap();
+    assert_eq!(past["hits"][0]["o"], json!("lisbon offsite"));
+    db.call(
+        "transact",
+        &json!({ "ops": [{ "op": "defineEmbeddingModel", "model": model, "dimensions": 2 }] }),
+    )
+    .unwrap();
+    let restored = db
+        .call(
+            "vectorSearch",
+            &json!({ "model": model, "vector": [0.9, 0.1], "limit": 1 }),
+        )
+        .unwrap();
+    assert_eq!(restored["hits"][0]["o"], json!("lisbon offsite"));
 }
 
 // @tg: verifies:: [[tests#Vector Recall#Every Surface Returns The Same Hits]] {since: "2026-10-11", level: unit}

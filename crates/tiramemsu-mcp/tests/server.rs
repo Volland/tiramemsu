@@ -534,11 +534,12 @@ fn protocol_handshake_and_errors() {
     assert_eq!(
         r["result"]["tools"].as_array().unwrap().len(),
         // + checkpoint, checkpoints and diff (`revert` needs --allow-revert),
+        // + drop_embedding_model,
         // + forks, fork, discard_fork,
         // + preview_merge_back, merge_requests, request_merge_back,
         // + preview_rebase, rebase
         // (`merge_back` needs --allow-merge, `undo_merge_back` needs --allow-revert)
-        31 + n3_tools + datalog_tools + elpi_tools
+        32 + n3_tools + datalog_tools + elpi_tools
     );
     // protocol errors
     let code = |r: Option<J>| r.unwrap()["error"]["code"].as_i64().unwrap();
@@ -757,6 +758,17 @@ fn vector_tools_store_and_recall_embeddings() {
     let eids = r["structuredContent"]["eids"].as_array().unwrap().clone();
     assert!(eids.contains(&other), "{r}");
     assert!(!eids.contains(&lisbon));
+    // drop retracts the live definition; second drop is a no-op; now search fails
+    let d1 = rpc_call(&mut s, "drop_embedding_model", json!({ "model": model }));
+    assert_eq!(d1["structuredContent"]["dropped"], json!(true), "{d1}");
+    let d2 = rpc_call(&mut s, "drop_embedding_model", json!({ "model": model }));
+    assert_eq!(d2["structuredContent"]["dropped"], json!(false), "{d2}");
+    let r = rpc_call(
+        &mut s,
+        "vector_search",
+        json!({ "model": model, "vector": [0.8, 0.2], "limit": 1 }),
+    );
+    assert_eq!(tool_error(&r), "InvalidQuery");
 }
 
 // @tg: verifies:: [[tests#Vector Recall#MCP Tools Agree With Queries]] {since: "2026-10-11", level: unit}

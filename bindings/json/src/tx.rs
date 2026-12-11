@@ -384,6 +384,10 @@ fn apply(tx: &mut Tx<'_>, ops: &[J]) -> Res<(Vec<J>, HashMap<String, Eid>)> {
                 };
                 json!({ "new": tx.define_embedding_model(m, &def)? })
             }
+            "dropEmbeddingModel" => {
+                let m = model_term(tx, op, &refs)?;
+                json!({ "dropped": tx.drop_embedding_model(m)? })
+            }
             "setEmbedding" => {
                 let e = eid(op, "eid", &refs)?;
                 let m = model_term(tx, op, &refs)?;

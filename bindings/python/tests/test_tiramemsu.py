@@ -1138,6 +1138,14 @@ class TestVectorRecall:
             with db.transact() as tx:
                 tx.set_embedding(r.hits[0].eid, self.MODEL, [0.0, 1.0])
         assert e.value.code == "EmbeddingConflict"
+        with db.transact() as tx:
+            tx.drop_embedding_model(self.MODEL)
+        with pytest.raises(TiramemsuError) as e:
+            db.now().vector_search(self.MODEL, [0.9, 0.1], limit=1)
+        assert e.value.code == "InvalidQuery"
+        with db.transact() as tx:
+            tx.define_embedding_model(self.MODEL, 2)
+        assert db.now().vector_search(self.MODEL, [0.9, 0.1], limit=1).hits[0].o == "lisbon offsite"
 
 
 # ---------------------------------------------------------------------- N3 reasoning

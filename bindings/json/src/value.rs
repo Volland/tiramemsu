@@ -70,6 +70,8 @@ pub fn value_to_json(v: &Value) -> J {
         Value::Int(i) => json!({ "$int": i.to_string() }),
         Value::Bool(b) => json!(b),
         Value::Str(s) => json!(s),
+        // an erased value is the marker IRI, the same as in SPARQL and N-Triples
+        Value::Erased => json!({ "iri": v.lexical() }),
         Value::LangStr { lex, lang } => json!({ "lex": lex, "lang": lang }),
         Value::Double(x) if x.is_finite() && x.fract() != 0.0 => json!(x),
         Value::Typed { .. }

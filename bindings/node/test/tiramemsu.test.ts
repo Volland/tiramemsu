@@ -814,6 +814,12 @@ describe("vector recall", () => {
       expect(() =>
         db.transact((tx) => { tx.setEmbedding(r.hits[0].eid, model, [0, 1]); }),
       ).toThrowError(/EmbeddingConflict|different embedding/);
+      db.transact((tx) => { tx.dropEmbeddingModel(model); });
+      expect(() => db.now().vectorSearch(model, [0.9, 0.1], { limit: 1 }))
+        .toThrowError(/InvalidQuery|not a defined/);
+      db.transact((tx) => { tx.defineEmbeddingModel(model, 2); });
+      expect(db.now().vectorSearch(model, [0.9, 0.1], { limit: 1 }).hits[0].o)
+        .toBe("lisbon offsite");
     } finally {
       cleanup(dir);
     }

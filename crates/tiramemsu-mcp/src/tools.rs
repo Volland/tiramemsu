@@ -455,6 +455,19 @@ refused: use a new IRI. The store never computes embeddings itself.",
         ],
     },
     Tool {
+        name: "drop_embedding_model",
+        title: "Drop an embedding model",
+        description: "Retract the live definition of an embedding model. Stored vectors stay (never-forget): \
+the model is undefined in now views, while as-of views before the drop still recall with it. \
+Dropping an undefined model is a no-op (dropped: false). Redefining the IRI with the identical \
+definition restores it.",
+        writes: true,
+        idempotent: true,
+        args: &[
+            ("model", Schema::Text("The model IRI, e.g. urn:example:models:minilm-l6."), true),
+        ],
+    },
+    Tool {
         name: "set_embedding",
         title: "Store an embedding",
         description: "Store the embedding of a live statement under a defined model, computed by you \
@@ -1231,6 +1244,15 @@ fn run(db: &Database, config: &Config, t: &Tool, args: &J) -> Result<J, ToolErro
             }
             let r = transact(json!([J::Object(op)]))?;
             Ok(json!({ "model": get("model"), "new": r["results"][0]["new"], "t": r["t"] }))
+        }
+        "drop_embedding_model" => {
+            let mut op = Map::new();
+            op.insert("op".into(), json!("dropEmbeddingModel"));
+            if let Some(v) = get("model") {
+                op.insert("model".into(), v);
+            }
+            let r = transact(json!([J::Object(op)]))?;
+            Ok(json!({ "model": get("model"), "dropped": r["results"][0]["dropped"], "t": r["t"] }))
         }
         "set_embedding" => {
             let mut op = Map::new();

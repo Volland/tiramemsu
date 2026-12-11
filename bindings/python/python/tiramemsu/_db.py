@@ -486,6 +486,17 @@ class TxBuilder:
             }
         )
 
+    def drop_embedding_model(self, model: Any) -> None:
+        """Drop embedding model *model* (an IRI string or :class:`Iri`) by retracting its
+        live definition.  Stored vectors stay for as-of views; dropping an undefined model
+        is a no-op."""
+        self._ops.append(
+            {
+                "op": "dropEmbeddingModel",
+                "model": _model_json(model),
+            }
+        )
+
     def set_embedding(self, eid: Any, model: Any, vector: Any) -> None:
         """Store the embedding of live statement *eid* (int, :class:`Stmt` or a
         :class:`Ref` from this transaction) under *model*.  The store never computes

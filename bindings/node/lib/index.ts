@@ -2094,6 +2094,17 @@ export class Tx {
   }
 
   /**
+   * Drops embedding model `model` by retracting its live definition. Stored vectors stay
+   * for as-of views; dropping an undefined model is a no-op.
+   */
+  dropEmbeddingModel(model: ModelInput): void {
+    this._ops.push({
+      op: "dropEmbeddingModel",
+      model: modelJson(model),
+    });
+  }
+
+  /**
    * Stores the embedding of live statement `eid` under `model`. The store never computes
    * embeddings. The identical vector again is a no-op; a different one throws `EmbeddingConflict`.
    */
