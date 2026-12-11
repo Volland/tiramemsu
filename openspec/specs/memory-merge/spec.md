@@ -152,9 +152,17 @@ Change sets SHALL NOT carry tags or lineage statements. Equal derivations made i
 - **WHEN** A and B each derive `(v:alice v:risk "high")` from the same supports, then sync
 - **THEN** both peers hold two derived statements, and retracting one support retracts both
 
-### Requirement: Peer sync is SQLite only
-Peer sync (origin numbers, change sets, merge and the origin read policy) SHALL be available on SQLite files. On a redb file every sync operation SHALL fail with `Unsupported` naming peer sync on a redb file, writing nothing, until a later change gives the redb layout the sync tables.
+### Requirement: Peer sync on both backends
+Peer sync (origin numbers, change sets, merge and the origin read policy) SHALL be available on both backends, SQLite and redb, with the same results: two files of different backends that exchange change sets SHALL converge to the same (canonical id, content, retracted) set as two files of one backend. Converting a peer between backends SHALL keep its origin number, registry, inherited ranges, `merged_from` rows and sync cursors.
 
-#### Scenario: redb file refuses sync
-- **WHEN** `origin`, `set_origin`, `export_changes` or `merge` is called on a redb file
-- **THEN** it fails with `Unsupported` and the file is unchanged
+#### Scenario: A fleet mixes backends
+- **WHEN** a SQLite parent makes a redb fork a peer, both write, and they exchange change sets in both directions
+- **THEN** both files hold the same set of (canonical id, content, retracted) triples, and a second exchange changes nothing
+
+#### Scenario: Converting a peer keeps its identity
+- **WHEN** a peer SQLite file is converted to redb and back
+- **THEN** its origin number, registry, ranges, `merged_from` rows and cursors are unchanged
+
+#### Scenario: Origin precedence on redb
+- **WHEN** the same `sys:one` data is read through a view with `origin_precedence` on a redb file
+- **THEN** SPARQL, Cypher and the Rust API return only the highest-ranked value, as on SQLite
