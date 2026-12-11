@@ -61,6 +61,12 @@ Uniqueness across subjects needs comparing plaintexts under different keys, whic
 
 A sealed term whose key is destroyed decodes as `Value::Erased`, rendered as the IRI `urn:tiramemsu:sys:Erased` in SPARQL, the JSON bridge and N-Triples, and as `null` in Cypher (the key stays in `keys()`). Writing a new sealed value for an erased subject creates a fresh key (a new `seal_key` generation keyed by `(subject, generation)`), so an erased person who returns gets new, independent data.
 
+### D8. Erasure across forks (D74, moved from `add-memory-fork` F6)
+
+A fork copies `seal_key` rows, so destroying a key in the parent does not destroy the fork's copy. `erase_subject` returns `EraseReport.forks_holding_key`: the parent's forks that are not discarded and whose `sys:forkedTo` transaction is before the destroying transaction. The store cannot erase files it does not hold open, but a host that knows the fork directory can: `tm erase --with-forks <dir>` erases the subject in every listed fork it can open and reports the forks it could not. Agent forks multiply quickly, so "the operator repeats the erasure by hand" does not scale.
+
+The MCP server exposes no erase tool (erasure is an operator action), so the fork-directory erase is the CLI's. Re-sealing on merge-back and `propagate_erasure` stay in `add-memory-merge-back` (task 7.1).
+
 ## Risks / Trade-offs
 
 - [Backups taken before erasure still hold keys] → Documented; the wrapped and external options keep keys out of file backups.

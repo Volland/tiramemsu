@@ -57,7 +57,7 @@
 
 ## 7. Sealed values (after `add-crypto-shredding`)
 
-- [ ] 7.1 Re-seal child-new sealed values under the parent's key; `propagate_erasure` (B9).
+- [x] 7.1 Re-seal child-new sealed values under the parent's key; `propagate_erasure` (B9).
 
 ## 8. Documentation
 

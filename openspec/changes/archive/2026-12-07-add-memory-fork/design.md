@@ -79,9 +79,9 @@ The first design let an agent create a fork and then gave it no way in: the serv
 
 *Alternatives:* one server per branch (the agent cannot start servers); a session-wide "current branch" switch (two tool calls that look the same would write to different memories; an explicit argument per call is auditable and safe to run in parallel).
 
-### F6. Erasure (D74, after `add-crypto-shredding`) *(revised)*
+### F6. Erasure (D74) *(moved)*
 
-A fork copies `seal_key` rows, so destroying a key in the parent does not destroy the fork's copy. `erase_subject` returns `EraseReport.forks_holding_key`: the parent's forks that are not discarded and whose `sys:forkedTo` transaction is before the destroying transaction. The store cannot erase files it does not hold open, but a host that knows the fork directory can: `tm erase --with-forks <dir>` and the MCP server erase the subject in every listed fork they can open and report the forks they could not. Agent forks multiply quickly, so "the operator repeats the erasure by hand" does not scale.
+Moved to `add-crypto-shredding` (design "Erasure across forks"), since it extends `erase_subject`, which that change creates. A fork copies `seal_key` rows, so that change has to report and reach the forks.
 
 ### F7. A fork can start from a checkpoint (D82) *(new)*
 
@@ -100,7 +100,7 @@ Merge-back and rebase read the net change from `base_t` (`add-memory-merge-back`
 - [A busy database never has an empty WAL at step 3] → bounded retries within `ForkOptions.timeout`, then `ForkFailed { reason: "busy" }`; the benchmark includes a fork under a write load.
 - [The server holds several files open] → at most `--max-forks` plus one; idle forks are closed after a timeout and reopened on use.
 - [Format bump] → older builds refuse migrated files, as with every bump; the migration writes one row.
-- [Keys in forks] → reported by `erase_subject`; erased in the fork directory by the server and `tm erase --with-forks`.
+- [Keys in forks] → handled in `add-crypto-shredding` (reported by `erase_subject`, erased in the fork directory by `tm erase --with-forks`).
 - [A fork at a checkpoint pays for a revert] → it costs the events since the checkpoint, not the size of the file (D55), and it runs in the clone, outside the parent's writer lock.
 
 ## Migration Plan

@@ -45,9 +45,9 @@
 - [x] 6.4 MCP tests: `branch` routing, path refusal, the limit, discard, pruning only its own files; one `@tg: verifies::` comment for each scenario of the `mcp-memory-adapter` delta.
 - [x] 6.5 Benchmark (`crates/tm-bench/examples/fork.rs`; results in `lat.md/roadmap.md#Benchmarks`): fork time, writer-lock time and time to first open of the fork for 10⁵ and 10⁷ statements, clone versus full copy, idle and under a write load, both backends.
 
-## 7. Erasure (after `add-crypto-shredding`)
+## 7. Erasure
 
-- [ ] 7.1 `EraseReport.forks_holding_key`; erasure in the forks of a fork directory (design F6). Annotate with `@tg: implements:: [[openspec:memory-fork#Erasure reports forks holding a key]] {confidence: partial}` until sealing lands.
+Moved to `add-crypto-shredding` (task 9.1, requirement "Erasure reports forks holding a key" of `memory-fork`): it extends `erase_subject`, which that change creates.
 
 ## 8. Documentation
 

@@ -290,3 +290,25 @@ Through MCP, every list in a merge-back, undo or request report SHALL be cut to 
 #### Scenario: Large merge
 - **WHEN** an agent previews a merge-back of 20 000 insertions with the default limit
 - **THEN** the response lists 50 insertions, reports the total 20 000, and its digest equals the digest of the full preview
+
+### Requirement: Sealed values are re-sealed
+Merge-back SHALL carry a child-new sealed value to the parent by decrypting it with the child's key and sealing it again under the parent's key for the same data subject; no plaintext SHALL enter the parent's dictionary. Inherited sealed values SHALL compare by stored ciphertext and need no conversion. A child-new value whose key the child already destroyed SHALL be left out and counted.
+
+#### Scenario: Child-new sealed value
+- **WHEN** a fork asserts a sealed value for a subject the parent has no key for and merges back
+- **THEN** the parent reads the value, finds it by constant equality, holds a key of its own for the subject, and its file contains no plaintext of the value
+
+#### Scenario: Value erased in the child first
+- **WHEN** the fork asserts a sealed value, erases the subject, and merges back
+- **THEN** no statement is inserted for it and the report counts it as left out
+
+### Requirement: Erasure is propagated only on request
+A merge-back SHALL report the data subjects the child erased since the fork whose key the parent still holds. It SHALL destroy their keys in the parent only when `propagate_erasure` is set, and the digest SHALL differ between the two so a reviewer approves the erasure explicitly. No MCP tool SHALL accept `propagate_erasure`.
+
+#### Scenario: Reported but not propagated
+- **WHEN** a fork erases a subject and merges back without `propagate_erasure`
+- **THEN** the report lists the subject, the parent still reads the values, and the preview digest differs from the one with `propagate_erasure`
+
+#### Scenario: Propagated on request
+- **WHEN** the same merge runs with `propagate_erasure`
+- **THEN** the subject's values read as `sys:Erased` in the parent and other subjects are unchanged

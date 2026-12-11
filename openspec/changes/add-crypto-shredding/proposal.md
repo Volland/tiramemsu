@@ -30,6 +30,7 @@ The hard part is not encryption; it is making sure plaintext of a sealed value n
 ### Modified Capabilities
 
 - `object-encoding`: "ObjectId layout" accepts tag 15 `SEALED` in files of the sealing format.
+- `memory-fork`: adds "Erasure reports forks holding a key" (D74, moved here from `add-memory-fork`): a fork copies `seal_key` rows, so `erase_subject` reports the live forks made before the key was destroyed, and `tm erase --with-forks <dir>` erases in every such fork it can open.
 - `predicate-schema`: "Sensitive flag is reserved" is removed; the flag's behavior moves to `crypto-shredding`.
 
 ## Impact

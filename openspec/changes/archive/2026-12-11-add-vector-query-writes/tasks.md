@@ -25,4 +25,4 @@
 ## 5. Documentation
 
 - [x] 5.1 `lat.md/query.md#Vector Recall`, tests in `lat.md/tests.md`; `lat check`; `openspec validate`.
-- [ ] 5.2 Follow-up: `dropEmbeddingModel` on the bridge, MCP and bindings.
+- [x] 5.2 Follow-up: `dropEmbeddingModel` on the bridge, MCP (`drop_embedding_model`) and the Node and Python bindings.

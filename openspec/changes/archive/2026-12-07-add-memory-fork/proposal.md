@@ -35,7 +35,7 @@ Three more are missing for a fork an agent can use:
 - **Discard.** `Db::discard_fork(uuid, opts)` records `sys:discarded` in the parent and optionally deletes the file; deleting a fork with unmerged work needs `force`. Expiry is advisory in the library: an expired fork is listed as such and its merge-back needs `allow_expired`.
 - **Lineage is bookkeeping.** `revert_to` in the parent leaves lineage statements alone, so a revert never forgets a fork.
 - **Identity checks.** Opening two files with the same UUID for merge-back, rebase or sync fails with `SameIdentity`, which turns an unmanaged `cp` into a clear error. `Db::identity()` returns the UUID and the fork record.
-- **Erasure (when `add-crypto-shredding` is present).** `erase_subject` reports the live forks of this file that were forked before the subject's key was destroyed; `tm erase --with-forks` and the MCP server erase in every fork of the fork directory they can open.
+- **Erasure across forks (D74)** is not in this change: it moved to `add-crypto-shredding`, which creates `erase_subject`.
 - **Surfaces.**
   - JSON bridge: reads `identity`, `forks`, `forkStatus`; ops `fork`, `discardFork` (run outside a transaction, like `compact`).
   - Node and Python wrappers.
