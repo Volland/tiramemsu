@@ -32,6 +32,7 @@
   <li><a href="#undo">6. Undo a merge</a></li>
   <li><a href="#mcp">7. Sub-agents over MCP</a></li>
   <li><a href="#audit">Where did this fact come from?</a></li>
+  <li><a href="#peers">Peers and erasure</a></li>
   <li><a href="#organize">How to organize forks</a></li>
   <li><a href="#limits">Limits</a></li>
 </ul>
@@ -185,6 +186,10 @@ db.undo_merge_back(fix[<span class="s">"uuid"</span>], m[<span class="s">"mergeT
 #   'childInstant': 1796717089426, 'mergeT': 4, 'op': 'insert'}]</span></code></pre>
 <p>That is the fork, the statement and transaction in the fork, when the fork wrote it and which parent transaction merged it. The same link is queryable as the virtual predicate <code>tm:mergedFrom</code> in SPARQL and as <code>tiramemsu.mergedFrom(r)</code> in Cypher. Together with the parent’s lineage statements (who forked, when, with which label, who asked for a merge, who declined) and the transaction’s author and reason, an auditor can reconstruct how any fact arrived, and <code>as_of</code> shows what the memory held just before.</p>
 <p>This works because nothing in the store is deleted or rewritten. A merge is a transaction that asserts and retracts, so it cannot drop the losing side, move a pointer or leave a citation aimed at the wrong statement.</p>
+
+<h2 id="peers">Peers and erasure</h2>
+<p>A fork is a sandbox: it talks to its parent and is discarded. Two memories that keep exchanging, a laptop and a server or a team of agents, are <em>peers</em>, and they exchange change sets, not merge-backs. <code>db.make_peer(path)</code> numbers a fork as a peer, <code>export_changes()</code> and <code>merge()</code> move the work in either direction, and <code>preview_merge()</code> shows what a merge would do first. A SQLite file and a redb file can be peers. A peer is not merged back, and a merged-back fork cannot become a peer. The mechanics are in <a href="branches-and-merge.html#sync">the design article</a>.</p>
+<p>Erasure crosses forks. A fork copies its parent&#8217;s sealing keys, so <code>erase_subject</code> reports the forks that still hold a key (<code>forks_holding_key</code>) and <code>tm erase --with-forks DIR</code> erases in each one it can open. A merge-back reports what the child erased and passes it on only with <code>propagate_erasure</code>, which is never offered over MCP.</p>
 
 <h2 id="organize">How to organize forks</h2>
 <ul>

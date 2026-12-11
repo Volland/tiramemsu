@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Branches for agent memory: fork, review, merge back (design for review): tiramemsu</title>
-<meta name="description" content="A public review of tiramemsu's proposed branch and merge design before it is built: forks as copy-on-write files with identity and lineage, squash merge-back that needs no origin number, rebase by re-fork and replay, peer sync over origin bits, the rules for conflicts, late arrivals, tags, derivations and erasure, and the questions still open.">
+<title>Branches for agent memory: fork, review, merge back (design and what shipped): tiramemsu</title>
+<meta name="description" content="The design review of tiramemsu's branch and merge design, now built: forks as copy-on-write files with identity and lineage, squash merge-back that needs no origin number, rebase by re-fork and replay, peer sync over origin bits, the rules for conflicts, late arrivals, tags, derivations and erasure, and the questions still open.">
 <link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../style.css">
 </head>
@@ -16,9 +16,9 @@
 
 <article class="post">
 <h1>Branches for agent memory: fork, review, merge back</h1>
-<p class="meta">Tiramemsu articles · 4 December 2026 · design for review</p>
+<p class="meta">Tiramemsu articles · 4 December 2026 · design review, updated 11 December 2026 for what shipped</p>
 
-<div class="note"><strong>Updated (5 December 2026).</strong> This was the design review before code. Forking (<code>add-memory-fork</code>), squash merge-back (<code>add-memory-merge-back</code>) and rebase (<code>add-memory-rebase</code>) are now built in the repository on both SQLite and redb (see <a href="forking-and-merging.html">Forking and merging agent memory</a> for measured numbers); peer sync (<code>add-memory-merge</code>) and cross-fork erasure remain planned. The decisions are D61–D88 in <a href="https://github.com/Volland/tiramemsu/blob/main/lat.md/branching.md"><code>lat.md/branching.md</code></a>.</div>
+<div class="note"><strong>Updated (11 December 2026): all of it is built.</strong> This was the design review before code. Forking (<code>add-memory-fork</code>), squash merge-back (<code>add-memory-merge-back</code>), rebase (<code>add-memory-rebase</code>) and peer sync (<code>add-memory-merge</code>) are in the repository and archived, on both SQLite and redb, and so is erasure across forks. Samples below were run against the built package. The decisions are D61–D88 in <a href="https://github.com/Volland/tiramemsu/blob/main/lat.md/branching.md"><code>lat.md/branching.md</code></a>; <a href="using-forks.html">Using forks</a> is the task guide, <a href="forking-and-merging.html">Forking and merging agent memory</a> the measured long read.</div>
 
 <div class="note"><strong>Updated after the first feedback.</strong> The first version had no rebase: a long-running fork could not catch up with its parent. <a href="#rebase">Section 7</a> adds it, as decisions D75–D77 and the change <code>add-memory-rebase</code>.</div>
 
@@ -82,15 +82,14 @@
 <p>Today a copied file cannot be told apart from its source. Both will allocate statement 101 next, for different statements, and any later merge sees conflicts that are not real. So the first thing forks add is identity. A small <code>lineage</code> table, created by a format migration that touches no graph row, holds the file's UUID. In a fork it also holds the parent's UUID, the parent transaction it was forked at (<code>fork_t</code>), and the <em>high-water marks</em>: the highest statement, node and blank-node numbers the parent had allocated at that moment.</p>
 <p>Those marks are the key to everything that follows. In a fork, every id at or below the marks is the parent's own id, because the fork is a copy. Every id above them is new.</p>
 <h3>The fork itself</h3>
-<pre><code><span class="c"># proposed API, not released</span>
-info = db.fork("forks/plan-a.tm", label="plan-a", expires="7d")
-child = Db.open(info.path)</code></pre>
+<pre><code>info  = db.fork("forks/plan-a.db", label="plan-a", expires_in_ms=7 * 86_400_000)
+child = Database(info["path"])</code></pre>
 <p><code>Db::fork</code> takes the writer lock and makes the file durable: SQLite checkpoints its write-ahead log, and redb syncs any pending commits. It then clones the file with <code>clonefile</code> on macOS or a <code>FICLONE</code> reflink on Linux, so a large memory forks in milliseconds and shares disk blocks until the copies diverge. Where the file system cannot clone, it falls back to a full copy, unless you asked it not to. It then gives the clone a new UUID and its parent record.</p>
 <p>Finally the parent records the fork as history, with engine-owned statements nobody else may write:</p>
 <pre><code>(tx:41  sys:forkedTo   &lt;urn:tiramemsu:fork:6f1c…&gt;)
 (&lt;urn:tiramemsu:fork:6f1c…&gt;  sys:forkLabel    "plan-a")
 (&lt;urn:tiramemsu:fork:6f1c…&gt;  sys:forkExpires  "2026-12-11T…"^^xsd:dateTime)</code></pre>
-<p>Because lineage is made of statements, it shows up in <code>asOf</code>, in diffs and in SPARQL like everything else. Later events add <code>sys:mergedBack</code> and <code>sys:discarded</code>. <code>db.forks()</code> lists forks with a state (active, expired, merged or discarded). With the child open, it also reports how many transactions the child is <em>ahead</em> and the parent is <em>behind</em>.</p>
+<p>Because lineage is made of statements, it shows up in <code>asOf</code>, in diffs and in SPARQL like everything else. Later events add <code>sys:mergedBack</code> and <code>sys:discarded</code>. <code>db.forks()</code> lists forks with a state (active, expired, merged, rebased, pending or discarded). <code>db.fork_status(path)</code> reports how many transactions the child is <em>ahead</em> and the parent is <em>behind</em>.</p>
 <h3>Failure cases</h3>
 <ul>
   <li>A crash after the clone but before the parent records it leaves a child the parent does not list. Merge-back refuses it (<code>UnknownFork</code>).</li>
@@ -131,26 +130,27 @@ child = Db.open(info.path)</code></pre>
 <p>Before applying, merge-back tags the parent's previous transaction (<code>merge-back/plan-a/1</code> by default). A <code>revert_to</code> that tag undoes the merge. The mapped statements stay retracted, so merging the same child again does not quietly bring them back.</p>
 
 <h2 id="example">6. A worked example</h2>
-<p>Here is the whole flow with the Alice example. This is a sketch of the proposed API; the names may change during review.</p>
-<pre><code><span class="c"># parent, transaction 40: Alice is 30</span>
-info  = db.fork("forks/fix-ages.tm", label="fix-ages")
-child = Db.open(info.path)
+<p>The whole flow with the Alice example, run against the 0.14.0 package. <code>age</code> is single-valued (<code>sys:cardinality sys:one</code>); the parent starts with Alice aged 30 working at Acme.</p>
+<pre><code>info  = db.fork("forks/fix-ages.db", label="fix-ages")
+child = Database(info["path"])
+with child.transact() as tx:
+    tx.assert_(alice, age, 31)                         <span class="c"># child: 30 → 31</span>
+    tx.assert_(Stmt(job), checked_by, "agent")         <span class="c"># a note on inherited statement `job`</span>
+with db.transact() as tx:
+    tx.assert_(alice, age, 32)                         <span class="c"># parent, meanwhile: 30 → 32</span>
+    tx.retract(Stmt(job))                              <span class="c"># parent drops `job`</span>
 
-child.transact([assert_(alice, age, 31)])          <span class="c"># child: 30 → 31</span>
-child.transact([note(stmt_12, "checked by agent")]) <span class="c"># layer on inherited stmt 12</span>
-db.transact([assert_(alice, age, 32)])             <span class="c"># parent, meanwhile: 30 → 32</span>
-db.transact([retract(stmt_12)])                    <span class="c"># parent drops stmt 12</span>
+p = db.preview_merge_back(info["path"])
+<span class="c"># {'clean': False, 'insertedTotal': 2, 'cascadedTotal': 1, 'conflictsTotal': 1,</span>
+<span class="c">#  'reviewReasons': [{'kind': 'Conflict', 'count': 1}]}</span>
+<span class="c"># p['conflicts']: one CardinalityOne on v:age (31 against 32)</span>
+<span class="c"># the inserted note is cascaded: its base `job` is retracted in the parent</span>
 
-report = db.preview_merge_back(child)
-<span class="c"># inserted:   age 31 (new parent id), the note</span>
-<span class="c"># retracted:  age 30 (already retracted in the parent: no-op)</span>
-<span class="c"># cascaded:   the note (its base, stmt 12, is retracted in the parent)</span>
-<span class="c"># conflicts:  alice age 31 vs 32</span>
-<span class="c"># clean:      False</span>
-
-db.merge_back(child, on_conflict="prefer_child")
-<span class="c"># tags merge-back/fix-ages/1, retracts 32, inserts 31, keeps the note in history</span></code></pre>
-<p>The preview runs the real merge inside a transaction that is rolled back, the same way revert and bundle previews work. What it reports is exactly what the apply does, provided nothing commits in between.</p>
+p = db.preview_merge_back(info["path"], on_conflict="prefer_child")
+m = db.merge_back(info["path"], on_conflict="prefer_child", expect=p["digest"])
+<span class="c"># {'applied': True, 'mergeT': 4, 'tag': 'merge-back/fix-ages/4'}</span>
+db.now().triples(s=alice, p=age)                       <span class="c"># 31; 30 and 32 stay in history</span></code></pre>
+<p>The preview runs the real merge inside a transaction that is rolled back, the same way revert and bundle previews work. What it reports is exactly what the apply does, provided nothing commits in between, and <code>expect=</code> turns that proviso into a check: the digest covers the child's range, the options and the effects, so a changed file fails the merge with <code>PreviewStale</code> and nothing is written. A digest is bound to the options too: preview with the same <code>on_conflict</code> you will merge with.</p>
 
 <h2 id="rebase">7. Rebase: catching up with the parent</h2>
 <p>A fork that lives for days drifts. The parent keeps learning while the fork reasons over an older picture of the world. Without rebase, every disagreement waits until merge-back and lands in the parent, where a reviewer has to settle conflicts that the agent never saw while it worked. The only alternative is to fork again and lose the work.</p>
@@ -164,10 +164,12 @@ db.merge_back(child, on_conflict="prefer_child")
   <li>Replay the old fork's net change into the new fork, using exactly the merge-back rules: inherited ids by id, the fork's own statements re-minted and mapped, net change only, late arrivals cascaded, derivations reused. Merge-back and rebase are one replay function with two targets: the parent, or a fresh fork of it.</li>
   <li>Record <code>(&lt;new fork&gt; sys:rebasedFrom &lt;old fork&gt;)</code> in the parent. The old fork is listed as <code>rebased</code>, and merging it back fails with <code>ForkRebased</code>, so the same work cannot be merged twice.</li>
 </ol>
-<pre><code><span class="c"># proposed API, not released</span>
-report = db.preview_rebase(child)              <span class="c"># replays into a temporary fork, writes nothing</span>
-info   = db.rebase(child, "forks/fix-ages-2.tm")
-child2 = Db.open(info.path)                    <span class="c"># the old file is untouched</span></code></pre>
+<pre><code>pr = db.preview_rebase(old["path"])            <span class="c"># replays into a temporary fork, writes nothing</span>
+<span class="c"># {'insertedTotal': 1, 'conflictsTotal': 0}</span>
+rb = db.rebase(old["path"], "forks/t2-b.db")   <span class="c"># the old file is untouched</span>
+<span class="c"># {'applied': True, 'insertedTotal': 1, 'conflictsTotal': 0}</span>
+[(f["label"], f["state"]) for f in db.forks()]
+<span class="c"># [('t2', 'rebased'), ('t2', 'active')]: the label moved to the new file</span></code></pre>
 
 <h3>Conflicts land in the branch</h3>
 <p>In the Alice example, rebasing the fork gives a new fork in which 31 (the fork's value) and 32 (the parent's newer value) are both live, and the rebase report lists the conflict. The parent is unchanged. The agent, or a reviewer, settles it in the branch with an ordinary write. A later merge-back then carries one answer instead of a conflict. Because a rebase writes no belief into the parent, only lineage, an agent may rebase with the same permission it needs to fork. If the resolution retracts a parent fact, merge-back still sends it to review.</p>
@@ -193,21 +195,34 @@ child2 = Db.open(info.path)                    <span class="c"># the old file is
 
 <h2 id="sync">9. Sync: peers that keep exchanging</h2>
 <p>Some memories are not sandboxes. An agent on a laptop and the same agent on a server, or a team of agents, keep learning separately and keep exchanging. For them, re-minting ids is wrong. A statement cited as <code>stmt:42</code> in one file must mean the same statement in the other, and changes must be able to pass through a third peer.</p>
-<p>Sync uses the origin bits. A peer's local ids stay origin 0 on disk, and foreign statements are stored with their origin, rendered as <code>urn:tiramemsu:stmt:2.7</code>. Every IRI already cited keeps working. The data model is already a CRDT: content never changes, ids are never reused, and a retraction is set once. A sync merge is therefore the union of statements plus the earliest retraction of each, and the result does not depend on the order or number of merges.</p>
-<p>This revision changes three things in the earlier sync design:</p>
+<p>Sync is built on both backends (SQLite format 9, redb layout 4), and a SQLite file and a redb file exchange change sets freely. It uses the origin bits. A peer's local ids stay origin 0 on disk, and foreign statements are stored with their origin, rendered as <code>urn:tiramemsu:stmt:2.7</code>. Every IRI already cited keeps working. The data model is already a CRDT: content never changes, ids are never reused, and a retraction is set once. A sync merge is therefore the union of statements plus the earliest retraction of each, and the result does not depend on the order or number of merges.</p>
+<p>Three things changed from the first sync design while it was built:</p>
 <ul>
   <li><strong>Origins come from the parent.</strong> The first design had an operator assign numbers to files. That was wrong for forks: a fork's pre-fork statements would have been claimed under the fork's own origin, duplicating the shared history at the first sync. Now <code>make_peer</code> assigns a number from the parent, and records <em>inherited ranges</em>: ids up to the fork's high-water marks belong to the parent's origin, or through the parent's own ranges to an ancestor's. A fork that was squash-merged cannot later become a peer, and a peer is not squash-merged, so the two modes never mix ids.</li>
   <li><strong>Late arrivals converge.</strong> If peer C receives a retraction before a note on the retracted statement, and peer D receives them the other way round, both must end in the same state. The late-arrival rule above (insert, then cascade) gives that.</li>
   <li><strong>Convergence is stated honestly.</strong> A merge runs the receiving file's constraints at commit, and a merge they reject fails as a whole. Peers with the same constraints converge. Peers with different constraints can differ, and the preview shows the refusal before anything is written.</li>
 </ul>
+<pre><code>info = a.fork("b.db", label="laptop")
+a.make_peer("b.db")                       <span class="c"># {'origin': 2, 'new': True, 'uuid': …}: a root takes 1 first</span>
+cs = b.export_changes()                   <span class="c"># 'tiramemsu-changeset/1': statements, retractions, origins</span>
+a.preview_merge(cs)                       <span class="c"># {'wouldCommit': True, 'failure': None}</span>
+a.merge(cs)                               <span class="c"># {'inserted': ['urn:tiramemsu:stmt:2.4'], 'lateArrivals': [], …}</span>
+b.merge(a.export_changes(peer=uuid))      <span class="c"># the other direction; each side resumes where the last export ended</span></code></pre>
+<p>Both files then hold the same three statements about Alice. <code>max_retracts_local</code> refuses a merge that would retract statements the receiving file itself wrote, because a retraction cannot be taken back and one confused peer could otherwise erase a fleet's facts.</p>
 <p>Across origins, values that are meant to be single are a read policy, not a merge-time decision: picking a winner during the merge would make the order matter. Conflicts are listed with each value's origin, and a view can rank origins (<code>origin_precedence</code>) to show one value. Tags, transaction metadata and lineage are not exchanged. Equal derivations made independently by two peers both stay, because choosing which one survives would depend on what each peer had seen.</p>
 
 <h2 id="erasure">10. Erasure across forks</h2>
-<p>Erasure (crypto-shredding, planned) destroys a per-subject key so that a subject's sensitive values become unreadable while every row stays. A fork copies the parent's keys. Destroying the key in the parent therefore leaves a readable copy in every fork made before the erasure. We cannot fix that inside one file, so the design makes it visible:</p>
+<p>Erasure (crypto-shredding) destroys a per-subject key so that a subject's sensitive values become unreadable while every row stays. A fork copies the parent's keys. Destroying the key in the parent therefore leaves a readable copy in every fork made before the erasure. We cannot fix that inside one file, so the built design makes it visible:</p>
+<pre><code>f = db.fork("analysis.db", label="analysis")
+with db.transact() as tx:
+    tx.erase_subject(alice)                            <span class="c"># report lists `analysis` in forks_holding_key</span>
+db.now().triples(s=alice, p=email)                     <span class="c"># [sys:Erased]</span>
+Database(f["path"]).now().triples(s=alice, p=email)    <span class="c"># ['a@x.org']: the fork still holds the key</span></code></pre>
 <ul>
-  <li><code>erase_subject</code> reports every live fork that still holds the subject's key, so the operator can erase in each fork or discard it.</li>
-  <li>Merge-back re-seals the child's new sensitive values under the parent's key. An erasure done in the child reaches the parent only when you ask for it explicitly.</li>
+  <li><code>erase_subject</code> reports every live fork that still holds the subject's key (<code>forks_holding_key</code>), and <code>tm erase --with-forks DIR</code> erases in every fork it can open and fails naming the ones it could not.</li>
+  <li>Merge-back re-seals the child's new sensitive values under the parent's key and leaves out one the child already erased. An erasure done in the child is reported (<code>erased_in_child</code>) and reaches the parent only with <code>propagate_erasure</code>, never through MCP.</li>
   <li>Sealed values compare by their stored ciphertext. An erased copy and an intact copy of the same inherited statement are therefore the same content, not a conflict.</li>
+  <li>On redb the file is compacted after an erase, because the copy-on-write file would otherwise keep the old key in a stale page.</li>
 </ul>
 
 <h2 id="rejected">11. What we rejected</h2>
@@ -221,18 +236,18 @@ child2 = Db.open(info.path)                    <span class="c"># the old file is
   <li><strong>Adopting an unmanaged copy as a fork.</strong> We would have to guess where the two files diverged. They are refused instead.</li>
 </ul>
 
-<h2 id="open">12. Open questions</h2>
-<p>These are the decisions we would most like outside opinions on before writing code:</p>
+<h2 id="open">12. The open questions, as they were settled</h2>
+<p>The review asked seven questions before code. This is what the built version does:</p>
 <ol>
-  <li><strong>How strict is "clean"?</strong> Today, any retraction of a parent statement sends a merge to review. That includes an agent correcting a value it was explicitly asked to correct. Should a policy allow a bounded number of such retractions, or only for certain predicates?</li>
-  <li><strong>Child tags.</strong> Drop them (current design), or bring them back with a prefix such as <code>plan-a/baseline</code>?</li>
-  <li><strong>Tags across a rebase.</strong> Should rebase re-create the old fork's live tags in the new fork with a prefix (<code>rebased/&lt;name&gt;</code>), so a fork keeps its named moments, or is the old file enough?</li>
-  <li><strong>Old forks after rebase.</strong> Delete the old fork automatically once the rebased fork is merged back, or always leave that to an explicit discard?</li>
-  <li><strong>Conflicts as records.</strong> Should <code>KeepBoth</code> conflicts also be written as review statements, so a later reviewer finds them without the merge report?</li>
-  <li><strong>Discarding forks with unmerged work.</strong> Should deleting such a fork require <code>force</code>?</li>
-  <li><strong>Sync reads.</strong> Should <code>origin_precedence</code> also resolve unique values, by hiding lower-ranked subjects that hold the same value?</li>
+  <li><strong>How strict is "clean"?</strong> Strict by default, with a policy dial: <code>max_corrections</code> (default 0) lets a consolidation agent correct a bounded number of inherited values by supersede or cardinality replacement, and the policy can scope a merge to graphs or predicates and cap how far behind a fork may be.</li>
+  <li><strong>Child tags.</strong> Dropped. Tags and child transaction metadata stay home; the parent keeps, per merged statement, the child's UUID, transaction and instant in <code>merge_source</code>, queryable as <code>tm:mergedFrom</code>.</li>
+  <li><strong>Tags across a rebase.</strong> They do not move. The report lists them and the old fork keeps them until it is discarded.</li>
+  <li><strong>Old forks after rebase.</strong> The old file is never written and never deleted automatically: it is listed as <code>rebased</code> and merging it fails with <code>ForkRebased</code>. Removing it is an explicit discard or <code>tm prune-forks</code>.</li>
+  <li><strong>Conflicts as records.</strong> A <code>KeepBoth</code> conflict is reported by the preview and the merge. A merge that needs review is recorded as a request in the parent's lineage, with the preview digest, so the reviewer finds it with <code>merge_requests()</code> without the original report.</li>
+  <li><strong>Discarding forks with unmerged work.</strong> It requires <code>force</code>; without it the call fails with <code>ForkHasUnmergedWork</code>.</li>
+  <li><strong>Sync reads.</strong> <code>origin_precedence</code> hides lower-ranked <code>sys:one</code> values on live views. Unique values across origins are reported as conflicts with <code>cross_origin</code> set, not hidden.</li>
 </ol>
-<p>The specifications are in the repository: <a href="https://github.com/Volland/tiramemsu/tree/main/openspec/changes/archive/2026-12-07-add-memory-fork"><code>add-memory-fork</code></a>, <a href="https://github.com/Volland/tiramemsu/tree/main/openspec/changes/add-memory-merge-back"><code>add-memory-merge-back</code></a>, <a href="https://github.com/Volland/tiramemsu/tree/main/openspec/changes/archive/2026-12-06-add-memory-rebase"><code>add-memory-rebase</code></a> and <a href="https://github.com/Volland/tiramemsu/tree/main/openspec/changes/add-memory-merge"><code>add-memory-merge</code></a>, each with a proposal, a design, requirements with scenarios, and tasks. The decisions and their reasons are D61–D77 in <a href="https://github.com/Volland/tiramemsu/blob/main/lat.md/branching.md"><code>lat.md/branching.md</code></a>. Comments are welcome as <a href="https://github.com/Volland/tiramemsu/issues">GitHub issues</a>, or on Bluesky and Mastodon below.</p>
+<p>The specifications are in the repository: <a href="https://github.com/Volland/tiramemsu/tree/main/openspec/changes/archive/2026-12-07-add-memory-fork"><code>add-memory-fork</code></a>, <a href="https://github.com/Volland/tiramemsu/tree/main/openspec/changes/archive/2026-12-11-add-memory-merge-back"><code>add-memory-merge-back</code></a>, <a href="https://github.com/Volland/tiramemsu/tree/main/openspec/changes/archive/2026-12-06-add-memory-rebase"><code>add-memory-rebase</code></a> and <a href="https://github.com/Volland/tiramemsu/tree/main/openspec/changes/archive/2026-12-11-add-memory-merge"><code>add-memory-merge</code></a>, each with a proposal, a design, requirements with scenarios, and tasks. The decisions and their reasons are D61–D88 in <a href="https://github.com/Volland/tiramemsu/blob/main/lat.md/branching.md"><code>lat.md/branching.md</code></a>. Comments are welcome as <a href="https://github.com/Volland/tiramemsu/issues">GitHub issues</a>, or on Bluesky and Mastodon below.</p>
 
 <p><a href="how-checkpoints-work.html">Background: how checkpoints work →</a></p>
 </article>
