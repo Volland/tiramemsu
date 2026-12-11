@@ -194,6 +194,7 @@ pub fn inspect(
             let authors = tx_meta(ev.author)?;
             let sources = tx_meta(sys_source)?;
             let evidence = ConflictEvidence {
+                origin: 0,
                 eid: r.eid,
                 valid: r.valid,
                 t_add: r.t_add,

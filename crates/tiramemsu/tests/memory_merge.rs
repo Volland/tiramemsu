@@ -570,3 +570,369 @@ fn metadata_can_be_withheld() {
         .clone();
     assert!(rows.is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// Convergence
+
+/// A tiny deterministic generator, so a failing seed replays.
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+/// The (canonical id, predicate, object, retracted) set of a file, read from a full export.
+fn canonical_set(db: &Db) -> Vec<(String, String, String, bool)> {
+    let cs = export(db, 0);
+    let retracted: std::collections::HashSet<CanonId> = cs.retractions.iter().map(|r| r.id).collect();
+    let show = |t: &CTerm| match t {
+        CTerm::Value(v) => v.lexical(),
+        CTerm::Stmt(c) => format!("stmt:{c}"),
+        CTerm::Node(c) => format!("node:{c}"),
+        CTerm::BNode(c) => format!("bnode:{c}"),
+        CTerm::Tx(c) => format!("tx:{c}"),
+    };
+    let mut out: Vec<_> = cs
+        .statements
+        .iter()
+        .filter(|s| !matches!(s.s, CTerm::Tx(_)))
+        .map(|s| (s.id.to_string(), format!("{}|{}", show(&s.s), s.p.lexical()), show(&s.o), retracted.contains(&s.id)))
+        .collect();
+    out.sort();
+    out
+}
+
+fn live_statements(db: &Db) -> Vec<Eid> {
+    let view = db.now();
+    view.triples(None, None, None)
+        .unwrap()
+        .into_iter()
+        .filter(|t| view.decode(t.p).unwrap().lexical().starts_with("urn:tiramemsu:v:"))
+        .map(|t| t.eid)
+        .collect()
+}
+
+// @tg: verifies:: [[openspec:memory-merge#Merge is union with earliest retraction#Order does not matter]]
+#[test]
+fn four_files_converge_over_random_writes_retractions_layers_and_merges() {
+    for seed in 1..=24u64 {
+        let f = fleet();
+        let dir = tempfile::tempdir().unwrap();
+        let d = open(dir.path(), "d.db"); // an unrelated file with its own number
+        d.set_origin(9).unwrap();
+        let files = [&f.p, &f.a, &f.b, &d];
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut fresh = 0;
+        for _ in 0..40 {
+            match rng.below(10) {
+                0..=3 => {
+                    let db = files[rng.below(4)];
+                    fresh += 1;
+                    assert_one(db, &format!("s{}", rng.below(4)), "p", &format!("o{fresh}"));
+                }
+                4 => {
+                    let db = files[rng.below(4)];
+                    let live = live_statements(db);
+                    if !live.is_empty() {
+                        let e = live[rng.below(live.len())];
+                        db.transact(TxOptions::default(), |tx| tx.retract(e).map(|_| ())).unwrap();
+                    }
+                }
+                5 => {
+                    // a layer on a live statement
+                    let db = files[rng.below(4)];
+                    let live = live_statements(db);
+                    if !live.is_empty() {
+                        let e = live[rng.below(live.len())];
+                        fresh += 1;
+                        db.transact(TxOptions::default(), |tx| {
+                            tx.assert(e, v("note"), Value::str(&format!("n{fresh}")), Valid::ALWAYS).map(|_| ())
+                        })
+                        .unwrap();
+                    }
+                }
+                _ => {
+                    let (i, j) = (rng.below(4), rng.below(4));
+                    if i != j {
+                        // a failed merge (a conflict between unrelated files) must leave nothing
+                        let cs = export(files[i], 0);
+                        let before = canonical_set(files[j]);
+                        if files[j].merge(&cs, &MergeOptions::default()).is_err() {
+                            assert_eq!(canonical_set(files[j]), before, "seed {seed}");
+                        }
+                    }
+                }
+            }
+        }
+        // a full mesh, twice, brings everything everywhere
+        for _ in 0..2 {
+            for i in 0..4 {
+                for j in 0..4 {
+                    if i != j {
+                        files[j].merge(&export(files[i], 0), &MergeOptions::default()).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+                    }
+                }
+            }
+        }
+        let want = canonical_set(&f.p);
+        for (k, db) in files.iter().enumerate() {
+            assert_eq!(canonical_set(db), want, "seed {seed}, file {k}");
+        }
+        // merging again changes nothing
+        let again = f.a.merge(&export(&f.p, 0), &MergeOptions::default()).unwrap();
+        assert!(again.inserted.is_empty() && again.retracted.is_empty(), "seed {seed}");
+    }
+}
+
+// @tg: verifies:: [[openspec:memory-merge#Merge is union with earliest retraction#Order does not matter]]
+#[test]
+fn a_locally_retracted_statement_stays_retracted_when_the_change_set_has_it_live() {
+    let f = fleet();
+    let e = assert_one(&f.a, "x", "p", "o");
+    let cs = export(&f.a, 0);
+    let merged = f.p.merge(&cs, &MergeOptions::default()).unwrap().inserted;
+    let mine = *merged.iter().find(|m| m.oid().counter() == Some(e.n())).unwrap();
+    f.p.transact(TxOptions::default(), |tx| tx.retract(mine).map(|_| ())).unwrap();
+    // merging the same (live) change set again leaves the retraction in place
+    let r = f.p.merge(&cs, &MergeOptions::default()).unwrap();
+    assert!(r.inserted.is_empty() && r.retracted.is_empty());
+    assert!(f.p.now().triples(None, None, None).unwrap().iter().all(|t| t.eid != mine));
+}
+
+// @tg: verifies:: [[openspec:memory-merge#Origin registry#Duplicate number]]
+#[test]
+fn merge_refuses_a_copy_a_numberless_file_and_a_claim_on_its_own_number() {
+    let f = fleet();
+    assert_one(&f.a, "x", "p", "o");
+    let cs = export(&f.a, 0);
+    // a file cannot merge its own change set (same identity)
+    assert!(matches!(f.a.merge(&cs, &MergeOptions::default()), Err(Error::SameIdentity { .. })));
+    // a numberless file can neither merge nor export
+    let dir = tempfile::tempdir().unwrap();
+    let plain = open(dir.path(), "plain.db");
+    assert!(matches!(plain.merge(&cs, &MergeOptions::default()), Err(Error::OriginUnset)));
+    assert!(matches!(plain.export_changes(0, &ExportOptions::default()), Err(Error::OriginUnset)));
+    // the change set of an unregistered source must register itself
+    let mut forged = cs.clone();
+    forged.origins.retain(|o| o.n != forged.origin);
+    assert!(matches!(f.p.merge(&forged, &MergeOptions::default()), Err(Error::OriginConflict { .. })));
+}
+
+fn one_schema_fleet() -> Fleet {
+    let dir = tempfile::tempdir().unwrap();
+    let p = open(dir.path(), "p.db");
+    p.transact(TxOptions::default(), |tx| {
+        tx.assert(
+            v("age"),
+            Value::iri("urn:tiramemsu:sys:cardinality"),
+            Value::iri("urn:tiramemsu:sys:one"),
+            Valid::ALWAYS,
+        )
+        .map(|_| ())
+    })
+    .unwrap();
+    let a = fork(&p, dir.path(), "a.db");
+    let b = fork(&p, dir.path(), "b.db");
+    p.make_peer(&a).unwrap();
+    p.make_peer(&b).unwrap();
+    Fleet { _dir: dir, p, a, b }
+}
+
+fn age(db: &Db, n: i64) -> Eid {
+    let mut eid = None;
+    db.transact(TxOptions::default(), |tx| {
+        eid = Some(tx.assert(v("alice"), v("age"), Value::Int(n), Valid::ALWAYS)?.eid());
+        Ok(())
+    })
+    .unwrap();
+    eid.unwrap()
+}
+
+// @tg: verifies:: [[openspec:memory-merge#Cross-origin cardinality as read policies#Conflict after merge]]
+#[test]
+fn a_cross_origin_sys_one_violation_is_listed_as_a_conflict_with_origins() {
+    let f = one_schema_fleet();
+    age(&f.a, 30);
+    age(&f.b, 31);
+    f.a.merge(&export(&f.b, 0), &MergeOptions::default()).unwrap();
+    let live = |db: &Db| {
+        let view = db.now();
+        view.triples(None, None, None)
+            .unwrap()
+            .iter()
+            .filter(|t| view.decode(t.p).unwrap() == v("age"))
+            .count()
+    };
+    assert_eq!(live(&f.a), 2, "a merge applies no cardinality across origins");
+    let all = f.a.now().conflicts(&ConflictQuery::default()).unwrap();
+    assert_eq!(all.len(), 1);
+    let origins: std::collections::BTreeSet<u16> = all[0]
+        .values
+        .iter()
+        .flat_map(|x| x.statements.iter().map(|s| s.origin))
+        .collect();
+    assert_eq!(origins, [2u16, 3].into_iter().collect());
+    let only_cross = f.a.now().conflicts(&ConflictQuery { cross_origin: true, ..Default::default() }).unwrap();
+    assert_eq!(only_cross.len(), 1);
+    // a conflict within one file is not cross-origin
+    age(&f.p, 1);
+    age(&f.p, 2);
+    let none = f.p.now().conflicts(&ConflictQuery { cross_origin: true, ..Default::default() }).unwrap();
+    assert!(none.is_empty(), "{none:?}");
+}
+
+// @tg: verifies:: [[openspec:memory-merge#Cross-origin cardinality as read policies#Local write resolves and syncs]]
+#[test]
+fn a_local_sys_one_write_retracts_foreign_values_and_the_retraction_syncs() {
+    let f = one_schema_fleet();
+    age(&f.a, 30);
+    age(&f.b, 31);
+    f.a.merge(&export(&f.b, 0), &MergeOptions::default()).unwrap();
+    let mark = f.a.last_t().unwrap();
+    age(&f.a, 32);
+    let live = |db: &Db| -> Vec<Value> {
+        let view = db.now();
+        view.triples(None, None, None)
+            .unwrap()
+            .iter()
+            .filter(|t| view.decode(t.p).unwrap() == v("age"))
+            .map(|t| view.decode(t.o).unwrap())
+            .collect()
+    };
+    assert_eq!(live(&f.a), vec![Value::Int(32)]);
+    f.b.merge(&export(&f.a, mark), &MergeOptions::default()).unwrap();
+    let mut b = live(&f.b);
+    b.sort_by_key(|x| x.lexical());
+    assert_eq!(b, vec![Value::Int(32)]);
+}
+
+// @tg: verifies:: [[openspec:memory-merge#Merge is union with earliest retraction#Order does not matter]]
+#[test]
+fn reference_cycles_merge() {
+    let f = fleet();
+    let me = f.p.origin().unwrap();
+    let _ = me;
+    // two statements that annotate each other: only a hand-made change set can say so
+    let a = CanonId { origin: 2, counter: 900 };
+    let b = CanonId { origin: 2, counter: 901 };
+    let mut cs = export(&f.a, 0);
+    cs.statements.push(ChangeStatement {
+        id: a,
+        s: CTerm::Stmt(b),
+        p: v("note"),
+        o: CTerm::Value(Value::str("a")),
+        valid: Valid::ALWAYS,
+        origin_t: 1,
+        origin_instant: 0,
+    });
+    cs.statements.push(ChangeStatement {
+        id: b,
+        s: CTerm::Stmt(a),
+        p: v("note"),
+        o: CTerm::Value(Value::str("b")),
+        valid: Valid::ALWAYS,
+        origin_t: 1,
+        origin_instant: 0,
+    });
+    let r = f.p.merge(&cs, &MergeOptions::default()).unwrap();
+    assert_eq!(r.inserted.len(), 2);
+    // and the same change set again changes nothing
+    assert!(f.p.merge(&cs, &MergeOptions::default()).unwrap().inserted.is_empty());
+}
+
+// @tg: verifies:: [[openspec:memory-merge#Bookkeeping and derivations in sync#Independent derivations]]
+#[test]
+fn independent_derivations_both_stay_and_fall_with_their_support() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = open(dir.path(), "p.db");
+    let support = assert_one(&p, "alice", "worksAt", "acme");
+    let a = fork(&p, dir.path(), "a.db");
+    let b = fork(&p, dir.path(), "b.db");
+    p.make_peer(&a).unwrap();
+    p.make_peer(&b).unwrap();
+    for db in [&a, &b] {
+        db.transact(TxOptions::default(), |tx| {
+            tx.derive(v("alice"), v("risk"), Value::str("high"), Valid::ALWAYS, &[support]).map(|_| ())
+        })
+        .unwrap();
+    }
+    a.merge(&export(&b, 0), &MergeOptions::default()).unwrap();
+    b.merge(&export(&a, 0), &MergeOptions::default()).unwrap();
+    let risks = |db: &Db| {
+        let view = db.now();
+        view.triples(None, None, None)
+            .unwrap()
+            .iter()
+            .filter(|t| view.decode(t.p).unwrap() == v("risk"))
+            .count()
+    };
+    assert_eq!((risks(&a), risks(&b)), (2, 2), "both derivations stay in both files");
+    // retracting the support retracts both
+    let since = a.last_t().unwrap();
+    a.transact(TxOptions::default(), |tx| tx.retract(support).map(|_| ())).unwrap();
+    assert_eq!(risks(&a), 0);
+    b.merge(&export(&a, since), &MergeOptions::default()).unwrap();
+    assert_eq!(risks(&b), 0);
+}
+
+// @tg: verifies:: [[openspec:memory-merge#Incremental change sets#Filter keeps closures]]
+#[test]
+fn a_filtered_export_still_carries_what_a_selected_statement_references() {
+    let f = fleet();
+    let base = assert_one(&f.a, "x", "p", "o");
+    // a layer on the base in another predicate: the filter selects only the layer
+    let mark = f.a.last_t().unwrap();
+    f.a.transact(TxOptions::default(), |tx| {
+        tx.assert(base, v("note"), Value::str("n"), Valid::ALWAYS).map(|_| ())
+    })
+    .unwrap();
+    let cs = f
+        .a
+        .export_changes(
+            mark,
+            &ExportOptions {
+                filter: Some(ExportFilter { predicates: vec!["urn:tiramemsu:v:note".into()], graphs: vec![] }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(cs.statements.iter().any(|s| s.id.counter == base.n()), "the referenced base travels");
+    // so the receiver can merge it, even though it never saw the base
+    let r = f.p.merge(&cs, &MergeOptions::default()).unwrap();
+    assert!(r.inserted.len() >= 2);
+}
+
+// @tg: verifies:: [[openspec:memory-merge#Merge preview#Constraint refuses a merge]]
+#[cfg(feature = "datalog")]
+#[test]
+fn a_constraint_refuses_a_merge_and_the_cursor_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = open(dir.path(), "p.db");
+    p.transact(TxOptions::default(), |tx| {
+        tx.store_program(v("policies"), "constraint one_ceo error :- v:role(X, v:CEO), v:role(Y, v:CEO), X != Y.\n")?;
+        tx.enforce(v("policies"), true)?;
+        Ok(())
+    })
+    .unwrap();
+    let a = fork(&p, dir.path(), "a.db");
+    let b = fork(&p, dir.path(), "b.db");
+    p.make_peer(&a).unwrap();
+    p.make_peer(&b).unwrap();
+    assert_one(&a, "x", "role", "CEO");
+    assert_one(&b, "y", "role", "CEO");
+    let cs = export(&b, 0);
+    let before = content(&a);
+    let pv = a.preview_merge(&cs, &MergeOptions::default()).unwrap();
+    assert!(!pv.would_commit(), "the preview reports the violation");
+    let err = a.merge(&cs, &MergeOptions::default()).unwrap_err();
+    assert!(matches!(err, Error::ConstraintViolated { .. }), "{err}");
+    assert_eq!(content(&a), before);
+    assert!(a.sync_peers().unwrap().is_empty(), "the cursor did not move");
+}

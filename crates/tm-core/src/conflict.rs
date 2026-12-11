@@ -44,6 +44,9 @@ pub struct ConflictQuery {
     /// The predicate whose objects on a statement are its source layer. `None` =
     /// [`DEFAULT_SOURCE`].
     pub source: Option<ObjectId>,
+    /// Only conflicts whose statements come from at least two origins (a peer sync
+    /// merged one side of the disagreement; OpenSpec change `add-memory-merge`).
+    pub cross_origin: bool,
 }
 
 /// The attributed evidence of one statement taking part in a conflict, read in
@@ -53,6 +56,9 @@ pub struct ConflictQuery {
 pub struct ConflictEvidence {
     /// The statement.
     pub eid: Eid,
+    /// The origin number of the file that allocated it: its canonical origin
+    /// (0 in a file that is not a peer).
+    pub origin: u16,
     /// Its valid interval, `[from, to)`.
     pub valid: Valid,
     /// The transaction that asserted it.
@@ -232,6 +238,20 @@ pub fn inspect(
         return Ok(Vec::new());
     }
     let ev = EvidenceReader::new(exec, spec, q.confidence)?;
+    let origins = crate::sync::OriginContext::new(
+        crate::sync::own_origin(exec)?,
+        &crate::sync::origins(exec)?,
+        &crate::sync::ranges(exec)?,
+    );
+    let origin_of = |eid: Eid| -> u16 {
+        let id = eid.oid();
+        match id.origin() {
+            Some(o) if o != 0 => o,
+            _ => origins
+                .canonical(crate::sync::IdKind::Stmt, id.counter().unwrap_or(0))
+                .0,
+        }
+    };
     let source_layer = match q.source {
         Some(p) => Some(p),
         None => TermReader::encode(exec, &Value::iri(DEFAULT_SOURCE))?,
@@ -301,6 +321,7 @@ pub fn inspect(
             let sources = tx_meta(sys_source)?;
             let evidence = ConflictEvidence {
                 eid: r.eid,
+                origin: origin_of(r.eid),
                 valid: r.valid,
                 t_add: r.t_add,
                 added_at: r.added_at,
@@ -325,6 +346,15 @@ pub fn inspect(
             (Some(c), Some(m)) => ev.objects(exec, p, c)?.contains(&m),
             _ => false,
         };
+        if q.cross_origin {
+            let distinct: BTreeSet<u16> = values
+                .iter()
+                .flat_map(|v| v.statements.iter().map(|s| s.origin))
+                .collect();
+            if distinct.len() < 2 {
+                continue;
+            }
+        }
         if budget::active() {
             let n: usize = values.iter().map(|v| v.statements.len()).sum();
             budget::charge_rows(1)?;
