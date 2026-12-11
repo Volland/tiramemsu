@@ -561,6 +561,32 @@ class TxBuilder:
         self._ops.append({"op": "importBundle", "bundle": bundle, "as": name})
         return Ref(name)
 
+    def import_signed_bundle(
+        self,
+        signed: Dict[str, Any],
+        *,
+        trusted_keys: Optional[List[str]] = None,
+        require_signature: bool = False,
+        confirm_existing: bool = False,
+    ) -> Ref:
+        """Import a signed bundle (:meth:`Database.sign_bundle`).
+
+        The signature and *trusted_keys* (base64url public keys) are checked before the
+        transaction takes the writer; the signer's key id is recorded as the transaction's
+        ``sys:source``. With *confirm_existing*, statements already in the memory are
+        confirmed too.
+        """
+        name = self._fresh()
+        op: Dict[str, Any] = {"op": "importBundle", "signed": signed, "as": name}
+        if trusted_keys:
+            op["trustedKeys"] = trusted_keys
+        if require_signature:
+            op["requireSignature"] = True
+        if confirm_existing:
+            op["confirmExisting"] = True
+        self._ops.append(op)
+        return Ref(name)
+
     def tag(self, name: str, at: Any = None) -> None:
         """Tag transaction *at* (a number, ``"now"`` or a tag; default the last
         committed one) with *name*. Names are unique among live tags; the op's
@@ -2170,6 +2196,41 @@ class Database:
         return bundle_preview_from_json(
             json.loads(_call(self._native, "previewBundle", json.dumps(args)))
         )
+
+    def sign_bundle(self, bundle: Dict[str, Any], secret_key: str, signed_at: int) -> Dict[str, Any]:
+        """Sign *bundle* with a 32-byte Ed25519 seed (*secret_key*, base64url) at *signed_at*
+        (epoch ms). The key never enters the database."""
+        args = {"bundle": bundle, "secretKey": secret_key, "signedAt": signed_at}
+        return json.loads(_call(self._native, "signBundle", json.dumps(args)))
+
+    def verify_bundle(
+        self,
+        signed: Dict[str, Any],
+        *,
+        trusted_keys: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """Check a signed bundle: ``{"valid", "keyId", "signedAt", "error"}``. A bad
+        signature is reported in ``error``, not raised."""
+        args: Dict[str, Any] = {"signed": signed}
+        if trusted_keys:
+            args["trustedKeys"] = trusted_keys
+        return json.loads(_call(self._native, "verifyBundle", json.dumps(args)))
+
+    def preview_signed_bundle(
+        self,
+        signed: Dict[str, Any],
+        *,
+        trusted_keys: Optional[List[str]] = None,
+        require_signature: bool = False,
+    ) -> Dict[str, Any]:
+        """:meth:`preview_bundle` of a signed bundle, verified first; the result has the
+        signer's key id under ``signer``."""
+        args: Dict[str, Any] = {"signed": signed}
+        if trusted_keys:
+            args["trustedKeys"] = trusted_keys
+        if require_signature:
+            args["requireSignature"] = True
+        return json.loads(_call(self._native, "previewBundle", json.dumps(args)))
 
     def reason(self, rules: Optional[str] = None, **kwargs: Any) -> Dict[str, Any]:
         """:meth:`View.reason` on the live database (:meth:`now`)."""

@@ -53,6 +53,8 @@ mod pool;
 mod rebase;
 mod review;
 mod sealing;
+#[cfg(feature = "signing")]
+mod signing;
 mod sync;
 #[cfg(all(feature = "sparql", feature = "cypher"))]
 mod saved;
@@ -63,6 +65,10 @@ mod view;
 pub use backend::{Backend, Durability};
 pub use changeset::{ChangeSetFormat, CHANGESET_FORMAT};
 pub use sealing::SealKeyInfo;
+#[cfg(feature = "signing")]
+pub use signing::{SignedBundle, SignedImport, TrustPolicy, SIGNED_BUNDLE_FORMAT};
+#[cfg(feature = "signing")]
+pub use ed25519_dalek::{SigningKey, VerifyingKey};
 pub use sync::{MergePreview, PeerAssignment, SyncPeer};
 pub use tm_core::merge::{
     CTerm, CanonId, ChangeRetraction, ChangeSet, ChangeStatement, ExportFilter, ExportOptions,

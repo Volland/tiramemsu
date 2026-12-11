@@ -1200,3 +1200,38 @@ describe("forks, merge-back and rebase", () => {
     } finally { cleanup(dir); }
   });
 });
+
+describe("signed bundles", () => {
+  // the signature below was made by the Rust facade; every binding must reproduce it
+  const bundle = {"format":"tiramemsu-bundle/1","root":0,"statements":[{"id":0,"s":{"iri":"urn:tiramemsu:v:a"},"p":"urn:tiramemsu:v:p","o":{"iri":"urn:tiramemsu:v:b"}}]};
+  const seed = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
+
+  it("signs deterministically, verifies, and refuses a change", () => {
+    const { db, dir } = tempDb();
+    try {
+      const signed = db.signBundle(bundle, seed, 1700000000000) as any;
+      expect(signed.signature.sig).toBe("b100GgJg9tduXkWSxeda5Snc-TjAyZ8-qrlKFbcPSGFA7kaUBDZHHifJMRwPbOGgP8weOdIixzzSop-NuhU8DA");
+      expect(signed.signature.publicKey).toBe("iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w");
+      expect(db.verifyBundle(signed).valid).toBe(true);
+      const forged = JSON.parse(JSON.stringify(signed));
+      forged.signature.signedAt += 1;
+      const bad = db.verifyBundle(forged);
+      expect(bad.valid).toBe(false);
+      expect(bad.error!.code).toBe("SignatureInvalid");
+      expect(db.verifyBundle(signed, { trustedKeys: ["iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"] }).valid).toBe(true);
+    } finally { cleanup(dir); }
+  });
+
+  it("imports under a trust policy and records the signer", () => {
+    const a = tempDb(); const b = tempDb();
+    try {
+      const signed = a.db.signBundle(bundle, seed, 1) as any;
+      expect(() => b.db.transact((tx) => { tx.importSignedBundle(signed, { trustedKeys: [signed.signature.publicKey.replace(/^./, "Z")] }); })).toThrow();
+      const p = b.db.previewSignedBundle(signed, { trustedKeys: ["iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"] });
+      expect(p.wouldCommit).toBe(true);
+      expect(p.signer).toBe(signed.signature.keyId);
+      const r = b.db.transact((tx) => { tx.importSignedBundle(signed, { requireSignature: true }); });
+      expect(r.asserted.length).toBeGreaterThanOrEqual(1);
+    } finally { cleanup(a.dir); cleanup(b.dir); }
+  });
+});

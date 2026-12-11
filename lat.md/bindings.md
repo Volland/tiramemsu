@@ -118,6 +118,8 @@ The read `conflicts` ([[query#Conflict Inspection]]) and the dry run `previewBun
 
 `previewBundle` takes `bundle` and `budget` and returns `{"wouldCommit", "failure", "root", "statements", "report", "burned": {"statements", "nodes", "blankNodes", "terms"}, "scope": {"basis", "t", "instant", "reserved": false}}` ([[bindings/json/src/tx.rs#preview_bundle]]); `failure` is the schema error object, and then `root`, `statements` and `report` are `null`. Applying is the `importBundle` op of `transact`. Node exposes `View.conflicts(opts)` and `Database.previewBundle(bundle, budget)`; Python `View.conflicts(s=, p=, limit=, confidence=, source=)` and `Database.preview_bundle(bundle, budget=)`, returning `Conflict` and `BundlePreview` dataclasses.
 
+Signed bundles ([[data-model#Fact Bundles#Bundle Formats]], bridge feature `signing`, [[bindings/json/src/signing.rs]]): the reads `signBundle` (`bundle`, `secretKey` as 32 base64url bytes, `signedAt`) and `verifyBundle` (`signed`, `trustedKeys`; a bad signature is reported in `error`, not thrown), and the fields `signed`, `trustedKeys`, `requireSignature` and `confirmExisting` on the `importBundle` op and `previewBundle` (whose result then has `signer`). The policy is checked before the transaction opens. Without the feature they fail with `Unsupported`; Node, Python and the MCP server build with it.
+
 ### Checkpoints
 
 The checkpoint calls of [[time-model#Checkpoints]], in [[bindings/json/src/checkpoint.rs]]. A moment (`ref`, `from`, `to`, `target`, `at`) is a transaction number, `"now"` or a tag name.

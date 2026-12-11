@@ -2048,3 +2048,64 @@ fn no_erase_tool_is_offered_and_an_erased_value_reads_as_the_marker() {
     let text = r.expect("the query tool runs");
     assert!(text.contains("urn:tiramemsu:sys:Erased") && !text.contains("a@x.org"), "{text}");
 }
+
+fn b64url(bytes: &[u8]) -> String {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    for c in bytes.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..=c.len() {
+            out.push(A[((n >> (18 - 6 * i)) & 63) as usize] as char);
+        }
+    }
+    out
+}
+
+// add-signed-bundles "Trust policy": the server's flags decide, the agent cannot relax them
+// @tg: verifies:: [[openspec:signed-bundles#Import under a trust policy]] {level: integration}
+#[test]
+fn the_server_applies_its_trust_policy_to_bundles() {
+    use tiramemsu::{Bundle, BundleFormat, SignedBundle, SigningKey};
+    let dir = tempfile::tempdir().unwrap();
+    let source = open(&dir);
+    source
+        .call_tool("assert", &json!({ "s": v("alice"), "p": v("worksAt"), "o": v("acme") }))
+        .unwrap();
+    let exported = source
+        .call_tool("export_bundle", &json!({ "eid": 1 }))
+        .unwrap()["bundle"]
+        .clone();
+    let bundle = Bundle::from_json(&exported).unwrap();
+    let good = SigningKey::from_bytes(&[1u8; 32]);
+    let other = SigningKey::from_bytes(&[2u8; 32]);
+    let sign = |k: &SigningKey| SignedBundle::sign(&bundle, k, 7).unwrap().to_json();
+
+    let dir2 = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir2);
+    cfg.trusted_keys = vec![b64url(&good.verifying_key().to_bytes())];
+    cfg.require_signed_bundles = true;
+    let mut strict = Server::open(cfg).unwrap();
+    let before = counters(&strict);
+    for (bundle, code) in [
+        (exported.clone(), "SignatureRequired"),
+        (sign(&other), "UntrustedSigner"),
+    ] {
+        let r = rpc_call(&mut strict, "import_bundle", json!({ "bundle": bundle.clone() }));
+        assert_eq!(tool_error(&r), code);
+        let r = rpc_call(&mut strict, "preview_bundle", json!({ "bundle": bundle }));
+        assert_eq!(tool_error(&r), code);
+    }
+    let mut forged = sign(&good);
+    forged["signature"]["signedAt"] = json!(8);
+    let r = rpc_call(&mut strict, "import_bundle", json!({ "bundle": forged }));
+    assert_eq!(tool_error(&r), "SignatureInvalid");
+    assert_eq!(counters(&strict), before, "a refused bundle writes nothing");
+    let p = strict
+        .call_tool("preview_bundle", &json!({ "bundle": sign(&good) }))
+        .unwrap();
+    assert!(p["preview"]["signer"].as_str().unwrap().starts_with("urn:tiramemsu:key:ed25519:"));
+    let r = strict.call_tool("import_bundle", &json!({ "bundle": sign(&good) })).unwrap();
+    assert!(!r["statements"].as_array().unwrap().is_empty());
+}

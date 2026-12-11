@@ -1519,3 +1519,39 @@ class TestBranching:
         with pytest.raises(TiramemsuError) as err:
             db.merge_back(old_path)
         assert err.value.code == "ForkRebased"
+
+
+# ----------------------------------------------------------------------- signed bundles
+
+_SIGNED_BUNDLE = json.loads(
+    '{"format":"tiramemsu-bundle/1","root":0,"statements":[{"id":0,"s":{"iri":"urn:tiramemsu:v:a"},"p":"urn:tiramemsu:v:p","o":{"iri":"urn:tiramemsu:v:b"}}]}'
+)
+_SEED = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"
+
+
+def test_signed_bundle_matches_the_rust_vector_and_rejects_a_change(tmp_path):
+    db = Database(str(tmp_path / "a.db"))
+    signed = db.sign_bundle(_SIGNED_BUNDLE, _SEED, 1700000000000)
+    assert signed["signature"]["sig"] == "b100GgJg9tduXkWSxeda5Snc-TjAyZ8-qrlKFbcPSGFA7kaUBDZHHifJMRwPbOGgP8weOdIixzzSop-NuhU8DA"
+    assert signed["signature"]["publicKey"] == "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+    assert db.verify_bundle(signed)["valid"] is True
+    forged = json.loads(json.dumps(signed))
+    forged["signature"]["signedAt"] += 1
+    bad = db.verify_bundle(forged)
+    assert bad["valid"] is False and bad["error"]["code"] == "SignatureInvalid"
+    assert db.verify_bundle(signed, trusted_keys=["iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"])["valid"] is True
+
+
+def test_signed_bundle_imports_under_a_policy(tmp_path):
+    a = Database(str(tmp_path / "a.db"))
+    b = Database(str(tmp_path / "b.db"))
+    signed = a.sign_bundle(_SIGNED_BUNDLE, _SEED, 1)
+    other = "A" + signed["signature"]["publicKey"][1:]
+    with pytest.raises(TiramemsuError):
+        with b.transact() as tx:
+            tx.import_signed_bundle(signed, trusted_keys=[other])
+    p = b.preview_signed_bundle(signed, trusted_keys=["iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"])
+    assert p["wouldCommit"] is True and p["signer"] == signed["signature"]["keyId"]
+    with b.transact() as tx:
+        tx.import_signed_bundle(signed, require_signature=True)
+    assert len(b.now().events(0)) >= 1

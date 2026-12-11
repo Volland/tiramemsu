@@ -44,6 +44,8 @@ fn run_ops(
     ) -> Result<TxReport, Error>,
 ) -> Res<J> {
     let ops = ops_arg(args)?;
+    // a forged or untrusted bundle is refused before the writer is taken
+    crate::signing::precheck(ops)?;
     let options = tx_options(args.get("options").unwrap_or(&J::Null))?;
     let mut results = Vec::new();
     let mut refs = HashMap::new();
@@ -461,10 +463,15 @@ fn apply(tx: &mut Tx<'_>, ops: &[J]) -> Res<(Vec<J>, HashMap<String, Eid>)> {
                 crate::checkpoint::revert_json(&tx.revert_to(&target, &opts)?)
             }
             "importBundle" => {
-                let j = op
-                    .get("bundle")
-                    .ok_or_else(|| arg("`bundle` is required"))?;
-                let r = tx.import_bundle(&Bundle::from_json(j)?)?;
+                let r = match crate::signing::import(tx, op)? {
+                    Some(r) => r,
+                    None => {
+                        let j = op
+                            .get("bundle")
+                            .ok_or_else(|| arg("`bundle` is required"))?;
+                        tx.import_bundle(&Bundle::from_json(j)?)?
+                    }
+                };
                 named = Some(r.root);
                 json!({
                     "root": r.root.n(),
@@ -509,11 +516,16 @@ impl From<BindError> for Error {
 /// `Unsupported`.
 // @lat: [[bindings#JSON Bridge#Conflict Review]]
 pub fn preview_bundle(db: &Db, args: &J) -> Res<J> {
-    let j = args
-        .get("bundle")
-        .filter(|j| !j.is_null())
-        .ok_or_else(|| arg("`bundle` is required"))?;
-    let p = db.preview_bundle(&Bundle::from_json(j)?)?;
+    let (signer, p) = match crate::signing::preview(db, args)? {
+        Some((signer, p)) => (Some(signer), p),
+        None => {
+            let j = args
+                .get("bundle")
+                .filter(|j| !j.is_null())
+                .ok_or_else(|| arg("`bundle` is required"))?;
+            (None, db.preview_bundle(&Bundle::from_json(j)?)?)
+        }
+    };
     let would = p.would_commit();
     let (root, statements) = match &p.import {
         Some(r) => (
@@ -527,6 +539,7 @@ pub fn preview_bundle(db: &Db, args: &J) -> Res<J> {
         None => (J::Null, J::Null),
     };
     Ok(json!({
+        "signer": signer,
         "wouldCommit": would,
         "failure": p.failure.map_or(J::Null, |e| BindError::Db(e).to_json()),
         "root": root,

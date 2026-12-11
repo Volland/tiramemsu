@@ -273,6 +273,27 @@ export interface PathOptions {
 /** A `tiramemsu-bundle/1` JSON document: a statement with its layers and evidence. */
 export type Bundle = Record<string, unknown>;
 
+/** A bundle with its Ed25519 signature: the envelope `tiramemsu-signed-bundle/1`. */
+export type SignedBundle = Record<string, unknown>;
+
+/** The trust policy of a signed import or preview. Keys are base64url public keys. */
+export interface SignedImportOptions {
+  /** Accepted signers; empty or absent accepts any valid signature. */
+  trustedKeys?: string[];
+  /** Refuse a bundle that is not signed. */
+  requireSignature?: boolean;
+  /** Confirm the statements the import finds already in place. */
+  confirmExisting?: boolean;
+}
+
+/** The result of `Database.verifyBundle`. */
+export interface BundleVerification {
+  valid: boolean;
+  keyId: string;
+  signedAt: number;
+  error: { code: string; message: string } | null;
+}
+
 /** The result of an `importBundle` op. */
 export interface ImportedBundle {
   root: number;
@@ -2241,6 +2262,15 @@ export class Tx {
   }
 
   /**
+   * Imports a signed bundle (`Database.signBundle`). The signature and `trustedKeys` are checked
+   * before the transaction takes the writer; the signer's key id is recorded as the transaction's
+   * `sys:source`. With `confirmExisting`, statements already in the memory are confirmed too.
+   */
+  importSignedBundle(signed: SignedBundle, opts: SignedImportOptions = {}): Ref {
+    return this._push({ op: "importBundle", signed, ...opts }, true);
+  }
+
+  /**
    * Tags transaction `at` (default: the last committed one) with `name`. Names are unique
    * among live tags; the op result is `{eid}`.
    */
@@ -2555,6 +2585,30 @@ export class Database {
     const args: Record<string, unknown> = { bundle };
     if (budget) args.budget = budget;
     return callNative(this._db, "previewBundle", args) as BundlePreview;
+  }
+
+  /**
+   * Signs `bundle` with a 32-byte Ed25519 seed (`secretKey`, base64url) at `signedAt` (epoch ms).
+   * The key never enters the database.
+   */
+  signBundle(bundle: Bundle, secretKey: string, signedAt: number): SignedBundle {
+    return callNative(this._db, "signBundle", { bundle, secretKey, signedAt }) as SignedBundle;
+  }
+
+  /** Checks a signed bundle's signature and, with `trustedKeys`, its signer. Never throws for a bad signature. */
+  verifyBundle(signed: SignedBundle, opts: SignedImportOptions = {}): BundleVerification {
+    return callNative(this._db, "verifyBundle", { signed, ...opts }) as BundleVerification;
+  }
+
+  /** `previewBundle` of a signed bundle: verified first, and the result carries the signer's key id. */
+  previewSignedBundle(
+    signed: SignedBundle,
+    opts: SignedImportOptions = {},
+    budget?: QueryBudget,
+  ): BundlePreview & { signer: string } {
+    const args: Record<string, unknown> = { signed, ...opts };
+    if (budget) args.budget = budget;
+    return callNative(this._db, "previewBundle", args) as BundlePreview & { signer: string };
   }
 
   /** The live tags (or those of `view`), by name. */

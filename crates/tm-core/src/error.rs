@@ -248,6 +248,22 @@ pub enum Error {
         /// The sealed statement.
         eid: Eid,
     },
+    /// A signed bundle's signature does not verify: the bundle, the key id or the
+    /// signing time changed after signing, or the envelope is malformed.
+    #[error("signature invalid: {reason}")]
+    SignatureInvalid {
+        /// Why verification failed.
+        reason: String,
+    },
+    /// A signed bundle's key is not in the trust list.
+    #[error("signer {key_id} is not trusted")]
+    UntrustedSigner {
+        /// The signer's key id.
+        key_id: String,
+    },
+    /// The policy requires a signed bundle and this one is not signed.
+    #[error("a signed bundle is required")]
+    SignatureRequired,
     /// A saved query compares a sensitive predicate with a literal constant.
     #[error("a saved query compares sensitive predicate {predicate} with a constant")]
     SensitiveConstant {

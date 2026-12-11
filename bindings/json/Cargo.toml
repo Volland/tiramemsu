@@ -15,12 +15,17 @@ rust-version.workspace = true
 # the bridge serves SPARQL, Cypher and paths: it needs the full facade
 tiramemsu = { workspace = true, features = ["sparql", "cypher", "redb"] }
 serde_json = "1"
+base64 = { version = "0.22", optional = true }
 
 [features]
 # N3 reasoning (`reason`, `ruleSetInfo`, `storeRules`, `materialize`; OpenSpec
 # change `add-n3-reasoning`). Off by default; the Node, Python and wasm
 # bindings, the MCP server and the CLI turn it on.
 n3 = ["tiramemsu/n3"]
+# Signed bundles (`signBundle`, `verifyBundle`, signed `importBundle` and `previewBundle`;
+# OpenSpec change `add-signed-bundles`). Off by default; the bindings, the MCP server and
+# the CLI turn it on.
+signing = ["tiramemsu/signing", "dep:base64"]
 # Datalog (`datalog`, `datalogReason`, `programInfo`, `explainDatalog`, `check`,
 # `storeProgram`; OpenSpec change `add-datalog-engine`). Off by default; the
 # Node, Python and wasm bindings, the MCP server and the CLI turn it on.
@@ -32,6 +37,10 @@ elpi = ["tiramemsu/elpi"]
 
 [dev-dependencies]
 tempfile = "3"
+
+[[test]]
+name = "signing"
+required-features = ["signing"]
 
 [[test]]
 name = "n3"

@@ -45,6 +45,7 @@ pub mod fork;
 pub mod n3;
 mod read;
 mod saved;
+mod signing;
 pub mod sync;
 mod tx;
 pub mod value;
@@ -124,6 +125,9 @@ pub fn error_code(e: &Error) -> &'static str {
         Error::KeyUnavailable { .. } => "KeyUnavailable",
         Error::SealedValue { .. } => "SealedValue",
         Error::SensitiveConstant { .. } => "SensitiveConstant",
+        Error::SignatureInvalid { .. } => "SignatureInvalid",
+        Error::UntrustedSigner { .. } => "UntrustedSigner",
+        Error::SignatureRequired => "SignatureRequired",
         Error::InvalidTerm { .. } => "InvalidTerm",
         Error::InvalidInterval { .. } => "InvalidInterval",
         Error::NotUniquePredicate(_) => "NotUniquePredicate",
@@ -613,6 +617,8 @@ impl Database {
             "savedAnswer" | "savedAnswers" | "checkSavedAnswers" | "deleteSavedAnswer" => {
                 saved::run(&self.db, op, args, None)
             }
+            "signBundle" => signing::sign_bundle(args),
+            "verifyBundle" => signing::verify_bundle(args),
             "previewBundle" => {
                 let (budget, _entry) = self.budget(args.get("budget"))?;
                 match &budget {

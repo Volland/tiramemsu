@@ -307,7 +307,9 @@ document, on a view. import_bundle reads it back into this or another memory.",
         name: "import_bundle",
         title: "Import a fact bundle",
         description: "Import a tiramemsu-bundle/1 JSON document in one transaction. Statements already \
-live are reused (new: false). A malformed bundle is refused and nothing is committed.",
+live are reused (new: false). A malformed bundle is refused and nothing is committed. A \
+tiramemsu-signed-bundle/1 envelope is verified first; the server's trusted keys and signature \
+requirement apply, and the signer is recorded as the transaction's source.",
         writes: true,
         idempotent: true,
         args: &[(
@@ -1134,11 +1136,21 @@ fn run(db: &Database, config: &Config, t: &Tool, args: &J) -> Result<J, ToolErro
         }
         "import_bundle" => {
             let bundle = get("bundle").unwrap_or(J::Null);
-            // a malformed bundle is the caller's argument error, refused before
-            // the transaction opens
-            Bundle::from_json(&bundle)
-                .map_err(|e| ToolError::arg(format!("malformed bundle: {e}")))?;
-            let r = transact(json!([{ "op": "importBundle", "bundle": bundle }]))?;
+            let mut op = json!({ "op": "importBundle" });
+            if is_signed(&bundle) {
+                // the server's policy, never the agent's: verified before the writer
+                op["signed"] = bundle;
+                op["trustedKeys"] = json!(config.trusted_keys);
+                op["requireSignature"] = json!(config.require_signed_bundles);
+            } else {
+                // a malformed bundle is the caller's argument error, refused before
+                // the transaction opens
+                Bundle::from_json(&bundle)
+                    .map_err(|e| ToolError::arg(format!("malformed bundle: {e}")))?;
+                op["bundle"] = bundle;
+                op["requireSignature"] = json!(config.require_signed_bundles);
+            }
+            let r = transact(json!([op]))?;
             let out = &r["results"][0];
             Ok(json!({ "root": out["root"], "statements": out["statements"], "t": r["t"] }))
         }
@@ -1196,12 +1208,23 @@ fn run(db: &Database, config: &Config, t: &Tool, args: &J) -> Result<J, ToolErro
         }
         "preview_bundle" => {
             let bundle = get("bundle").unwrap_or(J::Null);
-            Bundle::from_json(&bundle)
-                .map_err(|e| ToolError::arg(format!("malformed bundle: {e}")))?;
-            let p = db.call(
-                "previewBundle",
-                &json!({ "bundle": bundle, "budget": budget }),
-            )?;
+            let args = if is_signed(&bundle) {
+                json!({
+                    "signed": bundle,
+                    "trustedKeys": config.trusted_keys,
+                    "requireSignature": config.require_signed_bundles,
+                    "budget": budget,
+                })
+            } else {
+                Bundle::from_json(&bundle)
+                    .map_err(|e| ToolError::arg(format!("malformed bundle: {e}")))?;
+                json!({
+                    "bundle": bundle,
+                    "requireSignature": config.require_signed_bundles,
+                    "budget": budget,
+                })
+            };
+            let p = db.call("previewBundle", &args)?;
             Ok(json!({ "preview": p }))
         }
         "dependents" => {
@@ -1645,6 +1668,11 @@ fn sparql_form(text: &str) -> Option<Form> {
             _ => return Some(Form::Other),
         }
     }
+}
+
+/// True for a `tiramemsu-signed-bundle/1` envelope, which the tools verify.
+fn is_signed(bundle: &J) -> bool {
+    bundle.get("format").and_then(J::as_str) == Some("tiramemsu-signed-bundle/1")
 }
 
 #[cfg(test)]

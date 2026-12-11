@@ -47,6 +47,12 @@ pub struct Config {
     /// Seconds a discarded or expired fork's file is kept before the server
     /// deletes it (default 24 hours).
     pub fork_grace_secs: u64,
+    /// Public keys (base64url) whose signed bundles `import_bundle` and
+    /// `preview_bundle` accept (`--trusted-key`, repeatable). Empty accepts any valid
+    /// signature. An agent cannot change it.
+    pub trusted_keys: Vec<String>,
+    /// Refuse an unsigned bundle (`--require-signed-bundles`).
+    pub require_signed_bundles: bool,
 }
 
 /// The default fork limit.
@@ -73,6 +79,8 @@ impl Config {
             max_forks: DEFAULT_MAX_FORKS,
             fork_ttl_secs: DEFAULT_FORK_TTL_SECS,
             fork_grace_secs: DEFAULT_FORK_GRACE_SECS,
+            trusted_keys: Vec::new(),
+            require_signed_bundles: false,
         }
     }
 }
@@ -127,6 +135,7 @@ impl Budget {
 
 /// What the command line asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)] // one value per process, built once
 pub enum Command {
     /// Serve the configured database on stdin and stdout.
     Serve(Config),
@@ -158,6 +167,8 @@ OPTIONS:
     --max-forks <n>           Forks neither discarded nor merged (default 16).
     --fork-ttl <seconds>      Lifetime of a fork made through MCP (default 604800).
     --fork-grace <seconds>    Keep discarded and expired fork files this long (default 86400).
+    --trusted-key <key>       Accept signed bundles only from this base64url Ed25519 public key (repeatable).
+    --require-signed-bundles  Refuse a bundle that is not signed (import_bundle, preview_bundle).
     -h, --help                Print this text.
     -V, --version             Print the version.
 
@@ -251,12 +262,18 @@ where
             "--max-forks" => config.max_forks = count(flag, value(flag)?)? as usize,
             "--fork-ttl" => config.fork_ttl_secs = count(flag, value(flag)?)?,
             "--fork-grace" => config.fork_grace_secs = count(flag, value(flag)?)?,
+            "--trusted-key" => config.trusted_keys.push(value(flag)?),
+            "--require-signed-bundles" => config.require_signed_bundles = true,
             other => return Err(format!("unknown argument {other:?}")),
         }
         if inline.is_some()
             && matches!(
                 flag,
-                "--read-only" | "--text-index" | "--allow-revert" | "--allow-merge"
+                "--read-only"
+                    | "--text-index"
+                    | "--allow-revert"
+                    | "--allow-merge"
+                    | "--require-signed-bundles"
             )
         {
             return Err(format!("{flag} takes no value"));
