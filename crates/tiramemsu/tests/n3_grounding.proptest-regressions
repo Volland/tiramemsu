@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d73deec23c72f505ce78127756f34aa8c4f720a4f2cf0a29e1571e1fde9f605e # shrinks to facts = [F { s: 1, p: false, o: 0, from: None, len: None }, F { s: 0, p: true, o: 2, from: Some(0), len: None }, F { s: 0, p: false, o: 0, from: None, len: None }, F { s: 0, p: false, o: 0, from: None, len: None }, F { s: 2, p: true, o: 0, from: None, len: None }, F { s: 0, p: false, o: 0, from: None, len: None }, F { s: 0, p: false, o: 0, from: None, len: None }, F { s: 0, p: true, o: 0, from: None, len: None }], ops = [Supersede(9, None, None), Retract(0)]

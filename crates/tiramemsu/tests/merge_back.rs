@@ -2000,6 +2000,20 @@ fn apply_ops(db: &Db, ops: &[Op]) {
     }
 }
 
+// @tg: verifies:: [[openspec:memory-merge-back#Content the parent already holds is not duplicated]] {level: integration}
+#[test]
+fn a_duplicate_in_the_child_is_one_statement_in_the_parent() {
+    let (d, p) = tmp("dup.db");
+    let parent = make(&p, Backend::Sqlite);
+    apply_ops(&parent, &[Op::Assert(1, 2, 0), Op::Assert(1, 2, 3)]);
+    let (_, child) = forked(&parent, d.path(), "c.db", Some("dup"));
+    // supersede (s1 p2 3) into a value the child's (s1 p2 0) already has
+    apply_ops(&child, &[Op::Supersede(1, 0)]);
+    assert_eq!(live_user_content(&child).len(), 2, "the child holds the content twice");
+    parent.merge_back(&child, &MergeBackOptions::default()).unwrap();
+    assert_eq!(live_user_content(&parent).len(), 1);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 16, ..ProptestConfig::default() })]
 
@@ -2016,7 +2030,14 @@ proptest! {
         apply_ops(&child, &child_ops);
 
         parent.merge_back(&child, &MergeBackOptions::default()).unwrap();
-        prop_assert_eq!(live_user_content(&parent), live_user_content(&child));
+        // D83: a child statement whose content the parent already holds maps to it, so
+        // two live statements with one content in the child (a supersede into a value
+        // another statement already has) are one in the parent
+        let mut want = live_user_content(&child);
+        want.dedup();
+        let mut got = live_user_content(&parent);
+        got.dedup();
+        prop_assert_eq!(got, want);
     }
 
     // Task 6.3: Merging back twice with no child change changes nothing.

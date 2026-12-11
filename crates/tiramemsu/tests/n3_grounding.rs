@@ -165,7 +165,8 @@ fn conclusions(db: &Db) -> BTreeMap<String, Vec<Bounds>> {
         let mut merged: Vec<Bounds> = Vec::new();
         for &(from, to) in intervals.iter() {
             match merged.last_mut() {
-                Some(last) if last.1.is_none_or(|end| from.is_some_and(|f| f <= end)) => {
+                // an unbounded start (-infinity) reaches any end
+                Some(last) if last.1.is_none_or(|end| from.is_none_or(|f| f <= end)) => {
                     last.1 = match (last.1, to) {
                         (Some(a), Some(b)) => Some(a.max(b)),
                         _ => None,
