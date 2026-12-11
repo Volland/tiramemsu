@@ -46,6 +46,21 @@ impl Db {
         }
     }
 
+    /// Clears what a copied file must not keep of its source: its own origin number
+    /// and its sync cursors. The registry and inherited ranges stay (they describe
+    /// shared history). A no-op on redb.
+    pub(crate) fn reset_peer_state(&self) -> Result<()> {
+        if self.kv().is_some() {
+            return Ok(());
+        }
+        self.sync_write(|e| {
+            e.execute("UPDATE meta SET value = 0 WHERE key = 'origin'", &[])?;
+            e.execute("DELETE FROM sync_peer", &[])?;
+            Ok(())
+        })?;
+        self.refresh_origin_context()
+    }
+
     /// This file's origin number: 0 until it becomes a peer.
     ///
     /// # Errors
@@ -114,7 +129,8 @@ impl Db {
                 },
             )?;
             sync::set_own_origin(e, n)
-        })
+        })?;
+        self.refresh_origin_context()
     }
 
     /// Makes `child`, a fork of this file, a peer: it takes the next free origin
@@ -255,6 +271,8 @@ impl Db {
             }
             Ok(())
         })?;
+        self.refresh_origin_context()?;
+        child.refresh_origin_context()?;
         Ok(PeerAssignment {
             uuid: child_uuid,
             origin: n,

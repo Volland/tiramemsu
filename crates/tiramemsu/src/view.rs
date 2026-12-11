@@ -215,6 +215,12 @@ impl<'a> View<'a> {
 
     /// Runs one public operation under this view's budget.
     pub(crate) fn op<R>(&self, f: impl FnOnce() -> Result<R>) -> Result<R> {
+        // text and constants are parsed here, before any connection is touched, so
+        // the file's origin context is entered for the whole operation
+        let _origins = self
+            .db()
+            .and_then(|db| db.origin_context())
+            .map(tm_core::sync::OriginScope::enter);
         crate::budget::run(self.budget, f)
     }
 

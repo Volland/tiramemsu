@@ -238,3 +238,104 @@ pub fn canonical(own: u16, ranges: &[OriginRange], id: ObjectId) -> Option<(u16,
         .map_or(own, |(_, o)| o);
     Some((origin, counter))
 }
+
+/// What the current operation knows about the file it runs against: its own origin
+/// number, the origins registered in it and the ranges it inherited. Installed per
+/// thread by [`OriginScope`], so the context-free id functions (`check_origin`,
+/// skolem parsing and rendering) can accept registered foreign origins and map own
+/// and inherited ids back to local ones. Without a scope every non-zero origin is
+/// rejected, as in files that are not peers.
+#[derive(Clone, Debug, Default)]
+pub struct OriginContext {
+    own: u16,
+    accepted: Vec<u16>,
+    ranges: Vec<OriginRange>,
+}
+
+impl OriginContext {
+    /// The context of a file with origin `own`, registry `origins` and `ranges`.
+    pub fn new(own: u16, origins: &[OriginRow], ranges: &[OriginRange]) -> OriginContext {
+        OriginContext {
+            own,
+            accepted: origins
+                .iter()
+                .map(|o| o.n)
+                .filter(|n| *n != own)
+                .collect(),
+            ranges: ranges.to_vec(),
+        }
+    }
+
+    /// True when this file has no origin number and no registry.
+    pub fn is_empty(&self) -> bool {
+        self.own == 0 && self.accepted.is_empty()
+    }
+
+    /// The file's own origin number.
+    pub fn own(&self) -> u16 {
+        self.own
+    }
+
+    /// The payload (`origin << 48 | counter`, or the bare counter for a local id)
+    /// that names canonical id `(origin, counter)` of `kind` in this file: local
+    /// when the origin is the file's own or the range that covers the counter
+    /// belongs to that origin.
+    pub fn localize(&self, kind: Option<IdKind>, origin: u16, counter: u64) -> u64 {
+        if origin == self.own && self.own != 0 {
+            return counter;
+        }
+        if let Some(kind) = kind {
+            let covering = self
+                .ranges
+                .iter()
+                .filter(|r| r.kind == kind && counter <= r.hi)
+                .map(|r| (r.hi, r.origin))
+                .min();
+            if let Some((_, o)) = covering {
+                if o == origin {
+                    return counter;
+                }
+            }
+        }
+        (u64::from(origin) << crate::id::COUNTER_BITS) | counter
+    }
+}
+
+thread_local! {
+    static SCOPE: std::cell::RefCell<Option<std::sync::Arc<OriginContext>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Installs an [`OriginContext`] on this thread until dropped; scopes nest.
+pub struct OriginScope {
+    prev: Option<std::sync::Arc<OriginContext>>,
+}
+
+impl OriginScope {
+    /// Enters `ctx`.
+    pub fn enter(ctx: std::sync::Arc<OriginContext>) -> OriginScope {
+        OriginScope {
+            prev: SCOPE.with(|s| s.replace(Some(ctx))),
+        }
+    }
+}
+
+impl Drop for OriginScope {
+    fn drop(&mut self) {
+        SCOPE.with(|s| *s.borrow_mut() = self.prev.take());
+    }
+}
+
+/// True when the current scope accepts foreign origin `o` (it is registered and not
+/// the file's own number).
+pub fn accepts(o: u16) -> bool {
+    SCOPE.with(|s| s.borrow().as_ref().is_some_and(|c| c.accepted.contains(&o)))
+}
+
+/// The id payload for canonical `(origin, counter)` under the current scope.
+pub fn localize(kind: Option<IdKind>, origin: u16, counter: u64) -> u64 {
+    SCOPE.with(|s| match s.borrow().as_ref() {
+        Some(c) => c.localize(kind, origin, counter),
+        None => (u64::from(origin) << crate::id::COUNTER_BITS) | counter,
+    })
+}

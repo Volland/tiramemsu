@@ -390,6 +390,10 @@ pub struct Db {
     import_lease: AtomicU64,
     #[cfg_attr(not(feature = "datalog"), allow(dead_code))]
     constraint_budget: tm_core::ConstraintBudget,
+    /// Own origin number, registry and inherited ranges (OpenSpec change
+    /// `add-memory-merge`), entered as an [`tm_core::sync::OriginScope`] around every
+    /// read and write so registered foreign ids are accepted.
+    sync_ctx: std::sync::RwLock<Arc<tm_core::sync::OriginContext>>,
 }
 
 /// How often a bounded writer wait polls cancellation.
@@ -578,6 +582,7 @@ impl Db {
             clock: opts.clock.clone(),
             import_lease: AtomicU64::new(0),
             constraint_budget: opts.constraint_budget,
+            sync_ctx: Default::default(),
         })
     }
 
@@ -791,6 +796,14 @@ impl Db {
         } else {
             None
         };
+        let sync_ctx = {
+            let ex = store.executor();
+            tm_core::sync::OriginContext::new(
+                tm_core::sync::own_origin(ex)?,
+                &tm_core::sync::origins(ex)?,
+                &tm_core::sync::ranges(ex)?,
+            )
+        };
         Ok(Db {
             id: NEXT_DB_ID.fetch_add(1, Ordering::Relaxed),
             writer: Mutex::new(Writer::Sql(store)),
@@ -808,6 +821,7 @@ impl Db {
             clock: opts.clock.clone(),
             import_lease: AtomicU64::new(0),
             constraint_budget: opts.constraint_budget,
+            sync_ctx: std::sync::RwLock::new(Arc::new(sync_ctx)),
         })
     }
 
@@ -934,6 +948,11 @@ impl Db {
         &self,
         f: impl FnOnce(&mut dyn Executor) -> Result<R>,
     ) -> Result<R> {
+        let ctx = self.origin_context();
+        let f = move |e: &mut dyn Executor| {
+            let _scope = ctx.map(tm_core::sync::OriginScope::enter);
+            f(e)
+        };
         match &self.pool {
             Some(pool) => pool.read(f),
             None => {
@@ -944,6 +963,28 @@ impl Db {
                 armed(&mut *self.lock_bounded(true)?, |store| store.sql()?.read(f))
             }
         }
+    }
+
+    /// The origin context to enter around an operation, `None` for a file that is
+    /// not a peer (nothing to accept or map).
+    pub(crate) fn origin_context(&self) -> Option<Arc<tm_core::sync::OriginContext>> {
+        let c = self.sync_ctx.read().ok()?.clone();
+        (!c.is_empty()).then_some(c)
+    }
+
+    /// Reloads the origin context after the registry changed.
+    pub(crate) fn refresh_origin_context(&self) -> Result<()> {
+        let ctx = self.read_committed(|e| {
+            Ok(tm_core::sync::OriginContext::new(
+                tm_core::sync::own_origin(e)?,
+                &tm_core::sync::origins(e)?,
+                &tm_core::sync::ranges(e)?,
+            ))
+        })?;
+        if let Ok(mut w) = self.sync_ctx.write() {
+            *w = Arc::new(ctx);
+        }
+        Ok(())
     }
 
     /// Runs a full `ANALYZE` on the writer. Worth calling once after a large bulk
@@ -1158,8 +1199,10 @@ impl Db {
             &elpi_notes,
             opts.constraint_budget.unwrap_or(self.constraint_budget),
         );
+        let origin_ctx = self.origin_context();
         let report = armed(&mut guard, |store| {
             store.transact(opts, move |tx| {
+                let _origin_scope = origin_ctx.map(tm_core::sync::OriginScope::enter);
                 #[cfg(feature = "exec")]
                 if let Some(e) = engine {
                     tx.set_extension(e);

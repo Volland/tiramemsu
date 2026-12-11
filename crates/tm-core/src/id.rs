@@ -255,6 +255,7 @@ impl ObjectId {
     /// `STMT` or `TX` id with a non-zero origin, which format 1 never writes.
     pub fn check_origin(self) -> Result<()> {
         match self.origin() {
+            Some(o) if o != 0 && crate::sync::accepts(o) => Ok(()),
             Some(o) if o != 0 => Err(Error::Unsupported {
                 feature: origin_feature(o),
             }),

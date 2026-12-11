@@ -230,32 +230,65 @@ fn parse_canonical_n(s: &str) -> Option<u64> {
     (n < (1u64 << 60)).then_some(n)
 }
 
+/// A canonical decimal origin number: 1 to 4095, no leading zero.
+fn parse_canonical_origin(s: &str) -> Option<u16> {
+    let n = parse_canonical_n(s)?;
+    u16::try_from(n).ok().filter(|n| *n <= crate::sync::MAX_ORIGIN)
+}
+
+/// The payload of `<n>` or `<origin>.<n>`: the bare form is the payload as written;
+/// the dotted form names canonical `(origin, counter)`, which is local when the
+/// current file owns it (see [`crate::sync::OriginContext`]) and carries the origin
+/// bits otherwise.
+fn parse_skolem_payload(rest: &str, kind: Option<crate::sync::IdKind>) -> Option<u64> {
+    match rest.split_once('.') {
+        None => parse_canonical_n(rest),
+        Some((origin, counter)) => {
+            let origin = parse_canonical_origin(origin)?;
+            let counter = parse_canonical_n(counter).filter(|c| *c <= crate::id::COUNTER_MAX)?;
+            Some(crate::sync::localize(kind, origin, counter))
+        }
+    }
+}
+
 /// Recognises a skolem IRI (`urn:tiramemsu:node:<n>`, `bnode:`, `stmt:`, `tx:`)
-/// with a canonical decimal `1 <= n < 2^60`.
+/// with a canonical decimal `1 <= n < 2^60`, or its foreign form `<origin>.<n>`.
 pub fn parse_skolem(iri: &str) -> Option<Value> {
+    use crate::sync::IdKind;
     if let Some(n) = iri.strip_prefix(vocab::SKOLEM_NODE) {
-        return parse_canonical_n(n).map(Value::Node);
+        return parse_skolem_payload(n, Some(IdKind::Node)).map(Value::Node);
     }
     if let Some(n) = iri.strip_prefix(vocab::SKOLEM_BNODE) {
-        return parse_canonical_n(n).map(Value::BNode);
+        return parse_skolem_payload(n, Some(IdKind::BNode)).map(Value::BNode);
     }
     if let Some(n) = iri.strip_prefix(vocab::SKOLEM_STMT) {
-        return parse_canonical_n(n).map(|n| Value::Stmt(Eid::new(n)));
+        return parse_skolem_payload(n, Some(IdKind::Stmt)).map(|n| Value::Stmt(Eid::new(n)));
     }
     if let Some(n) = iri.strip_prefix(vocab::SKOLEM_TX) {
-        return parse_canonical_n(n).map(|n| Value::Tx(TxId(n)));
+        return parse_skolem_payload(n, None).map(|n| Value::Tx(TxId(n)));
     }
     None
+}
+
+/// `prefix` followed by a payload: the bare counter for a local id, `<origin>.<counter>`
+/// for a foreign one.
+pub fn skolem_text(prefix: &str, payload: u64) -> String {
+    let origin = payload >> crate::id::COUNTER_BITS;
+    if origin == 0 {
+        format!("{prefix}{payload}")
+    } else {
+        format!("{prefix}{origin}.{}", payload & crate::id::COUNTER_MAX)
+    }
 }
 
 /// The skolem IRI of a `NODE`, `BNODE`, `STMT` or `TX` id.
 pub fn skolem_iri(id: ObjectId) -> Option<String> {
     let n = id.unsigned_payload();
     match id.tag().ok()? {
-        Tag::Node => Some(format!("{}{n}", vocab::SKOLEM_NODE)),
-        Tag::BNode => Some(format!("{}{n}", vocab::SKOLEM_BNODE)),
-        Tag::Stmt => Some(format!("{}{n}", vocab::SKOLEM_STMT)),
-        Tag::Tx => Some(format!("{}{n}", vocab::SKOLEM_TX)),
+        Tag::Node => Some(skolem_text(vocab::SKOLEM_NODE, n)),
+        Tag::BNode => Some(skolem_text(vocab::SKOLEM_BNODE, n)),
+        Tag::Stmt => Some(skolem_text(vocab::SKOLEM_STMT, n)),
+        Tag::Tx => Some(skolem_text(vocab::SKOLEM_TX, n)),
         _ => None,
     }
 }

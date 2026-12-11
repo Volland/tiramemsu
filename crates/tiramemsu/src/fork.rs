@@ -630,6 +630,8 @@ impl Db {
                     },
                 ),
             ])?;
+            // a copy of a peer is a new file: it has no origin number and no cursors
+            child.reset_peer_state()?;
             drop(child);
             Ok(uuid)
         })();

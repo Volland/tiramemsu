@@ -206,10 +206,10 @@ impl Value {
     pub fn lexical(&self) -> String {
         match self {
             Value::Iri(s) => s.clone(),
-            Value::Node(n) => format!("{}{n}", crate::vocab::SKOLEM_NODE),
-            Value::BNode(n) => format!("{}{n}", crate::vocab::SKOLEM_BNODE),
-            Value::Stmt(e) => format!("{}{}", crate::vocab::SKOLEM_STMT, e.n()),
-            Value::Tx(t) => format!("{}{}", crate::vocab::SKOLEM_TX, t.0),
+            Value::Node(n) => crate::codec::skolem_text(crate::vocab::SKOLEM_NODE, *n),
+            Value::BNode(n) => crate::codec::skolem_text(crate::vocab::SKOLEM_BNODE, *n),
+            Value::Stmt(e) => crate::codec::skolem_text(crate::vocab::SKOLEM_STMT, e.n()),
+            Value::Tx(t) => crate::codec::skolem_text(crate::vocab::SKOLEM_TX, t.0),
             Value::Int(i) => i.to_string(),
             Value::Bool(b) => b.to_string(),
             Value::DateTime { ms, tz } => format_datetime(*ms, *tz),

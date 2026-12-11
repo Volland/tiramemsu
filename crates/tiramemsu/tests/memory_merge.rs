@@ -102,3 +102,54 @@ fn a_fork_made_at_a_checkpoint_and_a_fork_of_a_fork_without_a_number() {
     let other = open(dir.path(), "other.db");
     assert!(matches!(p.make_peer(&other), Err(Error::UnknownFork { .. })));
 }
+
+fn notes(db: &Db, subject_iri: &str) -> Vec<Option<Value>> {
+    db.now()
+        .sparql(&format!("SELECT ?n WHERE {{ <{subject_iri}> <urn:tiramemsu:v:note> ?n }}"))
+        .unwrap()
+        .solutions()
+        .unwrap()
+        .rows
+        .iter()
+        .map(|r| r[0].clone())
+        .collect()
+}
+
+// @tg: verifies:: [[openspec:memory-merge#Skolem IRIs for foreign ids#Cited IRIs keep working]]
+#[test]
+fn cited_iris_keep_working_after_joining_a_fleet_and_dotted_forms_resolve() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = open(dir.path(), "p.db");
+    let e = assert_one(&p, "a", "p", "o");
+    let plain = format!("urn:tiramemsu:stmt:{}", e.n());
+    p.now()
+        .sparql(&format!("INSERT DATA {{ <{plain}> <urn:tiramemsu:v:note> \"before\" }}"))
+        .unwrap();
+    let c = fork(&p, dir.path(), "c.db");
+    p.make_peer(&c).unwrap();
+    // P is origin 1: the plain and the dotted form name the same statement
+    let dotted = format!("urn:tiramemsu:stmt:1.{}", e.n());
+    assert_eq!(notes(&p, &plain), vec![Some(Value::str("before"))]);
+    assert_eq!(notes(&p, &dotted), vec![Some(Value::str("before"))]);
+    // the fork (origin 2) names the parent's statement by the parent's origin
+    assert_eq!(notes(&c, &dotted), vec![Some(Value::str("before"))]);
+    assert_eq!(notes(&c, &plain), vec![Some(Value::str("before"))]);
+    // and a write through the dotted form lands on the same statement
+    p.now()
+        .sparql(&format!("INSERT DATA {{ <{dotted}> <urn:tiramemsu:v:note> \"after\" }}"))
+        .unwrap();
+    assert_eq!(notes(&p, &plain).len(), 2);
+}
+
+// @tg: verifies:: [[openspec:memory-merge#Skolem IRIs for foreign ids#Cited IRIs keep working]]
+#[test]
+fn an_unregistered_foreign_origin_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = open(dir.path(), "p.db");
+    let e = assert_one(&p, "a", "p", "o");
+    let foreign = format!("urn:tiramemsu:stmt:2.{}", e.n());
+    let r = p
+        .now()
+        .sparql(&format!("INSERT DATA {{ <{foreign}> <urn:tiramemsu:v:note> \"x\" }}"));
+    assert!(matches!(r, Err(Error::Unsupported { .. })), "{r:?}");
+}

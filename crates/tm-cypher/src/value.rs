@@ -148,7 +148,7 @@ impl Val {
                     .join(", ")
             ),
             Val::Node(v) => v.lexical(),
-            Val::Rel(e) => format!("{}{}", tm_core::vocab::SKOLEM_STMT, e.n()),
+            Val::Rel(e) => tm_core::codec::skolem_text(tm_core::vocab::SKOLEM_STMT, e.n()),
             Val::Path(_) => "<path>".into(),
         }
     }
