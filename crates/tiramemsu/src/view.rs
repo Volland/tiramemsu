@@ -62,6 +62,8 @@ pub struct View<'a> {
     src: Source<'a>,
     /// The bounds of every operation run through this view ([`View::with_budget`]).
     budget: Option<&'a QueryBudget>,
+    /// The view option `origin_precedence` (0 ends the list).
+    precedence: [u16; tm_core::sync::MAX_PRECEDENCE],
 }
 
 impl std::fmt::Debug for View<'_> {
@@ -76,6 +78,7 @@ impl<'a> View<'a> {
             spec,
             src: Source::Db(db),
             budget: None,
+            precedence: [0; tm_core::sync::MAX_PRECEDENCE],
         }
     }
 
@@ -88,6 +91,7 @@ impl<'a> View<'a> {
             spec,
             src: Source::Writer(w, engine),
             budget: None,
+            precedence: [0; tm_core::sync::MAX_PRECEDENCE],
         }
     }
 
@@ -100,6 +104,7 @@ impl<'a> View<'a> {
             spec,
             src: Source::Store(store, engine),
             budget: None,
+            precedence: [0; tm_core::sync::MAX_PRECEDENCE],
         }
     }
 
@@ -125,6 +130,7 @@ impl<'a> View<'a> {
                     spec: self.spec,
                     src: Source::SharedStore(&*snap, &k.terms, db.engine(), db),
                     budget: self.budget,
+                    precedence: self.precedence,
                 };
                 return f(&pinned);
             }
@@ -205,7 +211,31 @@ impl<'a> View<'a> {
             spec: self.spec,
             src: self.src,
             budget: Some(budget),
+            precedence: self.precedence,
         }
+    }
+
+    /// The same view with the read policy `origin_precedence`: for a `sys:one`
+    /// predicate, a value is hidden when an overlapping live value of the same
+    /// subject comes from an origin listed earlier (highest rank first; unlisted
+    /// origins rank last; at most 8 origins). It is a visibility predicate on live
+    /// views, so SPARQL, Cypher and the Rust API agree; nothing is retracted.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidArgument` for more than 8 origins or an origin outside 1 to 4095.
+    // @tg: implements:: [[openspec:memory-merge#Cross-origin cardinality as read policies]]
+    pub fn with_origin_precedence(self, order: &[u16]) -> Result<View<'a>> {
+        if order.len() > tm_core::sync::MAX_PRECEDENCE
+            || order.iter().any(|o| *o == 0 || *o > tm_core::sync::MAX_ORIGIN)
+        {
+            return Err(Error::InvalidArgument(
+                "origin precedence takes up to 8 origin numbers from 1 to 4095".to_string(),
+            ));
+        }
+        let mut precedence = [0; tm_core::sync::MAX_PRECEDENCE];
+        precedence[..order.len()].copy_from_slice(order);
+        Ok(View { precedence, ..self })
     }
 
     /// The budget of this view, if it has one.
@@ -217,10 +247,14 @@ impl<'a> View<'a> {
     pub(crate) fn op<R>(&self, f: impl FnOnce() -> Result<R>) -> Result<R> {
         // text and constants are parsed here, before any connection is touched, so
         // the file's origin context is entered for the whole operation
-        let _origins = self
-            .db()
-            .and_then(|db| db.origin_context())
-            .map(tm_core::sync::OriginScope::enter);
+        let _origins = self.db().and_then(|db| {
+            if self.precedence[0] == 0 {
+                db.origin_context().map(tm_core::sync::OriginScope::enter)
+            } else {
+                let ctx = db.origin_context_any().with_precedence(&self.precedence);
+                Some(tm_core::sync::OriginScope::enter(std::sync::Arc::new(ctx)))
+            }
+        });
         crate::budget::run(self.budget, f)
     }
 

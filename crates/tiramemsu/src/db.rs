@@ -950,7 +950,7 @@ impl Db {
     ) -> Result<R> {
         let ctx = self.origin_context();
         let f = move |e: &mut dyn Executor| {
-            let _scope = ctx.map(tm_core::sync::OriginScope::enter);
+            let _scope = ctx.and_then(tm_core::sync::OriginScope::enter_if_none);
             f(e)
         };
         match &self.pool {
@@ -970,6 +970,14 @@ impl Db {
     pub(crate) fn origin_context(&self) -> Option<Arc<tm_core::sync::OriginContext>> {
         let c = self.sync_ctx.read().ok()?.clone();
         (!c.is_empty()).then_some(c)
+    }
+
+    /// The context of this file, even when it is not a peer.
+    pub(crate) fn origin_context_any(&self) -> Arc<tm_core::sync::OriginContext> {
+        self.sync_ctx
+            .read()
+            .map(|c| c.clone())
+            .unwrap_or_default()
     }
 
     /// Reloads the origin context after the registry changed.

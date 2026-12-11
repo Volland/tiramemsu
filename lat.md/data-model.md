@@ -263,10 +263,13 @@ The origin is reserved for merging agent files later without rewriting ids: a st
 
 - **Same ids today:** an origin 0 id equals the id of the layout without origins, so it has the same value, the same varint size and the same skolem IRI.
 - **Accessors:** [[crates/tm-core/src/id.rs#ObjectId#origin]] and [[crates/tm-core/src/id.rs#ObjectId#counter]] split the payload, and return `None` for the other tags.
-- **Foreign origins are rejected:** an id with origin ≠ 0 fails with `Unsupported { feature }` naming the origin, the way tag 15 `SEALED` does. This covers a skolem IRI such as `urn:tiramemsu:stmt:281474976710661` (origin 1, counter 5), a `Value::Stmt`/`Node`/`BNode`/`Tx`, a raw ObjectId or eid passed to any write operation, a read lookup, and a fact bundle on import ([[data-model#Fact Bundles]]). The check is [[crates/tm-core/src/id.rs#ObjectId#check_origin]].
+- **Foreign origins are accepted only when registered:** in a file that is a peer, an id whose origin is in its origin registry and is not its own number is accepted, and its skolem IRI is `urn:tiramemsu:stmt:<origin>.<n>` (likewise `node:`, `bnode:`, `tx:`); `<own>.<n>`, or an id an inherited range maps to an ancestor, parses to the local id. The context is entered per operation ([[crates/tm-core/src/sync.rs#OriginScope]]). The decimal form with the origin folded in is accepted only under the same registration.
+- **Everything else is rejected:** an id with origin ≠ 0 fails with `Unsupported { feature }` naming the origin, the way tag 15 `SEALED` does. This covers a skolem IRI such as `urn:tiramemsu:stmt:281474976710661` (origin 1, counter 5), a `Value::Stmt`/`Node`/`BNode`/`Tx`, a raw ObjectId or eid passed to any write operation, a read lookup, and a fact bundle on import ([[data-model#Fact Bundles]]). The check is [[crates/tm-core/src/id.rs#ObjectId#check_origin]].
 - **Bounded counters:** the largest number allocated per kind is 2⁴⁸ − 1 (about 2.8 × 10¹⁴, far beyond the 10⁴–10⁷ statements of D1). The next allocation fails the transaction with `IdSpaceExhausted { kind }` and leaves no trace, so a counter never spills into the origin bits. See [[storage#Triple Table]].
 
 ## Nodes and Identity
+
+Across peers a node keeps one canonical name `(origin, counter)`; local ids stay origin 0 on disk and map to their canonical form through the inherited ranges ([[branching#Sync Origins Come From The Parent]]).
 
 Cypher and SPARQL share one id space. A node is an `IRI`, an anonymous `NODE`, or a `BNODE`, and both languages see every node.
 

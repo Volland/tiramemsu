@@ -936,3 +936,113 @@ fn a_constraint_refuses_a_merge_and_the_cursor_stays() {
     assert_eq!(content(&a), before);
     assert!(a.sync_peers().unwrap().is_empty(), "the cursor did not move");
 }
+
+// @tg: verifies:: [[openspec:memory-merge#Cross-origin cardinality as read policies#Read-time precedence]]
+#[test]
+fn origin_precedence_hides_lower_ranked_sys_one_values_on_every_surface() {
+    let f = one_schema_fleet();
+    age(&f.a, 30);
+    age(&f.b, 31);
+    f.a.merge(&export(&f.b, 0), &MergeOptions::default()).unwrap();
+    let sparql = |view: &View<'_>| -> Vec<Value> {
+        view.sparql("SELECT ?a WHERE { <urn:tiramemsu:v:alice> <urn:tiramemsu:v:age> ?a }")
+            .unwrap()
+            .solutions()
+            .unwrap()
+            .rows
+            .iter()
+            .filter_map(|r| r[0].clone())
+            .collect()
+    };
+    let cypher = |view: &View<'_>| -> Vec<String> {
+        let r = view
+            .cypher("MATCH (n) WHERE n.age IS NOT NULL RETURN n.age AS age", &Default::default())
+            .unwrap()
+            .to_json();
+        let mut v: Vec<String> = r["rows"].as_array().unwrap().iter().map(|x| x[0].to_string()).collect();
+        v.sort();
+        v
+    };
+    let rust = |view: &View<'_>| -> Vec<Value> {
+        view.triples(None, None, None)
+            .unwrap()
+            .iter()
+            .filter(|t| view.decode(t.p).unwrap() == v("age"))
+            .map(|t| view.decode(t.o).unwrap())
+            .collect()
+    };
+    // no policy: both values
+    let plain = f.a.now();
+    let mut both = sparql(&plain);
+    both.sort_by_key(|x| x.lexical());
+    assert_eq!(both, vec![Value::Int(30), Value::Int(31)]);
+    // B outranks A: only 31, on every surface
+    let b_first = f.a.now().with_origin_precedence(&[3, 2]).unwrap();
+    assert_eq!(sparql(&b_first), vec![Value::Int(31)]);
+    assert_eq!(rust(&b_first), vec![Value::Int(31)]);
+    assert_eq!(cypher(&b_first), vec!["31".to_string()]);
+    assert_eq!(cypher(&f.a.now()), vec!["[30,31]".to_string()], "both values, as a list");
+    // A outranks B: only 30; an unlisted origin ranks last
+    let a_first = f.a.now().with_origin_precedence(&[2]).unwrap();
+    assert_eq!(sparql(&a_first), vec![Value::Int(30)]);
+    assert_eq!(rust(&a_first), vec![Value::Int(30)]);
+    assert_eq!(cypher(&a_first), vec!["30".to_string()]);
+    // the data is untouched
+    assert_eq!(rust(&f.a.now()).len(), 2);
+    // the list is validated
+    assert!(f.a.now().with_origin_precedence(&[0]).is_err());
+    assert!(f.a.now().with_origin_precedence(&[1; 9]).is_err());
+}
+
+// @tg: verifies:: [[openspec:memory-merge#Merge is union with earliest retraction#Order does not matter]]
+#[test]
+fn a_merged_store_costs_a_few_bytes_more_per_foreign_statement() {
+    const N: usize = 3000;
+    let size = |db: Db, path: std::path::PathBuf| {
+        drop(db);
+        // a closed database is one self-contained file
+        std::fs::metadata(path).unwrap().len() as f64
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let f = fleet();
+    let write = |db: &Db| {
+        db.transact(TxOptions::default(), |tx| {
+            for i in 0..N {
+                tx.assert(v(&format!("s{}", i % 50)), v("p"), Value::Int(i as i64), Valid::ALWAYS)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    };
+    write(&f.a);
+    let cs = export(&f.a, 0);
+    // one file receives the statements by sync (foreign ids), another writes them itself
+    let merged = open(dir.path(), "merged.db");
+    merged.set_origin(7).unwrap();
+    merged.merge(&cs, &MergeOptions::default()).unwrap();
+    let local = open(dir.path(), "local.db");
+    write(&local);
+    let m = size(merged, dir.path().join("merged.db"));
+    let l = size(local, dir.path().join("local.db"));
+    let per_row = (m - l) / N as f64;
+    // measured at about 78 bytes a row (3 000 statements, SQLite): the 8-byte foreign ids
+    // in the row and its indexes (the design's +9) and the `merged_from` row with its
+    // origin transaction and instant. A ceiling that notices a regression, not a target.
+    assert!(per_row < 128.0, "{per_row} bytes more per merged statement");
+}
+
+// @tg: verifies:: [[openspec:memory-merge#Peer sync is SQLite only#redb file refuses sync]]
+#[cfg(feature = "redb")]
+#[test]
+fn a_redb_file_refuses_peer_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(
+        dir.path().join("r.redb"),
+        OpenOptions { backend: Backend::Redb, ..OpenOptions::default() },
+    )
+    .unwrap();
+    assert!(matches!(db.origin(), Err(Error::Unsupported { .. })));
+    assert!(matches!(db.set_origin(2), Err(Error::Unsupported { .. })));
+    assert!(matches!(db.export_changes(0, &ExportOptions::default()), Err(Error::Unsupported { .. })));
+}
+

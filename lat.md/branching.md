@@ -130,11 +130,21 @@ A reverted merge-back stays reverted: the next merge-back of the same child find
 
 ## Sync Origins Come From The Parent
 
-D73 (proposed): a sync peer takes its origin number from the file it forked from, which records the assignment as lineage history; a fork's inherited ranges become a list of `(counter range, origin)` entries, one per ancestor.
+D73 (accepted, 2026-12-11): a peer takes its origin number from the file it forked from, which records it as lineage history (`sys:peerOrigin`); inherited ranges are `(kind, hi, origin)` rows, one per ancestor.
 
 - motivated_by:: [[data-model#ObjectId#Origin Bits]] {weight: primary, since: "2026-12-03"}
 
 A copied file would otherwise claim every pre-fork id as its own origin and duplicate the shared history at the first merge.
+
+Implemented on SQLite (format 9, [[crates/tiramemsu/src/sync.rs]], [[crates/tm-core/src/sync.rs]]): `Db::make_peer` numbers a fork (a root takes 1 first), `Db::set_origin` numbers an unrelated file once, and a fork of a peer starts without a number or cursors. A merged-back fork, a rebased fork and a fork made at a checkpoint cannot become peers, and a peer is not merged back. The registry, ranges, `merged_from` and `sync_peer` tables are in [[storage#Format Versioning]].
+
+## Peers Exchange Change Sets
+
+A change set carries the changes of one peer's transactions in canonical ids, and a merge is the union of statements plus the earliest retraction of each, so peers converge whatever the order and repetition of merges.
+
+`Db::export_changes` reads the event log ([[crates/tm-core/src/merge.rs]]): every statement of any origin asserted or retracted in the range, with everything it references, references first; tags, lineage and other bookkeeping, and sealed values stay home; the metadata statements of the origin transactions travel unless `metadata: false`; with a peer named, its own assertions are not sent back. `Tx::merge` ([[crates/tm-core/src/engine/merge.rs]]) inserts unknown ids, leaves equal content alone, fails with `MergeConflict` on other content, retracts with the reported kind and cascades local layers, inserts a statement over a retracted referent and retracts it at once (late arrival), and records `merged_from`. `Db::preview_merge` is the same merge in a dry run, and `max_retracts_local` refuses a merge that retracts statements this file originated.
+
+Across origins `sys:one` and `sys:unique` are not enforced: violations show in `View::conflicts` with `cross_origin: true`, and `View::with_origin_precedence` hides lower-ranked `sys:one` values on live views read through SQL, so SPARQL, Cypher and the Rust API agree. The policy is a SQL predicate: regions the planner hands to the native LFTJ or path operators have not been checked against it and may ignore it. Peer sync is SQLite only: a redb file answers `Unsupported`.
 
 ## Rebase Re-Forks And Replays
 

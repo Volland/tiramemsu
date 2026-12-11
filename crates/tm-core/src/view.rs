@@ -130,6 +130,12 @@ pub fn scan_predicates(spec: &ViewSpec, alias: &str, params: &mut Params) -> Str
             "({a}.v_from IS NULL OR {a}.v_from <= {d}) AND ({a}.v_to IS NULL OR {a}.v_to > {d})"
         ));
     }
+    // the view option `origin_precedence` hides lower-ranked `sys:one` values (live views)
+    if spec.tx == TxSel::Now {
+        if let Some(c) = crate::sync::precedence_condition(a) {
+            parts.push(c);
+        }
+    }
     parts.join(" AND ")
 }
 

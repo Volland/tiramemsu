@@ -225,7 +225,7 @@ High-churn state (`lastSeen`, counters, per-turn scores) lives in `volatile(s, k
 
 Migrations must respect [[time-model#Never Forget]]. They may add columns, indexes and tables, but never drop or rewrite triples.
 
-- **Current:** format 8. The migrations are [[crates/tm-core/src/storage/migrate.rs#MIGRATIONS]], applied in order by `run_migrations` inside the open transaction; a file newer than the build fails with `FormatVersion`.
+- **Current:** format 9. The migrations are [[crates/tm-core/src/storage/migrate.rs#MIGRATIONS]], applied in order by `run_migrations` inside the open transaction; a file newer than the build fails with `FormatVersion`.
 - **Format 2** inserts the `meta` rows `text_index = 0` and `text_stale = 0` of [[storage#Text Index]]. It runs on every host, creates no FTS5 table and touches no `triple`, `term` or `tx` row.
 - **Format 3** creates the empty derived tables of [[storage#Saved Answers]] and reads or writes no graph row.
 - **Format 4** adds the triggers `triple_add_date` and `triple_ret_date` ([[crates/tm-core/src/storage/mod.rs#DDL_DATE_GUARDS]]). A statement's dates must name the latest transaction in `tx`, strictly above the committed `meta.last_t` watermark; insertion and retraction in the same transaction are allowed. Historical rows are preserved, including references that were already non-conformant, and older engines refuse the newer format.
@@ -233,6 +233,7 @@ Migrations must respect [[time-model#Never Forget]]. They may add columns, index
 - **Format 6** creates the `lineage` table of [[branching#Files Have An Identity And A Lineage]] and inserts the file's `self` row with a fresh v4 UUID, built from SQLite's `randomblob` in a column default so every host can run it. It reads or writes no graph row. Fork records (`parent`) are written only by `fork`.
 - **Format 7** adds the merge-back and rebase tables (`merge_map`, `merge_cursor`, `merge_source`, `rebase_map`, plus append-only triggers on `merge_map`, `merge_source` and `rebase_map`, and the `merge_source_merge_t` index, in `crates/tm-core/src/storage/ddl_merge_back.sql`). It reads or writes no graph row.
 - **Format 8** creates the empty `seal_key` table of [[time-model#Erasure]] with a no-delete trigger and a destroy-once trigger (`crates/tm-core/src/storage/ddl_seal.sql`), and writer connections set `PRAGMA secure_delete = ON`. It reads or writes no graph row.
+- **Format 9** creates the sync tables of [[branching#Sync Origins Come From The Parent]] (`crates/tm-core/src/storage/ddl_sync.sql`): `origin` (number to lineage UUID, never reused), `origin_range` (counters inherited from an ancestor), `merged_from` (the origin transaction and instant of each merged statement) and `sync_peer` (the cursors; the one mutable table), with no-delete and no-update triggers on the first three, and inserts `meta.origin = 0`. No graph row is read or written.
 - A new file is created as format 1 and migrated forward like an old file, so fresh and migrated files have the same schema.
 - The bump is what keeps the derived index honest: a format-1 build, which would write strings without indexing them, refuses a format-2 file with `FormatVersion` instead of letting `term_fts` drift.
 

@@ -125,7 +125,7 @@ D35 was added on 2026-10-01: it reserves origin bits so that agent files can lat
 | D70 | Merge-back deduplicates derivations through `derive`; sync keeps both (proposed) | [[branching#Derivations Are Deduplicated On Merge-Back]] |
 | D71 | Merge-back auto-applies only clean previews; MCP apply needs `--allow-merge` (proposed) | [[branching#Merge-Back Is Policy-Gated]] |
 | D72 | Merge-back tags the parent first so it can be reverted (proposed) | [[branching#Merge-Back Tags The Parent First]] |
-| D73 | Sync origins come from the parent, with inherited id ranges (proposed) | [[branching#Sync Origins Come From The Parent]] |
+| D73 | Sync origins come from the parent, with inherited id ranges; closes the two questions `reserve-replica-id` left open: a `TX` origin occurs only as a value, and foreign ids render as `<origin>.<n>` | [[branching#Sync Origins Come From The Parent]] |
 | D74 | Erasure reports forks holding keys and crosses merge-back (proposed) | [[branching#Erasure Crosses Forks]] |
 | D75 | Rebase re-forks the parent and replays the fork's net change; no in-place pull (proposed) | [[branching#Rebase Re-Forks And Replays]] |
 | D76 | Rebase leaves conflicts in the branch to be resolved before merge-back (proposed) | [[branching#Rebase Settles Conflicts In The Branch]] |

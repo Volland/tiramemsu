@@ -228,6 +228,8 @@ The log of every operation, with its time and kind, is a view over the triple ta
 
 Correctness property: for every `t`, `asOf(t)` equals the state obtained by replaying `event` rows with time ≤ `t`. See [[tests#Time Travel]].
 
+Peer sync exports this view: a change set is the events of `(since_t, last_t]` with canonical ids ([[branching#Peers Exchange Change Sets]]). The transaction and instant at which a peer learned of a statement are local to that peer and may differ between converged files; the original ones are kept in `merged_from`.
+
 ## Never Forget
 
 No code path deletes a statement, a term or a transaction. The only mutation of a stored row is setting `t_ret` and `ret_kind` once, from NULL. Forgetting means retracting.

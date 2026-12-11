@@ -250,7 +250,13 @@ pub struct OriginContext {
     own: u16,
     accepted: Vec<u16>,
     ranges: Vec<OriginRange>,
+    /// Origin numbers, highest rank first (0 ends the list): the view option
+    /// `origin_precedence`.
+    precedence: [u16; MAX_PRECEDENCE],
 }
+
+/// The most origins a view's precedence list can name.
+pub const MAX_PRECEDENCE: usize = 8;
 
 impl OriginContext {
     /// The context of a file with origin `own`, registry `origins` and `ranges`.
@@ -263,7 +269,77 @@ impl OriginContext {
                 .filter(|n| *n != own)
                 .collect(),
             ranges: ranges.to_vec(),
+            precedence: [0; MAX_PRECEDENCE],
         }
+    }
+
+    /// This context with `order` as the origin precedence (highest rank first, at
+    /// most [`MAX_PRECEDENCE`] entries; extra entries are ignored).
+    #[must_use]
+    pub fn with_precedence(&self, order: &[u16]) -> OriginContext {
+        let mut c = self.clone();
+        c.precedence = [0; MAX_PRECEDENCE];
+        for (slot, o) in c.precedence.iter_mut().zip(order) {
+            *slot = *o;
+        }
+        c
+    }
+
+    /// The SQL `origin(eid)` of statement column `x`: the origin bits when set, else
+    /// the inherited range that covers the counter, else this file's own number.
+    fn origin_sql(&self, x: &str) -> String {
+        let mut ranges: Vec<&OriginRange> = self
+            .ranges
+            .iter()
+            .filter(|r| r.kind == IdKind::Stmt)
+            .collect();
+        ranges.sort_by_key(|r| r.hi);
+        let mut sql = format!("CASE WHEN ({x} >> 52) <> 0 THEN ({x} >> 52)");
+        for r in ranges {
+            sql.push_str(&format!(
+                " WHEN (({x} >> 4) & {}) <= {} THEN {}",
+                crate::id::COUNTER_MAX,
+                r.hi,
+                r.origin
+            ));
+        }
+        sql.push_str(&format!(" ELSE {} END", self.own));
+        sql
+    }
+
+    /// The SQL rank of statement column `x`: the position of its origin in the
+    /// precedence list (0 is highest), 99 when unlisted.
+    fn rank_sql(&self, x: &str) -> String {
+        let mut sql = format!("CASE {}", self.origin_sql(x));
+        for (i, o) in self.precedence.iter().take_while(|o| **o != 0).enumerate() {
+            sql.push_str(&format!(" WHEN {o} THEN {i}"));
+        }
+        sql.push_str(" ELSE 99 END");
+        sql
+    }
+
+    /// The visibility predicate of `origin_precedence` for rows of alias `a`: a
+    /// `sys:one` value is hidden when an overlapping live value of the same subject
+    /// comes from an origin that ranks higher. `None` without a precedence list.
+    // @tg: implements:: [[openspec:memory-merge#Cross-origin cardinality as read policies]]
+    pub fn precedence_condition(&self, a: &str) -> Option<String> {
+        if self.precedence[0] == 0 {
+            return None;
+        }
+        let iri = |lex: &str| format!("(SELECT (id << 4) FROM term WHERE tag = 0 AND lex = '{lex}')");
+        Some(format!(
+            "NOT ({a}.p IN (SELECT pc.s FROM triple pc WHERE pc.p = {} AND pc.o = {} \
+             AND pc.t_ret IS NULL) \
+             AND EXISTS (SELECT 1 FROM triple pb WHERE pb.s = {a}.s AND pb.p = {a}.p \
+             AND pb.eid <> {a}.eid AND pb.t_ret IS NULL \
+             AND ({a}.v_from IS NULL OR pb.v_to IS NULL OR {a}.v_from < pb.v_to) \
+             AND (pb.v_from IS NULL OR {a}.v_to IS NULL OR pb.v_from < {a}.v_to) \
+             AND {} < {}))",
+            iri(crate::vocab::SYS_CARDINALITY),
+            iri(crate::vocab::SYS_ONE),
+            self.rank_sql("pb.eid"),
+            self.rank_sql(&format!("{a}.eid")),
+        ))
     }
 
     /// True when this file has no origin number and no registry.
@@ -324,7 +400,23 @@ pub struct OriginScope {
     prev: Option<std::sync::Arc<OriginContext>>,
 }
 
+/// The precedence condition of the current scope for alias `a`, if it has one.
+pub fn precedence_condition(a: &str) -> Option<String> {
+    SCOPE.with(|s| s.borrow().as_ref().and_then(|c| c.precedence_condition(a)))
+}
+
+/// True when a scope is active on this thread.
+pub fn scope_active() -> bool {
+    SCOPE.with(|s| s.borrow().is_some())
+}
+
 impl OriginScope {
+    /// Enters `ctx` unless a scope is already active on this thread, which then
+    /// stays (a view's precedence list outlives the connection scope inside it).
+    pub fn enter_if_none(ctx: std::sync::Arc<OriginContext>) -> Option<OriginScope> {
+        (!scope_active()).then(|| OriginScope::enter(ctx))
+    }
+
     /// Enters `ctx`.
     pub fn enter(ctx: std::sync::Arc<OriginContext>) -> OriginScope {
         OriginScope {

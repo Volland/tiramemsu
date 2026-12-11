@@ -1,4 +1,10 @@
-## ADDED Requirements
+# memory-merge Specification
+
+## Purpose
+
+TBD - created by archiving change add-memory-merge. Update Purpose after archive.
+
+## Requirements
 
 ### Requirement: Origin registry
 In files of the sync storage format, the table `origin(n, uuid, label, registered_t)` SHALL record every known origin by lineage UUID, and `meta.origin` SHALL hold the file's origin number, 0 until set. Merging a change set from an unknown UUID SHALL register it; a number already registered to another UUID SHALL fail the merge with `OriginConflict` and leave no trace. Origin numbers SHALL never be reused.
@@ -145,3 +151,10 @@ Change sets SHALL NOT carry tags or lineage statements. Equal derivations made i
 #### Scenario: Independent derivations
 - **WHEN** A and B each derive `(v:alice v:risk "high")` from the same supports, then sync
 - **THEN** both peers hold two derived statements, and retracting one support retracts both
+
+### Requirement: Peer sync is SQLite only
+Peer sync (origin numbers, change sets, merge and the origin read policy) SHALL be available on SQLite files. On a redb file every sync operation SHALL fail with `Unsupported` naming peer sync on a redb file, writing nothing, until a later change gives the redb layout the sync tables.
+
+#### Scenario: redb file refuses sync
+- **WHEN** `origin`, `set_origin`, `export_changes` or `merge` is called on a redb file
+- **THEN** it fails with `Unsupported` and the file is unchanged

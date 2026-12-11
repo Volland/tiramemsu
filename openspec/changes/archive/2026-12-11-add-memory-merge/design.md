@@ -86,6 +86,17 @@ The virtual predicate `tm:mergedFrom` (`add-memory-merge-back` B6) relates a mer
 
 Convergence is stated over (canonical id, content, retracted). Three things are local by design and may differ between converged peers: the transaction and instant at which a peer learned of a statement or its retraction; the retraction kind when two peers retracted the same statement independently (each keeps its own, and the earliest retraction rule keeps a retraction once made); and bookkeeping that is not exchanged. Queries over `t_add`, `asOf` and retraction kinds are therefore answers about one peer's history, not about the fleet.
 
+## Implementation notes (2026-12-11)
+
+What the first implementation does differently from the text above, so the change can be archived honestly:
+
+- **SQLite only.** The sync tables, `Tx::merge`, `export_changes` and the origin policy exist for SQLite (format 9). A redb file answers `Unsupported` (requirement "Peer sync is SQLite only"); the redb layout bump and `crates/tm-store/src/engine/merge.rs` are left for a follow-up change, as for crypto-shredding.
+- **Registered origins are accepted through a per-operation scope.** `ObjectId::check_origin` and the skolem parse and render are context-free, so the facade enters a thread-local `OriginContext` (own number, registry, inherited ranges) around every read and write instead of threading a registry through about 35 call sites. Inside it a registered foreign origin is accepted and own or inherited ids map back to local ones.
+- **The decimal form with the origin folded in** (`stmt:281474976710661`) names the same id as the dotted form, so it is accepted exactly where the dotted form is, and rejected everywhere else, as before. The prose "SHALL remain rejected" holds for files with no registered origin.
+- **Change sets include the statement a retraction names**, with its closure, even when the statement was asserted before the range, so the receiver never sees a retraction of an unknown id and the result does not depend on order.
+- **`origin_precedence` is a SQL predicate on live views** (`scan_predicates`), so it covers SPARQL, Cypher and the Rust read API that go through SQL planning. Whether regions routed to the native LFTJ or path operators honour it has not been checked; as-of and history views ignore it.
+- **Storage cost** measured on SQLite: about 78 bytes per merged statement over the same statement written locally (3 000 statements), mostly the `merged_from` row.
+
 ## Risks / Trade-offs
 
 - [Two files with the same number] → `OriginConflict` at the first merge that sees both UUIDs.
