@@ -57,34 +57,31 @@ host_test! {
     }
 }
 
-// Reserved SEALED tag and the reserved sys:sensitive flag (tasks 9.11 and
-// object-encoding "Reserved SEALED tag is rejected", predicate-schema
-// "Sensitive flag is reserved").
+// The SEALED tag is a dictionary tag of the sealing format (object-encoding
+// "ObjectId layout", scenarios "Reserved SEALED tag is rejected" and "SEALED tag in
+// the sealing format"): an id no sealing wrote names no term, and no write position
+// takes a sealed id directly.
 // @tg: verifies:: [[tests#ObjectId#Reserved Tag Is Rejected]] {since: "2026-09-29", level: unit}
 host_test! {
-    fn reserved_tag_and_sensitive_flag_are_rejected(db) {
+    fn sealed_tag_cannot_be_written_directly(db) {
         db.tx(|tx| tx.assert(iri("a"), iri("p"), iri("b"), Valid::ALWAYS).map(|_| ()));
         let before = db.snapshot();
         let sealed = ObjectId::from_raw((7 << 4) | 15);
-        // decoding
+        assert_eq!(sealed.tag().unwrap(), Tag::Sealed);
+        // decoding an id that names no term
         let r = TermReader::new(4);
         let got = db.read(|e| Ok(r.decode(e, sealed, false)));
-        assert_err!(got, Error::Unsupported { feature } if feature.contains("SEALED") && feature.contains("M6"));
+        assert_err!(got, Error::InvalidTerm { .. });
         // every write position
         let res = db.try_tx(|tx| tx.assert(iri("a"), iri("p"), sealed, Valid::ALWAYS).map(|_| ()));
-        assert_err!(res, Error::Unsupported { feature } if feature.contains("SEALED"));
+        assert_err!(res, Error::InvalidTerm { .. });
         let res = db.try_tx(|tx| tx.create(sealed, iri("p"), iri("b"), Valid::ALWAYS).map(|_| ()));
-        assert_err!(res, Error::Unsupported { .. });
+        assert_err!(res, Error::InvalidTerm { .. });
         let res = db.try_tx(|tx| tx.set_volatile(iri("a"), iri("k"), sealed));
-        assert_err!(res, Error::Unsupported { .. });
-        // sys:sensitive, whatever its subject and object
-        let res = db.try_tx(|tx| {
-            tx.assert(iri("x"), iri("q"), lit("a long string to intern"), Valid::ALWAYS)?;
-            tx.assert(iri("email"), sys("sensitive"), Value::Bool(true), Valid::ALWAYS).map(|_| ())
-        });
-        assert_err!(res, Error::Unsupported { feature } if feature.contains("sys:sensitive") && feature.contains("M6"));
+        assert_err!(res, Error::InvalidTerm { .. });
+        // sys:sensitive stays out of the reserved namespace's subjects
         let res = db.try_tx(|tx| tx.create(sys("db"), sys("sensitive"), lit("x"), Valid::ALWAYS).map(|_| ()));
-        assert_err!(res, Error::Unsupported { .. });
+        assert!(res.is_err());
         assert_eq!(db.snapshot(), before);
     }
 }

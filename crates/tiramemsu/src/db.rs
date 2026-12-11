@@ -136,6 +136,17 @@ pub struct OpenOptions {
     pub backend: Backend,
     /// When commits become durable (default `Normal`). See [`Durability`].
     pub durability: Durability,
+    /// Crypto-shredding switch (default true). With `false`, sealing or reading a
+    /// sealed value fails with `MissingCapability("sealing")` and everything else
+    /// works. See [`Tx::erase_subject`].
+    pub sealing: bool,
+    /// A 256-bit key-encryption key (32 bytes). Sealing keys are then stored in
+    /// the file wrapped under it (AES-KW), so a stolen file alone reveals nothing.
+    /// Without it a wrapped file's sealed values fail with `KeyUnavailable`.
+    pub key_encryption_key: Option<Vec<u8>>,
+    /// Keeps sealing keys outside the file (OS keychain, KMS); `seal_key` then
+    /// holds only a reference.
+    pub key_provider: Option<Arc<dyn tm_core::seal::KeyProvider>>,
     /// redb only: the longest a `Normal` commit stays non-durable (default 50 ms).
     pub flush_interval: Duration,
     /// redb only: a `Normal` commit after this many non-durable ones is durable
@@ -189,6 +200,9 @@ impl Default for OpenOptions {
             reader_timeout: None,
             text_index: false,
             backend: Backend::Auto,
+            sealing: true,
+            key_encryption_key: None,
+            key_provider: None,
             durability: Durability::Normal,
             flush_interval: Duration::from_millis(50),
             flush_commits: 1000,
@@ -217,6 +231,7 @@ impl std::fmt::Debug for OpenOptions {
             .field("text_index", &self.text_index)
             .field("backend", &self.backend)
             .field("durability", &self.durability)
+            .field("sealing", &self.sealing)
             .finish()
     }
 }
@@ -322,7 +337,15 @@ impl Writer {
         f: impl FnOnce(&mut Tx<'_>) -> Result<()>,
     ) -> Result<TxReport> {
         match self {
-            Writer::Sql(s) => s.transact(opts, |tx| f(&mut Tx::new(tx))),
+            Writer::Sql(s) => {
+                let report = s.transact(opts, |tx| f(&mut Tx::new(tx)))?;
+                if !report.erased.is_empty() {
+                    // the destroyed key's old page images leave the WAL
+                    s.executor()
+                        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+                }
+                Ok(report)
+            }
             Writer::Kv(e) => e.transact(opts, |tx| f(&mut Tx::new(tx))),
         }
     }
@@ -697,6 +720,7 @@ impl Db {
     }
 
     fn open_sqlite(host: impl Host, path: &Path, opts: OpenOptions) -> Result<Db> {
+        seal_keys(&opts)?; // validates the key-encryption key before the file is touched
         let engine = open_engine(&host, &opts)?;
 
         let tuning = storage::SqliteTuning {
@@ -717,6 +741,23 @@ impl Db {
                 sqlite_wal_autocheckpoint: opts.sqlite_wal_autocheckpoint,
             },
         )?;
+        let keys = match &engine {
+            Some(e) => e.seal_keys().clone(),
+            None => seal_keys(&opts)?,
+        };
+        store.set_seal_keys(keys.clone());
+        // a build without the `sealing` feature cannot read sealed values
+        if !tm_core::seal::BUILT
+            && store
+                .executor()
+                .query_i64("SELECT count(*) FROM seal_key", &[])?
+                .unwrap_or(0)
+                > 0
+        {
+            return Err(Error::MissingCapability {
+                capability: "sealing".to_string(),
+            });
+        }
         let caps = store.capabilities();
         match opts.durability {
             Durability::Normal => {}
@@ -757,7 +798,7 @@ impl Db {
             backend: Backend::Sqlite,
             released: Released::default(),
             pool,
-            terms: TermReader::new(opts.term_cache_capacity),
+            terms: TermReader::new(opts.term_cache_capacity).with_keys(keys),
             engine,
             caps,
             #[cfg(feature = "exec")]
@@ -1090,7 +1131,7 @@ impl Db {
     where
         F: FnOnce(&mut Tx<'_>) -> Result<()>,
     {
-        let _held = HeldGuard::acquire(self.id)?;
+        let held = HeldGuard::acquire(self.id)?;
         #[cfg(feature = "exec")]
         let engine = self.engine.clone();
         let mut guard = self.lock_bounded(false)?;
@@ -1168,7 +1209,15 @@ impl Db {
             }
             r
         });
-        report
+        // the forks that still hold a destroyed key are read once the write is over
+        drop(guard);
+        drop(held);
+        report.map(|mut r| {
+            if !r.erased.is_empty() {
+                r.forks_holding_key = self.forks_holding_key_before(r.t.0);
+            }
+            r
+        })
     }
 
     /// [`Db::transact`] as one operation bounded by `budget`. The deadline and the
@@ -1320,6 +1369,18 @@ impl Db {
 /// Runs `f` on the writer with the current operation's stop conditions installed on
 /// its connection (when there are any), removing them afterwards, also when `f`
 /// panics.
+/// The key manager of `opts`: raw keys in the file, keys wrapped under the
+/// key-encryption key, keys with the provider, or sealing switched off.
+fn seal_keys(opts: &OpenOptions) -> Result<Arc<tm_core::seal::SealKeys>> {
+    if !opts.sealing {
+        return Ok(Arc::new(tm_core::seal::SealKeys::disabled()));
+    }
+    Ok(Arc::new(tm_core::seal::SealKeys::with(
+        opts.key_encryption_key.clone(),
+        opts.key_provider.clone(),
+    )?))
+}
+
 fn armed<R>(store: &mut Writer, f: impl FnOnce(&mut Writer) -> Result<R>) -> Result<R> {
     let Some(interrupt) = budget::interrupt() else {
         return f(store);
@@ -1382,7 +1443,11 @@ fn build_engine(opts: &OpenOptions) -> Option<Arc<Engine>> {
         reg.add(op.clone());
     }
     let engine = Engine::new(opts.planner, reg, opts.term_cache_capacity)
-        .with_parallel_threshold(opts.parallel_threshold);
+        .with_parallel_threshold(opts.parallel_threshold)
+        .with_seal_keys(seal_keys(opts).unwrap_or_else(|_| {
+            // an invalid key-encryption key is reported by `open_sqlite`
+            Arc::new(tm_core::seal::SealKeys::disabled())
+        }));
     // goal calls from SPARQL and Cypher (`add-datalog-query-calls`)
     #[cfg(feature = "datalog")]
     let engine = engine.with_datalog_provider(Arc::new(crate::datalog_call::Provider {

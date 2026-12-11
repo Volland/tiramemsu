@@ -92,6 +92,13 @@ impl crate::engine::IntoObject for Obj {
             Obj::Val(v) => v.into_object(tx),
         }
     }
+
+    fn into_object_for(self, tx: &mut Tx<'_>, s: ObjectId, p: ObjectId) -> Result<ObjectId> {
+        match self {
+            Obj::Id(id) => id.into_object(tx),
+            Obj::Val(v) => v.into_object_for(tx, s, p),
+        }
+    }
 }
 
 /// The write API of a transaction engine, object-safe.
@@ -157,6 +164,8 @@ pub trait TxOps {
     fn set_prefix(&mut self, name: &str, iri: &str) -> Result<()>;
     fn set_volatile(&mut self, s: Obj, key: Obj, value: Obj) -> Result<()>;
     fn clear_volatile(&mut self, s: Obj, key: Obj) -> Result<()>;
+    fn erase_subject(&mut self, subject: Obj) -> Result<bool>;
+    fn seal_for(&mut self, s: Obj, p: Obj, value: &Value) -> Result<ObjectId>;
     fn import_bundle(&mut self, bundle: &Bundle) -> Result<ImportReport>;
     fn embedding_model(&mut self, model: Obj) -> Result<Option<EmbeddingModel>>;
     fn define_embedding_model(&mut self, model: Obj, def: &EmbeddingModel) -> Result<bool>;
@@ -382,6 +391,20 @@ macro_rules! forward_tx_ops {
         }
         fn set_prefix(&mut self, name: &str, iri: &str) -> $crate::handle::__Result<()> {
             Self::set_prefix(self, name, iri)
+        }
+        fn erase_subject(
+            &mut self,
+            subject: $crate::handle::__Obj,
+        ) -> $crate::handle::__Result<bool> {
+            Self::erase_subject(self, subject)
+        }
+        fn seal_for(
+            &mut self,
+            s: $crate::handle::__Obj,
+            p: $crate::handle::__Obj,
+            value: &$crate::Value,
+        ) -> $crate::handle::__Result<$crate::ObjectId> {
+            Self::seal_for(self, s, p, value)
         }
         fn set_volatile(
             &mut self,
@@ -710,6 +733,32 @@ impl<'a> TxHandle<'a> {
     /// Declares prefix `name` for `iri`.
     pub fn set_prefix(&mut self, name: &str, iri: &str) -> Result<()> {
         self.ops.set_prefix(name, iri)
+    }
+
+    /// Erases a data subject: destroys its sealing key, so every sealed value of
+    /// it reads as `sys:Erased` while every statement, time and history row stays.
+    /// Returns false when the subject has no live key.
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` on a backend that cannot seal (redb), `InvalidTerm` for a
+    /// subject that is not an IRI, node or blank node, `KeyUnavailable` when the
+    /// key provider cannot destroy the key.
+    pub fn erase_subject(&mut self, subject: impl IntoObj) -> Result<bool> {
+        self.ops.erase_subject(subject.into_obj())
+    }
+
+    /// The sealed term of `value` for statement `(s, p, _)`: the plaintext sealed
+    /// under the key of `s`'s data subject, without writing a statement. Merge-back
+    /// uses it to re-seal a child's value under the parent's key.
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` on a backend that cannot seal, `InvalidTerm` when `value` is not
+    /// a literal.
+    #[doc(hidden)]
+    pub fn seal_for(&mut self, s: impl IntoObj, p: impl IntoObj, value: &Value) -> Result<ObjectId> {
+        self.ops.seal_for(s.into_obj(), p.into_obj(), value)
     }
 
     /// Upserts a volatile value.

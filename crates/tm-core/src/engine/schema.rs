@@ -50,6 +50,8 @@ pub struct PredicateSchema {
     pub subject_types: Vec<ObjectId>,
     /// `sys:isEdge` value.
     pub is_edge: Option<bool>,
+    /// `sys:sensitive true`: literal objects are sealed per data subject.
+    pub sensitive: bool,
 }
 
 /// One of the schema flags.
@@ -60,6 +62,7 @@ pub(crate) enum Flag {
     ValueType,
     SubjectType,
     IsEdge,
+    Sensitive,
 }
 
 impl Flag {
@@ -70,6 +73,7 @@ impl Flag {
             vocab::SYS_VALUE_TYPE => Some(Flag::ValueType),
             vocab::SYS_SUBJECT_TYPE => Some(Flag::SubjectType),
             vocab::SYS_IS_EDGE => Some(Flag::IsEdge),
+            vocab::SYS_SENSITIVE => Some(Flag::Sensitive),
             _ => None,
         }
     }
@@ -114,6 +118,7 @@ impl Tx<'_> {
             self.sys_lookup(vocab::SYS_VALUE_TYPE)?,
             self.sys_lookup(vocab::SYS_IS_EDGE)?,
             self.sys_lookup(vocab::SYS_SUBJECT_TYPE)?,
+            self.sys_lookup(vocab::SYS_SENSITIVE)?,
         ];
         let mut schema = PredicateSchema::default();
         if ids.iter().any(Option::is_some) {
@@ -121,7 +126,7 @@ impl Tx<'_> {
             let raw = |o: Option<ObjectId>| SqlValue::Integer(o.map_or(0, ObjectId::raw));
             let rows = self.exec.rows(
                 "SELECT p, o FROM triple WHERE s = +?1 AND t_ret IS NULL \
-                 AND p IN (+?2, +?3, +?4, +?5, +?6) ORDER BY eid",
+                 AND p IN (+?2, +?3, +?4, +?5, +?6, +?7) ORDER BY eid",
                 &[
                     SqlValue::Integer(p.raw()),
                     raw(ids[0]),
@@ -129,6 +134,7 @@ impl Tx<'_> {
                     raw(ids[2]),
                     raw(ids[3]),
                     raw(ids[4]),
+                    raw(ids[5]),
                 ],
             )?;
             for r in rows {
@@ -144,6 +150,8 @@ impl Tx<'_> {
                     schema.is_edge = Some(o == TRUE);
                 } else if fp == ids[4] {
                     schema.subject_types.push(o);
+                } else if fp == ids[5] {
+                    schema.sensitive = o == TRUE;
                 }
             }
         }
@@ -255,6 +263,22 @@ impl Tx<'_> {
     /// narrowed set of the remaining values. Retracting the last value lifts the
     /// constraint; retracting any other statement is not a schema change here.
     pub(crate) fn validate_flag_retraction(&mut self, e: Eid) -> Result<()> {
+        // `sys:sensitive` is permanent: a later value under a name users believe is
+        // protected would be plaintext
+        if let Some(sens) = self.sys_lookup(vocab::SYS_SENSITIVE)? {
+            let flagged = self.exec.first_row(
+                "SELECT 1 FROM triple WHERE eid = ?1 AND p = +?2 AND t_ret IS NULL",
+                &[
+                    SqlValue::Integer(e.oid().raw()),
+                    SqlValue::Integer(sens.raw()),
+                ],
+            )?;
+            if flagged.is_some() {
+                return Err(Error::Unsupported {
+                    feature: "retracting sys:sensitive".to_string(),
+                });
+            }
+        }
         let Some(st) = self.sys_lookup(vocab::SYS_SUBJECT_TYPE)? else {
             return Ok(());
         };
@@ -314,6 +338,8 @@ impl Tx<'_> {
                 )
             }
             Flag::Unique | Flag::IsEdge => (otag == Tag::Bool, Tag::Bool),
+            // the flag has one meaning, so only `true` is a value
+            Flag::Sensitive => (o == TRUE, Tag::Bool),
             Flag::ValueType => {
                 let iri = self.iri_of(o)?;
                 let ok = match iri.as_deref() {
@@ -377,6 +403,11 @@ impl Tx<'_> {
                 if o != TRUE {
                     return Ok(());
                 }
+                if self.schema(x)?.sensitive {
+                    return Err(Error::Unsupported {
+                        feature: "sys:unique on a sys:sensitive predicate".to_string(),
+                    });
+                }
                 let rows = self.exec.rows(
                     "SELECT eid FROM triple WHERE p = ?1 AND t_ret IS NULL AND o IN \
                      (SELECT o FROM triple WHERE p = ?1 AND t_ret IS NULL \
@@ -413,6 +444,22 @@ impl Tx<'_> {
                 violating = self.subject_type_violations(x, &tags)?;
             }
             Flag::IsEdge => return Ok(()),
+            Flag::Sensitive => {
+                if self.schema(x)?.unique {
+                    return Err(Error::Unsupported {
+                        feature: "sys:sensitive on a sys:unique predicate".to_string(),
+                    });
+                }
+                // plaintext already stored under this predicate would stay in history
+                // forever, so the flag only goes on a predicate no statement has used
+                let rows = self.exec.rows(
+                    "SELECT eid FROM triple WHERE p = ?1 ORDER BY eid",
+                    &[SqlValue::Integer(x.raw())],
+                )?;
+                for r in rows {
+                    push(&mut violating, r[0].as_i64());
+                }
+            }
         }
         if violating.is_empty() {
             return Ok(());

@@ -28,7 +28,7 @@ impl std::fmt::Debug for Migration {
 /// The migrations of this build: format 1 to 2 adds the text-index bookkeeping,
 /// format 2 to 3 the saved-answer tables, format 3 to 4 the transaction-date guards,
 /// format 4 to 5 the embedding table, format 5 to 6 the lineage table, format 6 to 7
-/// the merge-back and rebase tables.
+/// the merge-back and rebase tables, format 7 to 8 the `seal_key` table.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         from: 1,
@@ -54,7 +54,23 @@ pub const MIGRATIONS: &[Migration] = &[
         from: 6,
         apply: v6_to_v7,
     },
+    Migration {
+        from: 7,
+        apply: v7_to_v8,
+    },
 ];
+
+/// Format 7 to 8: the empty `seal_key` table of crypto-shredding (OpenSpec change
+/// `add-crypto-shredding`) with its no-delete and destroy-once triggers. No graph
+/// row is read or written. A file stays usable by a build without the `sealing`
+/// feature until its first key is created.
+// @lat: [[time-model#Erasure]]
+fn v7_to_v8(exec: &mut dyn Executor) -> Result<()> {
+    for stmt in super::split_statements(super::DDL_SEAL) {
+        exec.execute_batch(&stmt)?;
+    }
+    Ok(())
+}
 
 /// Format 6 to 7: the `merge_map`, `merge_cursor`, `merge_source` and `rebase_map`
 /// tables (OpenSpec changes `add-memory-merge-back` and `add-memory-rebase`). No graph

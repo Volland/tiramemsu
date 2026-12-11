@@ -64,14 +64,24 @@ pub struct SqlStore<'a> {
     exec: RefCell<Conn<'a>>,
     /// Set for a transaction of [`SqlBackend`]: the slot its connection returns to.
     home: Option<Slot>,
+    /// The key manager that opens `SEALED` terms (see [`SqlStore::with_keys`]).
+    keys: Option<std::sync::Arc<crate::seal::SealKeys>>,
 }
 
 impl<'a> SqlStore<'a> {
+    /// This store with the key manager of its database, so sealed terms can be read.
+    #[must_use]
+    pub fn with_keys(mut self, keys: std::sync::Arc<crate::seal::SealKeys>) -> SqlStore<'a> {
+        self.keys = Some(keys);
+        self
+    }
+
     /// Wraps a connection; the caller owns the transaction around it.
     pub fn new(exec: &'a mut dyn Executor) -> SqlStore<'a> {
         SqlStore {
             exec: RefCell::new(Conn::Borrowed(exec)),
             home: None,
+            keys: None,
         }
     }
 
@@ -147,6 +157,30 @@ impl ReadStore for SqlStore<'_> {
             lang: t.lang,
             num: t.num,
         }))
+    }
+
+    fn unseal(&self, lex: &str) -> Result<crate::Value> {
+        let keys = self
+            .keys
+            .clone()
+            .ok_or_else(|| Error::unsupported("sealed values without a key manager"))?;
+        let mut exec = self.exec.try_borrow_mut().map_err(|_| Error::Reentrant)?;
+        keys.unseal(exec.get()?, lex)
+    }
+
+    fn erased_subjects_since(&self, t: i64) -> Result<Vec<i64>> {
+        let rows = match self.rows(
+            "SELECT DISTINCT subject FROM seal_key k WHERE destroyed_t > ?1 \
+             AND NOT EXISTS (SELECT 1 FROM seal_key l WHERE l.subject = k.subject \
+             AND l.destroyed_t IS NULL) ORDER BY subject",
+            &[SqlValue::Integer(t)],
+        ) {
+            Ok(r) => r,
+            // a file older than the sealing format has no keys
+            Err(e) if e.to_string().contains("no such table") => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        Ok(rows.iter().filter_map(|r| r[0].as_i64()).collect())
     }
 
     fn term_id(&self, k: &TermKey) -> Result<Option<i64>> {
@@ -732,6 +766,7 @@ impl SqlBackend {
         Ok(SqlStore {
             exec: RefCell::new(Conn::Owned(exec)),
             home: Some(self.slot.clone()),
+            keys: None,
         })
     }
 }

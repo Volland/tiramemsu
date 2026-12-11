@@ -463,6 +463,12 @@ pub struct TxReport {
     pub memberships: Vec<Eid>,
     /// Every retracted membership with its kind, listed here and not in `retracted`.
     pub memberships_retracted: Vec<(Eid, RetKind)>,
+    /// The data subjects whose sealing key `erase_subject` destroyed.
+    pub erased: Vec<ObjectId>,
+    /// The UUIDs of the forks that still hold a copy of an erased key: not
+    /// discarded, and recorded by a transaction before this one. Filled by the
+    /// facade (`tiramemsu::Db`); empty when nothing was erased.
+    pub forks_holding_key: Vec<String>,
     /// The Datalog constraints evaluated at commit.
     pub constraint_checks: u64,
     /// The changed statements those checks started from.

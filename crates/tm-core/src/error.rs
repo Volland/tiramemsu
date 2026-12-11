@@ -234,6 +234,26 @@ pub enum Error {
         /// The missing capability name.
         capability: String,
     },
+    /// A sealed value's key could not be obtained: a wrapped key without its
+    /// key-encryption key, an external key provider that is down, or a build
+    /// without the `sealing` feature. Other values stay readable.
+    #[error("sealing key unavailable: {reason}")]
+    KeyUnavailable {
+        /// Why the key could not be obtained.
+        reason: String,
+    },
+    /// An embedding was supplied for a statement whose object is sealed.
+    #[error("statement {eid} has a sealed object and cannot be embedded")]
+    SealedValue {
+        /// The sealed statement.
+        eid: Eid,
+    },
+    /// A saved query compares a sensitive predicate with a literal constant.
+    #[error("a saved query compares sensitive predicate {predicate} with a constant")]
+    SensitiveConstant {
+        /// The sensitive predicate.
+        predicate: String,
+    },
     /// A value of the wrong kind in a position, or an unknown term id.
     #[error("invalid term in {position:?} position: {reason}")]
     InvalidTerm {

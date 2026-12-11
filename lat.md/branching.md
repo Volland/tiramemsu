@@ -270,8 +270,8 @@ A foreign transaction is only a value, so no second clock appears, and `tm:merge
 
 ## Erasure Crosses Forks
 
-D74 (proposed): once `add-crypto-shredding` lands, a fork holds copies of its parent's keys, so `erase_subject` lists the live forks that still hold the subject's key, and merge-back carries erasures in both directions.
+D74 (accepted, 2026-12-11): a fork holds copies of its parent's keys, so `erase_subject` lists the live forks that still hold the key (`TxReport::forks_holding_key`), and merge-back reports the child's erasures and carries them over on request.
 
 - motivated_by:: [[time-model#Erasure]] {weight: primary, since: "2026-12-03"}
 
-Sealed values compare by stored ciphertext, so an erased copy and an intact copy of the same statement are equal content, not a conflict. Merge-back re-seals child values under the parent's key. A host that knows the fork directory (the MCP server, `tm erase --with-forks`) erases in every fork it can open and reports the rest.
+Sealed values compare by stored ciphertext, so an erased copy and an intact copy of the same statement are equal content, not a conflict. Merge-back re-seals child values under the parent's key. A host that knows the fork directory (`tm erase --with-forks`) erases in every fork it can open and reports the rest. The report and `tm erase` are in [[crates/tiramemsu/src/fork.rs]] and [[crates/tiramemsu-cli/src/fork.rs]]; the command fails, naming them, when a fork that holds the key could not be erased. Merge-back decrypts a child-new sealed value with the child's key and seals it again under the parent's (`ReadStore::unseal`, `TxHandle::seal_for`), leaves out one the child already erased, and reports the subjects the child erased in `erased_in_child`; with `propagate_erasure` (`tm merge-back --propagate-erasure`, never through MCP) it destroys their keys in the parent too.

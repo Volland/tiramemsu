@@ -6,7 +6,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, RwLock};
 
 use tm_core::term::{load_term, TermKey};
-use tm_core::{codec, Executor, ObjectId, Result, SqlValue, Value};
+use tm_core::{codec, Executor, ObjectId, Result, SqlValue, Tag, Value};
 
 use crate::error::invalid;
 use crate::path::row::{virtual_pred_iri, Path};
@@ -217,6 +217,12 @@ pub enum CacheMode {
 pub trait TermLoad {
     /// The term with this dictionary id.
     fn load(&mut self, id: i64) -> Result<Option<tm_core::term::Term>>;
+
+    /// The value of a sealed term (`Value::Erased` once its key is destroyed).
+    /// A storage-trait snapshot has no sealed terms, so the default refuses.
+    fn unseal(&mut self, _keys: &tm_core::seal::SealKeys, _lex: &str) -> Result<Value> {
+        Err(invalid("a sealed value on a backend without sealing".to_string()))
+    }
 }
 
 /// [`TermLoad`] on a SQL connection.
@@ -226,6 +232,10 @@ impl TermLoad for ExecLoad<'_> {
     fn load(&mut self, id: i64) -> Result<Option<tm_core::term::Term>> {
         load_term(self.0, id)
     }
+
+    fn unseal(&mut self, keys: &tm_core::seal::SealKeys, lex: &str) -> Result<Value> {
+        keys.unseal(self.0, lex)
+    }
 }
 
 /// Decodes the cells of one query on the connection that ran it.
@@ -234,6 +244,7 @@ pub struct Decoder<'a> {
     mode: CacheMode,
     scoped: HashMap<i64, Value>,
     synthetic: &'a HashMap<i64, Value>,
+    keys: Option<Arc<tm_core::seal::SealKeys>>,
     /// Counters reported in the result.
     pub stats: ExecStats,
 }
@@ -251,8 +262,16 @@ impl<'a> Decoder<'a> {
             mode,
             scoped: HashMap::new(),
             synthetic,
+            keys: None,
             stats: ExecStats::default(),
         }
+    }
+
+    /// A decoder that unseals sealed terms with `keys`.
+    #[must_use]
+    pub fn with_keys(mut self, keys: Arc<tm_core::seal::SealKeys>) -> Decoder<'a> {
+        self.keys = Some(keys);
+        self
     }
 
     /// Decodes one ObjectId.
@@ -279,6 +298,13 @@ impl<'a> Decoder<'a> {
             .load(id.unsigned_payload() as i64)?
             .filter(|t| t.tag == tag)
             .ok_or_else(|| invalid(format!("unknown term id {id:?}")))?;
+        if t.tag == Tag::Sealed {
+            // plaintext never enters a term cache: it is decrypted per read
+            let keys = self.keys.clone().ok_or_else(|| {
+                invalid("a sealed value was read without a key manager".to_string())
+            })?;
+            return exec.unseal(&keys, &t.lex);
+        }
         let dt = match t.dt {
             Some(dt) => match self.term(exec, dt)? {
                 Value::Iri(s) => Some(s),

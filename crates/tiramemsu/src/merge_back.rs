@@ -88,7 +88,10 @@ impl Db {
     ) -> Result<R> {
         match self.kv() {
             Some(k) => f(&*k.store.read()?),
-            None => self.read_committed(|e| f(&tm_core::sqlstore::SqlStore::new(e))),
+            None => {
+                let keys = self.term_reader().keys().clone();
+                self.read_committed(|e| f(&tm_core::sqlstore::SqlStore::new(e).with_keys(keys)))
+            }
         }
     }
 

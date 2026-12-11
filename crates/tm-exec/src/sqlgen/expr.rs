@@ -411,7 +411,7 @@ impl Gen<'_> {
                 let x = self.val_sql(v);
                 let sql = match (&v.dom, f) {
                     (Dom::Term, Func::IsIri) => format!("(({x} & 15) IN (0, 1, 3, 4))"),
-                    (Dom::Term, Func::IsLiteral) => format!("(({x} & 15) BETWEEN 5 AND 14)"),
+                    (Dom::Term, Func::IsLiteral) => format!("(({x} & 15) BETWEEN 5 AND 15)"),
                     (Dom::Term, _) => format!("(({x} & 15) IN (5, 13, 14))"),
                     (Dom::Computed(VClass::Iri), Func::IsIri) => {
                         format!("CASE WHEN {x} IS NULL THEN NULL ELSE 1 END")

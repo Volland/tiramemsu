@@ -443,7 +443,7 @@ For INT, DATE and DATETIME, integer order of the ObjectIds equals value order, n
 
 ### Reserved Tag Is Rejected
 
-Format 1 rejects tag 15 `SEALED` in stored values and the `sys:sensitive` schema flag, until M6. See [[time-model#Erasure]].
+Tag 15 `SEALED` names a sealed dictionary term: an id no sealing wrote decodes to `InvalidTerm`, and no write position takes a sealed id directly. See [[time-model#Erasure]].
 
 ### Origin And Counter Split
 

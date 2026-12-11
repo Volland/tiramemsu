@@ -6,11 +6,12 @@ use crate::vocab;
 
 /// Checks that a user write may use predicate `p_iri` with a subject of tag `s_tag`.
 ///
-/// `sys:sensitive` is rejected with `Unsupported` (reserved for M6) before the
-/// allow-list, so the caller learns why.
+/// `sys:sensitive` is accepted in a build with the `sealing` feature; without it
+/// the flag is rejected with `Unsupported` before the allow-list, so the caller
+/// learns why.
 // @lat: [[data-model#Vocabulary Mapping#Reserved Namespaces]]
 pub fn check_predicate(p_iri: &str, s_tag: Tag) -> Result<()> {
-    if p_iri == vocab::SYS_SENSITIVE {
+    if cfg!(not(feature = "sealing")) && p_iri == vocab::SYS_SENSITIVE {
         return Err(Error::Unsupported {
             feature: vocab::SENSITIVE_FEATURE.to_string(),
         });
@@ -31,6 +32,19 @@ pub fn check_predicate(p_iri: &str, s_tag: Tag) -> Result<()> {
             return Ok(());
         }
         return Err(Error::ReservedNamespace(p_iri.to_string()));
+    }
+    Ok(())
+}
+
+/// Rejects `sys:sensitive` on a backend that cannot seal values (the redb store and
+/// the native runner): accepting the flag there would store plaintext under a name
+/// users believe is protected.
+// @tg: implements:: [[openspec:crypto-shredding#Sensitive predicates]]
+pub fn check_backend_cannot_seal(p_iri: &str) -> Result<()> {
+    if p_iri == vocab::SYS_SENSITIVE {
+        return Err(Error::Unsupported {
+            feature: "sys:sensitive on a backend without sealing (redb)".to_string(),
+        });
     }
     Ok(())
 }
@@ -70,10 +84,10 @@ mod tests {
             check_predicate("urn:tiramemsu:tm:txAdded", Tag::Stmt),
             Err(Error::ReservedNamespace(_))
         ));
-        assert!(matches!(
-            check_predicate("urn:tiramemsu:sys:sensitive", Tag::Iri),
-            Err(Error::Unsupported { .. })
-        ));
+        assert_eq!(
+            check_predicate("urn:tiramemsu:sys:sensitive", Tag::Iri).is_ok(),
+            cfg!(feature = "sealing")
+        );
         assert!(matches!(
             check_predicate("urn:tiramemsu:sys:inGraph", Tag::Stmt),
             Err(Error::ReservedNamespace(m)) if m == vocab::SYS_IN_GRAPH

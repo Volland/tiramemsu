@@ -262,6 +262,9 @@ pub struct MergeBackArgs {
     /// Allow merging an expired fork.
     #[arg(long)]
     pub allow_expired: bool,
+    /// Erase in the parent the data subjects the fork erased (destroy their keys).
+    #[arg(long)]
+    pub propagate_erasure: bool,
     /// Skip creating the automatic pre-merge tag.
     #[arg(long)]
     pub no_tag: bool,
@@ -317,6 +320,7 @@ pub fn merge_back(parent: &Db, child: &Db, a: &MergeBackArgs) -> Result<()> {
         through: a.through,
         expect: a.expect.clone(),
         allow_expired: a.allow_expired,
+        propagate_erasure: a.propagate_erasure,
         ..MergeBackOptions::default()
     };
     if !a.filter_graph.is_empty() || !a.filter_predicate.is_empty() {
@@ -353,6 +357,20 @@ pub fn merge_back(parent: &Db, child: &Db, a: &MergeBackArgs) -> Result<()> {
         }
         if let Some(tag) = &rep.tag {
             println!("tag: {tag}");
+        }
+        for s in &rep.erased_in_child {
+            let done = rep.erasures_propagated.contains(s);
+            println!(
+                "erased in the fork: {s}{}",
+                if done {
+                    " (erased here too)"
+                } else {
+                    " (still readable here; use --propagate-erasure)"
+                }
+            );
+        }
+        if rep.erased_skipped > 0 {
+            println!("{} erased value(s) of the fork were left out", rep.erased_skipped);
         }
     }
     Ok(())
@@ -505,4 +523,62 @@ pub fn rebase(parent: &Db, old: &Db, a: &RebaseArgs) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Arguments of `tm erase`.
+#[derive(Args)]
+pub struct EraseArgs {
+    /// The database.
+    pub file: PathBuf,
+    /// The data subject (an IRI) whose sealing key is destroyed.
+    pub subject: String,
+    /// Also erase it in every fork of the database found in DIR that opens.
+    #[arg(long, value_name = "DIR")]
+    pub with_forks: Option<PathBuf>,
+}
+
+/// `tm erase FILE SUBJECT [--with-forks DIR]`: crypto-shred a data subject and the
+/// copies of its key that forks hold. Fails (after doing what it can) when a fork
+/// that holds the key could not be erased, naming it.
+// @tg: implements:: [[openspec:memory-fork#Erasure reports forks holding a key]]
+pub fn erase(db: &Db, a: &EraseArgs) -> Result<()> {
+    let subject = Value::iri(a.subject.clone());
+    let report = db.transact(TxOptions::default(), |tx| tx.erase_subject(subject.clone()).map(|_| ()))?;
+    println!(
+        "{} in {}",
+        if report.erased.is_empty() {
+            "no key to destroy"
+        } else {
+            "destroyed the key"
+        },
+        a.file.display()
+    );
+    let mut holding: Vec<String> = report.forks_holding_key.clone();
+    if let Some(dir) = &a.with_forks {
+        for f in db.scan_forks(dir)? {
+            if !holding.contains(&f.uuid) {
+                continue;
+            }
+            let done = Db::open(&f.path, OpenOptions::default()).and_then(|child| {
+                child.transact(TxOptions::default(), |tx| tx.erase_subject(subject.clone()).map(|_| ()))
+            });
+            match done {
+                Ok(_) => {
+                    println!("erased in fork {} ({})", f.uuid, f.path.display());
+                    holding.retain(|u| u != &f.uuid);
+                }
+                Err(e) => println!("could not erase in fork {} ({}): {e}", f.uuid, f.path.display()),
+            }
+        }
+    }
+    if holding.is_empty() {
+        return Ok(());
+    }
+    for u in &holding {
+        println!("fork {u} still holds the key");
+    }
+    Err(Error::unsupported(format!(
+        "{} fork(s) still hold the key; erase them too",
+        holding.len()
+    )))
 }

@@ -95,6 +95,7 @@ impl Tx<'_> {
         self.check_positions(row.s, row.p, new_o)?;
         let p_iri = self.iri_of(row.p)?.unwrap_or_default();
         reserved::check_predicate(&p_iri, row.s.tag()?)?;
+        reserved::check_backend_cannot_seal(&p_iri)?;
         let flag = Flag::from_iri(&p_iri);
         match flag {
             Some(f) => {

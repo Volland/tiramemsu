@@ -407,6 +407,23 @@ pub fn bundle(store: &dyn ReadStore, spec: &ViewSpec, root: Eid) -> Result<tm_co
     )
 }
 
+/// [`bundle`] with the eids withheld for sealing (`tm_core::read::bundle_with`).
+pub fn bundle_with(
+    store: &dyn ReadStore,
+    spec: &ViewSpec,
+    root: Eid,
+) -> Result<tm_core::BundleExport> {
+    let view = View::resolve(store, spec)?;
+    tm_core::bundle::export_with(
+        &mut StoreSource {
+            store,
+            view,
+            terms: TermCache::new(256),
+        },
+        root,
+    )
+}
+
 /// The current `@vocab` and prefix table (`tm_core::mapping::read_settings` on a
 /// snapshot).
 pub fn settings(store: &dyn ReadStore) -> Result<tm_core::mapping::Settings> {

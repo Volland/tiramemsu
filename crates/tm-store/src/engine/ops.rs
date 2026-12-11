@@ -298,6 +298,7 @@ impl Tx<'_> {
         let info = self.pred_info(p)?;
         if writer == Writer::User {
             reserved::check_predicate(&info.iri, s.tag()?)?;
+            reserved::check_backend_cannot_seal(&info.iri)?;
             if s.tag()? == Tag::Iri {
                 if let Some(s_iri) = self.iri_of(s)? {
                     reserved::check_subject(&s_iri)?;

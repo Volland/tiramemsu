@@ -454,7 +454,8 @@ fn embeddings_cannot_be_rewritten_or_deleted_and_older_files_migrate() {
     // a format-4 file (no embedding table) migrates to format 5 on open
     conn.execute_batch(
         "DROP TRIGGER embedding_no_delete; DROP TRIGGER embedding_no_update; \
-         DROP TABLE embedding; DROP TABLE lineage; UPDATE meta SET value = 4 WHERE key = 'format_version';",
+         DROP TABLE embedding; DROP TABLE lineage; DROP TABLE seal_key; DROP TABLE merge_map; \
+         DROP TABLE merge_cursor; DROP TABLE merge_source; DROP TABLE rebase_map; UPDATE meta SET value = 4 WHERE key = 'format_version';",
     )
     .unwrap();
     drop(conn);

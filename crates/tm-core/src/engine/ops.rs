@@ -61,11 +61,9 @@ impl Tx<'_> {
         o: impl IntoObject,
         opts: AssertOpts,
     ) -> Result<Asserted> {
-        let (s, p, o) = (
-            s.into_object(self)?,
-            p.into_object(self)?,
-            o.into_object(self)?,
-        );
+        let s = s.into_object(self)?;
+        let p = p.into_object(self)?;
+        let o = o.into_object_for(self, s, p)?;
         let r = self.write(s, p, o, opts.valid, true, Writer::User)?;
         if let Asserted::Existing(e) = r {
             self.existing.push(e);
@@ -84,11 +82,9 @@ impl Tx<'_> {
         o: impl IntoObject,
         valid: Valid,
     ) -> Result<Eid> {
-        let (s, p, o) = (
-            s.into_object(self)?,
-            p.into_object(self)?,
-            o.into_object(self)?,
-        );
+        let s = s.into_object(self)?;
+        let p = p.into_object(self)?;
+        let o = o.into_object_for(self, s, p)?;
         Ok(self.write(s, p, o, valid, false, Writer::User)?.eid())
     }
 
@@ -103,11 +99,9 @@ impl Tx<'_> {
         o: impl IntoObject,
         valid: Valid,
     ) -> Result<Eid> {
-        let (s, p, o) = (
-            s.into_object(self)?,
-            p.into_object(self)?,
-            o.into_object(self)?,
-        );
+        let s = s.into_object(self)?;
+        let p = p.into_object(self)?;
+        let o = o.into_object_for(self, s, p)?;
         Ok(self.write(s, p, o, valid, false, Writer::Engine)?.eid())
     }
 
@@ -126,11 +120,9 @@ impl Tx<'_> {
         idempotent: bool,
         allow_dead_refs: bool,
     ) -> Result<Asserted> {
-        let (s, p, o) = (
-            s.into_object(self)?,
-            p.into_object(self)?,
-            o.into_object(self)?,
-        );
+        let s = s.into_object(self)?;
+        let p = p.into_object(self)?;
+        let o = o.into_object_for(self, s, p)?;
         self.write_no_cardinality(s, p, o, valid, idempotent, allow_dead_refs)
     }
 
@@ -144,6 +136,7 @@ impl Tx<'_> {
         allow_dead_refs: bool,
     ) -> Result<Asserted> {
         self.check_positions(s, p, o)?;
+        self.check_sealed_object(p, o)?;
         let info = self.pred_info(p)?;
         valid.check()?;
         match info.flag {
@@ -348,6 +341,7 @@ impl Tx<'_> {
         writer: Writer,
     ) -> Result<Asserted> {
         self.check_positions(s, p, o)?;
+        self.check_sealed_object(p, o)?;
         let info = self.pred_info(p)?;
         if writer == Writer::User {
             reserved::check_predicate(&info.iri, s.tag()?)?;

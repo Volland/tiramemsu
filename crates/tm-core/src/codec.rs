@@ -71,6 +71,8 @@ impl Encoded {
 /// Encodes a value, canonicalising it first.
 pub fn encode(v: &Value) -> Encoded {
     match v.canonical() {
+        // an erased value has no stored form of its own: it is the marker IRI
+        Value::Erased => encode(&Value::Iri(vocab::SYS_ERASED.to_string())),
         Value::Iri(s) => Encoded::Term(TermSpec {
             tag: Tag::Iri,
             lex: s,

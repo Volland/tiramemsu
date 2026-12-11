@@ -9,6 +9,17 @@ OpenSpec changes in `openspec/changes/archive/`.
 
 ## [Unreleased]
 
+### Added
+
+- Dropping an embedding model from every surface: JSON bridge transaction op `dropEmbeddingModel` (returns `{"dropped": bool}`), MCP write tool `drop_embedding_model`, Node `Tx.dropEmbeddingModel` and Python `TxBuilder.drop_embedding_model`. Same semantics as `Tx::drop_embedding_model`: stored vectors stay, views before the drop still search, a second drop is a no-op and the identical redefinition restores the model.
+
+- Crypto-shredding (`add-crypto-shredding`, SQLite): literals of `sys:sensitive` predicates are sealed per data subject (AES-SIV), `Tx::erase_subject` destroys the key and the value reads as `sys:Erased`, open options `sealing`, `key_encryption_key` and `key_provider`. Queries match a sealed value by constant equality; ranges, functions and ordering on one fail with `Unsupported`. The text index, embeddings, bundles (`View::bundle_with` reports the withheld eids) and saved answers never hold plaintext. `TxReport::forks_holding_key` and `tm erase FILE SUBJECT [--with-forks DIR]` reach the copies of a key that forks hold.
+- Merge-back re-seals child-new sealed values under the parent's key, reports the subjects the child erased (`MergeBackReport::erased_in_child`) and, with `propagate_erasure` (`tm merge-back --propagate-erasure`, not through MCP), erases them in the parent.
+
+### Changed
+
+- Specs only: `add-memory-fork` is archived (`openspec/specs/memory-fork`). Its one deferred requirement, erasure across forks (D74), moved to `add-crypto-shredding`, which creates `erase_subject`.
+
 ## [0.14.0] - 2026-12-06
 
 Branching for agent memory (`add-memory-fork`, `add-memory-merge-back`, and `openspec/changes/archive/2026-12-06-add-memory-rebase`, decisions D61–D72 and D75–D87 in `lat.md/branching.md`), plus storage and query performance optimizations (`openspec/changes/archive/2026-12-05-optimize-storage-and-query-performance`). SQLite upgrades in place from format 5 → 6 → 7 and redb upgrades in place from layout 1/2 → 3 without touching graph rows.

@@ -746,6 +746,28 @@ impl View<'_> {
     }
 }
 
+impl View<'_> {
+    /// [`View::bundle`] plus the eids withheld because their object is sealed or they
+    /// reference a statement whose object is (sealed plaintext never leaves the
+    /// file; there is no opt-in). Withheld statements are not in the bundle.
+    ///
+    /// # Errors
+    ///
+    /// As [`View::bundle`]; a root with a sealed object is `Unsupported`.
+    // @tg: implements:: [[openspec:crypto-shredding#No plaintext in derived storage]]
+    pub fn bundle_with(&self, root: Eid) -> Result<tm_core::BundleExport> {
+        let spec = self.spec;
+        self.op(|| {
+            let b = self.either(
+                |e, _| read::bundle_with(e, &spec, root),
+                |r, _, _| tm_store::read::bundle_with(r, &spec, root),
+            )?;
+            charge(b.bundle.statements.len(), 5)?;
+            Ok(b)
+        })
+    }
+}
+
 // Text recall (OpenSpec change `add-text-retrieval`), kept in its own block.
 impl View<'_> {
     /// Recalls the statements of this view whose object is a string matching

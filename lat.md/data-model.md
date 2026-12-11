@@ -157,6 +157,8 @@ SELECT ?s WHERE { v:p7 v:enrolledIn v:trial3 ~ ?e . GRAPH ?e { ?s ?p ?o } }
 
 A fact bundle moves a belief with its evidence from one database file to another (one file per agent). `View::bundle(root)` builds it from a view; `Tx::import_bundle` writes it with assert semantics.
 
+`View::bundle_with(root)` also returns the eids withheld because their object is sealed (crypto-shredding) or they reference such a statement; sealed plaintext never leaves the file, and the JSON bridge adds a `withheld` array when it is non-empty. See [[time-model#Erasure]].
+
 Eids, node ids and transaction numbers are local to a file, so a bundle names its statements by bundle-local ids and travels as values. The type is [[crates/tm-core/src/bundle.rs#Bundle]]: ordered statements `{local, s, p, o, valid}` where a position is a `Value`, a local statement id or a local anonymous-node label, plus the root's local id.
 
 - **Members:** the root's [[time-model#Cascade#Dependents]] in the view (its layers, the beliefs that cite it, its memberships), plus the downward closure: every visible statement a member references in `s` or `o`, transitively, so no imported layer dangles. The dependents of that evidence are not taken, or the bundle would grow into the whole connected component.

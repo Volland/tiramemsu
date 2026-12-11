@@ -204,11 +204,28 @@ fn plan(
     })
 }
 
+/// `p` with constant equality on sealed values resolved, when it needs that.
+fn sealed_form(
+    engine: &QueryEngine,
+    exec: &mut dyn Executor,
+    p: &Prepared,
+) -> Result<Option<Prepared>> {
+    Ok(
+        crate::sealed_query::rewrite(exec, engine.seal_keys(), &p.query)?.map(|query| Prepared {
+            query,
+            columns: p.columns.clone(),
+        }),
+    )
+}
+
 /// Plans, runs and decodes a prepared query.
 pub fn run(engine: &QueryEngine, ctx: ExecContext<'_>, p: &Prepared) -> Result<QueryResult> {
     let exec = ctx.exec;
+    let sealed = sealed_form(engine, &mut *exec, p)?;
+    let p = sealed.as_ref().unwrap_or(p);
     let planned = plan(engine, &mut *exec, p, ctx.cache)?;
-    let mut dec = Decoder::new(engine.term_cache(), ctx.cache, &planned.synthetic);
+    let mut dec = Decoder::new(engine.term_cache(), ctx.cache, &planned.synthetic)
+        .with_keys(engine.seal_keys().clone());
     let mut rows = Vec::new();
     // only an operation with a budget pays for counting decoded bytes
     let metered = budget::active();

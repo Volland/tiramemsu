@@ -12,6 +12,7 @@ use crate::codec::{self, Encoded, TermSpec};
 use crate::error::{Error, Position, Result};
 use crate::exec::{Executor, SqlValue};
 use crate::id::{ObjectId, Tag};
+use crate::seal::SealKeys;
 use crate::value::Value;
 
 const LOOKUP_SQL: &str = "SELECT id FROM term WHERE tag = +?1 AND lex = +?2 \
@@ -155,6 +156,7 @@ pub struct TermDict {
     overlay: HashMap<TermKey, i64>,
     overlay_rev: HashMap<i64, Term>,
     next_term: i64,
+    keys: Arc<SealKeys>,
 }
 
 impl TermDict {
@@ -167,7 +169,19 @@ impl TermDict {
             overlay: HashMap::new(),
             overlay_rev: HashMap::new(),
             next_term: 1,
+            keys: Arc::new(SealKeys::new()),
         }
+    }
+
+    /// Uses `keys` to seal and unseal values (the host's key-encryption key or
+    /// key provider). Plaintext is never cached here: only sealed terms are.
+    pub fn set_keys(&mut self, keys: Arc<SealKeys>) {
+        self.keys = keys;
+    }
+
+    /// The key manager of this dictionary.
+    pub fn keys(&self) -> &Arc<SealKeys> {
+        &self.keys
     }
 
     /// Starts a transaction whose next term id is `next_term`.
@@ -198,6 +212,8 @@ impl TermDict {
     pub fn rollback(&mut self) {
         self.overlay.clear();
         self.overlay_rev.clear();
+        // keys created or destroyed by the rolled-back transaction leave the cache
+        self.keys.clear_cache();
     }
 
     fn cached(&mut self, k: &TermKey) -> Option<i64> {
@@ -380,6 +396,9 @@ impl TermDict {
             .term(exec, id.unsigned_payload() as i64)?
             .filter(|t| t.tag == tag)
             .ok_or_else(|| unknown(id))?;
+        if t.tag == Tag::Sealed {
+            return self.keys.clone().unseal(exec, &t.lex);
+        }
         let dt = match t.dt {
             Some(dt) => self.iri(exec, dt)?,
             None => None,
@@ -446,6 +465,7 @@ fn reader_shard_idx(id: i64, n: usize) -> usize {
 #[derive(Debug)]
 pub struct TermReader {
     shards: Vec<RwLock<ReaderShard>>,
+    keys: Arc<SealKeys>,
 }
 
 impl TermReader {
@@ -462,7 +482,22 @@ impl TermReader {
         let shards = (0..n)
             .map(|i| RwLock::new(ReaderShard::new(base + usize::from(i < rem))))
             .collect();
-        TermReader { shards }
+        TermReader {
+            shards,
+            keys: Arc::new(SealKeys::new()),
+        }
+    }
+
+    /// A reader that unseals values with `keys`, shared with the writer so a
+    /// destroyed key stops serving at once.
+    pub fn with_keys(mut self, keys: Arc<SealKeys>) -> TermReader {
+        self.keys = keys;
+        self
+    }
+
+    /// The key manager of this reader.
+    pub fn keys(&self) -> &Arc<SealKeys> {
+        &self.keys
     }
 
     /// Encodes a value for a read: lookup only, never inserts.
@@ -529,6 +564,9 @@ impl TermReader {
             .term(exec, id.unsigned_payload() as i64, use_cache)?
             .filter(|t| t.tag == tag)
             .ok_or_else(|| unknown(id))?;
+        if t.tag == Tag::Sealed {
+            return self.keys.unseal(exec, &t.lex);
+        }
         let dt = match t.dt {
             Some(dt) => self
                 .term(exec, dt.unsigned_payload() as i64, use_cache)?

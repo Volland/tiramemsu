@@ -99,6 +99,7 @@ pub fn render(v: &Value) -> RdfTerm {
         Value::Typed { lex, datatype } => RdfTerm::typed(lex.clone(), datatype),
         Value::Double(_) => RdfTerm::typed(v.lexical(), vocab::XSD_DOUBLE),
         Value::Decimal(s) => RdfTerm::typed(s.clone(), vocab::XSD_DECIMAL),
+        Value::Erased => RdfTerm::Iri(vocab::SYS_ERASED.to_string()),
     }
 }
 

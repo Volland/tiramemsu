@@ -66,7 +66,7 @@ pub fn kind_of_tag(tag: u8) -> Option<i64> {
 pub fn kind_of_value(v: &Value) -> i64 {
     match v.canonical() {
         Value::Node(_) | Value::BNode(_) => K_NODE,
-        Value::Iri(_) => K_IRI,
+        Value::Iri(_) | Value::Erased => K_IRI,
         Value::Stmt(_) => K_STMT,
         Value::Tx(_) => K_TX,
         Value::Int(_) | Value::Double(_) | Value::Decimal(_) => K_NUM,
@@ -185,6 +185,7 @@ pub fn sort_key(
 pub fn value_key(v: &Value) -> Vec<u8> {
     match v.canonical() {
         Value::Iri(s) => str_key(K_IRI, &s),
+        Value::Erased => str_key(K_IRI, tm_core::vocab::SYS_ERASED),
         Value::Node(n) => {
             let mut k = vec![K_NODE as u8, Tag::Node as u8];
             k.extend_from_slice(&n.to_be_bytes());

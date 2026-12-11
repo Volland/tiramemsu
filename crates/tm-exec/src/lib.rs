@@ -14,6 +14,7 @@ pub mod plan;
 pub mod recall;
 pub mod result;
 pub mod scan;
+pub(crate) mod sealed_query;
 pub mod sqlgen;
 pub mod text;
 pub mod udf;
@@ -147,6 +148,7 @@ pub struct QueryEngine {
     parallel_threshold: usize,
     datalog: Option<Arc<dyn datalog::DatalogProvider>>,
     elpi: Option<Arc<dyn datalog::DatalogProvider>>,
+    seal_keys: Arc<tm_core::seal::SealKeys>,
 }
 
 impl std::fmt::Debug for QueryEngine {
@@ -177,7 +179,21 @@ impl QueryEngine {
             parallel_threshold: DEFAULT_PARALLEL_THRESHOLD,
             datalog: None,
             elpi: None,
+            seal_keys: Arc::new(tm_core::seal::SealKeys::new()),
         }
+    }
+
+    /// This engine with the database's key manager, so results unseal sealed values
+    /// (`lat.md/time-model#Erasure`).
+    #[must_use]
+    pub fn with_seal_keys(mut self, keys: Arc<tm_core::seal::SealKeys>) -> QueryEngine {
+        self.seal_keys = keys;
+        self
+    }
+
+    /// The key manager results are unsealed with.
+    pub fn seal_keys(&self) -> &Arc<tm_core::seal::SealKeys> {
+        &self.seal_keys
     }
 
     /// This engine with a Datalog provider: the `tm_datalog` calls of both routes

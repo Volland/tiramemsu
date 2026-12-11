@@ -204,7 +204,7 @@ host_test! {
             raw.execute_batch("DROP TRIGGER triple_add_date; DROP TRIGGER triple_ret_date; \
                 DROP TRIGGER embedding_no_delete; DROP TRIGGER embedding_no_update; DROP TABLE embedding; \
                 DROP TABLE lineage; DROP TABLE merge_map; DROP TABLE merge_cursor; \
-                DROP TABLE merge_source; DROP TABLE rebase_map; \
+                DROP TABLE merge_source; DROP TABLE rebase_map; DROP TABLE seal_key; \
                 UPDATE meta SET value=3 WHERE key='format_version';").unwrap();
         }
         db.reopen();

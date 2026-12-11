@@ -180,7 +180,8 @@ host_test! {
         assert_eq!(db.scalar(&format!("SELECT count(*) FROM term WHERE id = {}", term.unsigned_payload())), 1);
         assert!(db.history_all().iter().any(|r| r.eid == e1));
         assert!(db.as_of(t).iter().any(|r| r.eid == e1));
-        assert!(db.rows("SELECT name FROM sqlite_schema WHERE name = 'seal_key'").is_empty());
+        // no key exists until a sensitive value is sealed
+        assert_eq!(db.scalar("SELECT count(*) FROM seal_key"), 0);
     }
 }
 

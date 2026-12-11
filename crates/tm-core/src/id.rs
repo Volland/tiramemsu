@@ -9,9 +9,6 @@ use std::fmt;
 
 use crate::error::{Error, Result};
 
-/// The feature name reported when the reserved tag 15 is met.
-pub const SEALED_FEATURE: &str = "SEALED (M6)";
-
 /// Width of the counter in the payload of `NODE`, `BNODE`, `STMT` and `TX` ids.
 /// The 12 payload bits above it hold the origin.
 pub const COUNTER_BITS: u32 = 48;
@@ -28,7 +25,7 @@ pub fn origin_feature(origin: u16) -> String {
     format!("origin {origin} (memory merge)")
 }
 
-/// The kind of value an ObjectId holds. Tag 15 (`SEALED`) is reserved for M6.
+/// The kind of value an ObjectId holds.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum Tag {
@@ -62,11 +59,14 @@ pub enum Tag {
     Double = 13,
     /// `xsd:decimal` (dictionary, `num` set).
     Decimal = 14,
+    /// A crypto-shredded literal (dictionary): the object of a `sys:sensitive`
+    /// predicate, encrypted under its data subject's key (see [`crate::seal`]).
+    Sealed = 15,
 }
 
 impl Tag {
-    /// Every non-reserved tag, in numeric order.
-    pub const ALL: [Tag; 15] = [
+    /// Every tag, in numeric order.
+    pub const ALL: [Tag; 16] = [
         Tag::Iri,
         Tag::Node,
         Tag::BNode,
@@ -82,13 +82,20 @@ impl Tag {
         Tag::Typed,
         Tag::Double,
         Tag::Decimal,
+        Tag::Sealed,
     ];
 
     /// True when the payload is a term-dictionary id.
     pub fn is_dictionary(self) -> bool {
         matches!(
             self,
-            Tag::Iri | Tag::Str | Tag::LangStr | Tag::Typed | Tag::Double | Tag::Decimal
+            Tag::Iri
+                | Tag::Str
+                | Tag::LangStr
+                | Tag::Typed
+                | Tag::Double
+                | Tag::Decimal
+                | Tag::Sealed
         )
     }
 
@@ -129,6 +136,7 @@ impl Tag {
             Tag::Typed => "TYPED",
             Tag::Double => "DOUBLE",
             Tag::Decimal => "DECIMAL",
+            Tag::Sealed => "SEALED",
         }
     }
 
@@ -141,13 +149,10 @@ impl Tag {
 impl TryFrom<u8> for Tag {
     type Error = Error;
 
-    /// Tags 0–14 map to their variant; 15 (`SEALED`) fails with `Unsupported`.
+    /// Tags 0–15 map to their variant.
     fn try_from(v: u8) -> Result<Tag> {
         match v {
-            0..=14 => Ok(Tag::ALL[v as usize]),
-            15 => Err(Error::Unsupported {
-                feature: SEALED_FEATURE.to_string(),
-            }),
+            0..=15 => Ok(Tag::ALL[v as usize]),
             _ => Err(Error::InvalidTerm {
                 position: crate::error::Position::Value,
                 reason: format!("tag {v} out of range"),
@@ -451,16 +456,12 @@ mod tests {
     }
 
     #[test]
-    fn sealed_tag_is_unsupported() {
-        match Tag::try_from(15) {
-            Err(Error::Unsupported { feature }) => {
-                assert!(feature.contains("SEALED") && feature.contains("M6"))
-            }
-            other => panic!("unexpected {other:?}"),
-        }
-        match ObjectId::from_raw((3 << 4) | 15).tag() {
-            Err(Error::Unsupported { .. }) => {}
-            other => panic!("unexpected {other:?}"),
-        }
+    fn sealed_tag_is_a_dictionary_tag() {
+        assert_eq!(Tag::try_from(15).unwrap(), Tag::Sealed);
+        let id = ObjectId::from_raw((3 << 4) | 15);
+        assert_eq!(id.tag().unwrap(), Tag::Sealed);
+        assert!(Tag::Sealed.is_dictionary());
+        assert_eq!(Tag::from_name("SEALED"), Some(Tag::Sealed));
+        assert!(Tag::try_from(16).is_err());
     }
 }

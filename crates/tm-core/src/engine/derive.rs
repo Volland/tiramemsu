@@ -68,11 +68,9 @@ impl Tx<'_> {
         valid: Valid,
         support: &[Eid],
     ) -> Result<Asserted> {
-        let (s, p, o) = (
-            s.into_object(self)?,
-            p.into_object(self)?,
-            o.into_object(self)?,
-        );
+        let s = s.into_object(self)?;
+        let p = p.into_object(self)?;
+        let o = o.into_object_for(self, s, p)?;
         Ok(self.derive_links(s, p, o, valid, support)?.0)
     }
 
@@ -89,11 +87,9 @@ impl Tx<'_> {
         valid: Valid,
         support: &[Eid],
     ) -> Result<Asserted> {
-        let (s, p, o) = (
-            s.into_object(self)?,
-            p.into_object(self)?,
-            o.into_object(self)?,
-        );
+        let s = s.into_object(self)?;
+        let p = p.into_object(self)?;
+        let o = o.into_object_for(self, s, p)?;
         let support = self.check_support(support)?;
         valid.check()?;
         let candidates = self.exec.rows(

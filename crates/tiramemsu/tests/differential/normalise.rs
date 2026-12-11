@@ -46,6 +46,7 @@ pub fn from_term(v: &Option<Value>) -> Canon {
     let Some(v) = v else { return Canon::Missing };
     match v.canonical() {
         Value::Iri(i) => entity(&i),
+        Value::Erased => entity(vocab::SYS_ERASED),
         e @ (Value::Node(_) | Value::BNode(_) | Value::Stmt(_)) => Canon::Entity(e.lexical()),
         Value::Tx(t) => Canon::Tx(t.0),
         Value::Int(i) => Canon::Num(i.to_string()),

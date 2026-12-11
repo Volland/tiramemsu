@@ -10,7 +10,7 @@
 //! this crate keeps its dependency list.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 
 use crate::engine::reserved;
 use crate::error::{Error, Position, Result};
@@ -351,6 +351,8 @@ enum Exclusion {
     Engine(String),
     /// It references a statement that is not visible in the view.
     Invisible(Eid),
+    /// Its object is sealed: sealed plaintext never leaves the file.
+    Sealed,
     /// It references an excluded statement.
     Excluded(Eid),
 }
@@ -360,6 +362,7 @@ impl Exclusion {
         match self {
             Exclusion::Transaction => "bundle root that references a transaction".to_string(),
             Exclusion::Engine(p) => format!("bundle root with the engine predicate {p}"),
+            Exclusion::Sealed => "bundle root with a sealed object".to_string(),
             Exclusion::Invisible(e) => {
                 format!("bundle root that references {e}, which is not in the view")
             }
@@ -383,9 +386,41 @@ pub(crate) fn export(exec: &mut dyn Executor, spec: &ViewSpec, root: Eid) -> Res
     )
 }
 
+/// [`export_with`] over SQL.
+pub(crate) fn export_with_exec(
+    exec: &mut dyn Executor,
+    spec: &ViewSpec,
+    root: Eid,
+) -> Result<BundleExport> {
+    export_with(
+        &mut SqlSource {
+            exec,
+            spec,
+            terms: TermReader::new(256),
+        },
+        root,
+    )
+}
+
 /// The bundle of `root` read through `src` (see [`crate::read::bundle`]).
 #[doc(hidden)]
 pub fn export_from(src: &mut dyn BundleSource, root: Eid) -> Result<Bundle> {
+    export_with(src, root).map(|x| x.bundle)
+}
+
+/// A bundle and the statements withheld because they are sealed or reference one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BundleExport {
+    /// The bundle.
+    pub bundle: Bundle,
+    /// The eids of the dependents left out because their object is sealed, or
+    /// because they reference such a statement, ascending.
+    pub withheld: Vec<Eid>,
+}
+
+/// The bundle of `root` read through `src`, with the eids withheld for sealing.
+#[doc(hidden)]
+pub fn export_with(src: &mut dyn BundleSource, root: Eid) -> Result<BundleExport> {
     if !src.visible(root)? {
         return Err(Error::NotLive(root));
     }
@@ -421,6 +456,10 @@ pub fn export_from(src: &mut dyn BundleSource, root: Eid) -> Result<Bundle> {
         let row = rows[&e];
         if row.s.tag()? == Tag::Tx || row.o.tag()? == Tag::Tx {
             excluded.insert(e, Exclusion::Transaction);
+            continue;
+        }
+        if row.o.tag()? == Tag::Sealed {
+            excluded.insert(e, Exclusion::Sealed);
             continue;
         }
         let p = match src.decode(row.p)? {
@@ -517,8 +556,31 @@ pub fn export_from(src: &mut dyn BundleSource, root: Eid) -> Result<Bundle> {
             valid: row.valid,
         });
     }
-    Ok(Bundle {
-        root: local[&root],
-        statements,
+    // the dependents withheld for sealing: a sealed object, or a chain to one
+    let mut withheld: BTreeSet<Eid> = BTreeSet::new();
+    for (e, why) in &excluded {
+        if matches!(why, Exclusion::Sealed) {
+            withheld.insert(*e);
+        }
+    }
+    loop {
+        let more: Vec<Eid> = excluded
+            .iter()
+            .filter_map(|(e, why)| match why {
+                Exclusion::Excluded(r) if withheld.contains(r) && !withheld.contains(e) => Some(*e),
+                _ => None,
+            })
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        withheld.extend(more);
+    }
+    Ok(BundleExport {
+        bundle: Bundle {
+            root: local[&root],
+            statements,
+        },
+        withheld: withheld.into_iter().collect(),
     })
 }

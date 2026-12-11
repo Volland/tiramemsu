@@ -10,6 +10,7 @@ mod derive;
 mod embedding;
 mod graph;
 mod ops;
+mod seal;
 #[doc(hidden)]
 pub mod reserved;
 pub mod schema;
@@ -241,6 +242,15 @@ impl Store {
         self.text_maintenance(crate::text::enable)
     }
 
+    /// Uses `keys` for sealing and unsealing: the host's key-encryption key, key
+    /// provider or `sealing = false`. Call it right after opening, before any
+    /// transaction; readers share the same manager through
+    /// [`TermReader::with_keys`](crate::TermReader::with_keys).
+    pub fn set_seal_keys(&mut self, keys: Arc<crate::seal::SealKeys>) {
+        self.dict.set_keys(keys);
+    }
+
+
     /// Drops and rebuilds the derived text index from every statement, live and
     /// retracted, in one write transaction. Graph rows (`triple`, `term`, `tx`)
     /// are neither changed nor added. Returns the number of indexed values.
@@ -390,6 +400,10 @@ impl Store {
                     return Err(e);
                 }
                 self.dict.commit();
+                // the key is gone for good: no reader serves it from a stale snapshot
+                for (subject, generation) in &commit_cache.erased {
+                    self.dict.keys().confirm_destroyed(*subject, *generation);
+                }
                 commit_cache.apply(&mut self.cache);
                 let mutated = report.asserted.len()
                     + report.retracted.len()
@@ -521,6 +535,7 @@ impl Store {
 
 /// Overlay cache updates collected during a transaction and applied only on commit.
 struct CommitCache {
+    erased: Vec<(ObjectId, i64)>,
     schema_invalidated: bool,
     schema_overlay: HashMap<ObjectId, PredicateSchema>,
     multi_overlay: HashSet<ObjectId>,
@@ -566,6 +581,8 @@ pub struct Tx<'a> {
     ext: Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>,
     /// How this transaction keeps the derived text index.
     text: crate::text::Upkeep,
+    /// Keys destroyed by `erase_subject` in this transaction, `(subject, generation)`.
+    erased: Vec<(ObjectId, i64)>,
 }
 
 impl std::fmt::Debug for Tx<'_> {
@@ -578,6 +595,17 @@ impl std::fmt::Debug for Tx<'_> {
 pub trait IntoObject {
     /// Encodes (interning on the write path) and returns the ObjectId.
     fn into_object(self, tx: &mut Tx<'_>) -> Result<ObjectId>;
+
+    /// Encodes the object of a statement `(s, p, self)`: like
+    /// [`IntoObject::into_object`], except that a fresh [`Value`] given for a
+    /// `sys:sensitive` predicate is sealed under the key of its data subject
+    /// instead of being interned, so its plaintext never reaches the dictionary.
+    fn into_object_for(self, tx: &mut Tx<'_>, _s: ObjectId, _p: ObjectId) -> Result<ObjectId>
+    where
+        Self: Sized,
+    {
+        self.into_object(tx)
+    }
 }
 
 impl IntoObject for ObjectId {
@@ -618,11 +646,23 @@ impl IntoObject for Value {
     fn into_object(self, tx: &mut Tx<'_>) -> Result<ObjectId> {
         tx.dict.intern(tx.exec, &self)
     }
+
+    fn into_object_for(self, tx: &mut Tx<'_>, s: ObjectId, p: ObjectId) -> Result<ObjectId> {
+        (&self).into_object_for(tx, s, p)
+    }
 }
 
 impl IntoObject for &Value {
     fn into_object(self, tx: &mut Tx<'_>) -> Result<ObjectId> {
         tx.dict.intern(tx.exec, self)
+    }
+
+    fn into_object_for(self, tx: &mut Tx<'_>, s: ObjectId, p: ObjectId) -> Result<ObjectId> {
+        if tx.is_sensitive(p)? {
+            tx.seal_object(s, p, self)
+        } else {
+            tx.dict.intern(tx.exec, self)
+        }
     }
 }
 
@@ -667,6 +707,7 @@ impl<'a> Tx<'a> {
             multi_seen: HashSet::new(),
             ext: None,
             text,
+            erased: Vec::new(),
         })
     }
 
@@ -685,6 +726,7 @@ impl<'a> Tx<'a> {
         c.store(&self.c0, self.exec)?;
         let report = self.report();
         let commit_cache = CommitCache {
+            erased: self.erased.clone(),
             schema_invalidated: self.schema_invalidated,
             schema_overlay: self.schema_cache,
             multi_overlay: self.multi_seen,
@@ -754,6 +796,7 @@ impl<'a> Tx<'a> {
             superseded: self.superseded.clone(),
             memberships: self.memberships.clone(),
             memberships_retracted: self.memberships_retracted.clone(),
+            erased: self.erased.iter().map(|(s, _)| *s).collect(),
             ..TxReport::default()
         }
     }

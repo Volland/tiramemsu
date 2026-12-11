@@ -82,11 +82,11 @@ The open option `textIndex: true` builds the index at open. `rebuildTextIndex` r
 
 ### Vector Recall
 
-`vectorSearch` and `unembedded` are reads; `defineEmbeddingModel` and `setEmbedding` are transaction ops ([[query#Vector Recall]]).
+`vectorSearch` and `unembedded` are reads; `defineEmbeddingModel`, `dropEmbeddingModel` and `setEmbedding` are transaction ops ([[query#Vector Recall]]).
 
-- `defineEmbeddingModel` takes `model` (an IRI string or term), `dimensions`, `metric` (default `"cosine"`) and `encoding` (default `"f32"`). `setEmbedding` takes `eid` (a number, `{"stmt": n}` or a `{"ref": …}`), `model` and `vector` (a list of numbers). Both return `{"new": bool}`.
+- `defineEmbeddingModel` takes `model` (an IRI string or term), `dimensions`, `metric` (default `"cosine"`) and `encoding` (default `"f32"`). `dropEmbeddingModel` takes `model` and returns `{"dropped": bool}`. `setEmbedding` takes `eid` (a number, `{"stmt": n}` or a `{"ref": …}`), `model` and `vector` (a list of numbers). `defineEmbeddingModel` and `setEmbedding` return `{"new": bool}`.
 - `vectorSearch` takes `model`, `vector`, `limit`, `graphs`, `predicates`, `prefilter` and `confidence`, and returns `{"hits": [{"eid", "s", "p", "o", "similarity", "rank", "evidence"}], "candidates", "exact"}`. `unembedded` takes `model` and `limit` and returns eids.
-- A model that was never stored is `InvalidQuery`, and a different vector for a stored pair is `EmbeddingConflict`. Node exposes `Tx.defineEmbeddingModel`, `Tx.setEmbedding`, `View.vectorSearch` and `View.unembedded`. Python exposes `define_embedding_model`, `set_embedding`, `vector_search` (returning `VectorResult`) and `unembedded`. MCP has the tools `define_embedding_model`, `set_embedding` (hidden in read-only mode), `vector_search` and `unembedded`.
+- A model that was never stored is `InvalidQuery`, and a different vector for a stored pair is `EmbeddingConflict`. Node exposes `Tx.defineEmbeddingModel`, `Tx.dropEmbeddingModel`, `Tx.setEmbedding`, `View.vectorSearch` and `View.unembedded`. Python exposes `define_embedding_model`, `drop_embedding_model`, `set_embedding`, `vector_search` (returning `VectorResult`) and `unembedded`. MCP has the tools `define_embedding_model`, `drop_embedding_model`, `set_embedding` (hidden in read-only mode), `vector_search` and `unembedded`.
 
 ### Hybrid Recall
 

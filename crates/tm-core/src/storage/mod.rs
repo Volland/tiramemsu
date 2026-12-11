@@ -16,8 +16,9 @@ use crate::exec::{Executor, Host, HostOptions, SqlValue};
 /// validates statement addition and retraction dates ([`DDL_DATE_GUARDS`]); format 5
 /// adds the append-only `embedding` table of vector recall ([`DDL_EMBEDDING`]); format 6
 /// adds the `lineage` table with the file's UUID ([`DDL_LINEAGE`]); format 7 adds
-/// `merge_map`, `merge_cursor`, `merge_source` and `rebase_map` ([`DDL_MERGE_BACK`]).
-pub const FORMAT_VERSION: i64 = 7;
+/// `merge_map`, `merge_cursor`, `merge_source` and `rebase_map` ([`DDL_MERGE_BACK`]);
+/// format 8 adds the `seal_key` table of crypto-shredding ([`DDL_SEAL`]).
+pub const FORMAT_VERSION: i64 = 8;
 
 /// The format-1 DDL: tables, indexes, the `event` view and the invariant triggers.
 // @lat: [[storage#Schema]]
@@ -29,6 +30,10 @@ pub const DDL_SAVED_ANSWERS: &str = include_str!("ddl_saved_answers.sql");
 
 /// The transaction-date guard triggers of format 4.
 pub const DDL_DATE_GUARDS: &str = include_str!("ddl_date_guards.sql");
+
+/// The guard `erase_subject` lifts for its own transaction and puts back.
+pub const EMBEDDING_NO_DELETE: &str = "CREATE TRIGGER embedding_no_delete BEFORE DELETE ON embedding \
+BEGIN SELECT RAISE(ABORT, 'tiramemsu: embeddings are never deleted'); END";
 
 /// The format-5 DDL: the `embedding` table and its never-forget triggers.
 // @lat: [[storage#Embeddings]]
@@ -42,7 +47,12 @@ pub const DDL_LINEAGE: &str = include_str!("ddl_lineage.sql");
 // @lat: [[branching#Squash Keeps Inherited Ids And Maps New Ones]]
 pub const DDL_MERGE_BACK: &str = include_str!("ddl_merge_back.sql");
 
+/// The format-8 DDL: the `seal_key` table and its no-delete and destroy-once triggers.
+// @lat: [[time-model#Erasure]]
+pub const DDL_SEAL: &str = include_str!("ddl_seal.sql");
+
 /// Names reserved by format 1 for later milestones (never created by format 1).
+/// `seal_key` is created by format 8.
 pub const RESERVED_NAMES: [&str; 2] = ["seal_key", "term_fts"];
 /// Prefix reserved for retrieval tables (M7).
 pub const RESERVED_PREFIX: &str = "vec_";
@@ -131,7 +141,8 @@ pub fn configure_writer(exec: &mut dyn Executor) -> Result<()> {
 // @tg: implements:: [[openspec:storage-format#SQLite memory and I/O connection tuning]] {since: "2026-12-05"}
 pub fn configure_writer_with(exec: &mut dyn Executor, tuning: &SqliteTuning) -> Result<()> {
     let mut sql = String::from(
-        "PRAGMA synchronous = NORMAL; PRAGMA recursive_triggers = ON; PRAGMA temp_store = MEMORY;",
+        "PRAGMA synchronous = NORMAL; PRAGMA recursive_triggers = ON; PRAGMA temp_store = MEMORY; \
+         PRAGMA secure_delete = ON;",
     );
     if tuning.cache_size > 0 {
         let kib = (tuning.cache_size / 1024).max(1);

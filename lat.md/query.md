@@ -168,6 +168,8 @@ Some predicates are computed from the triple row instead of stored, by [[crates/
 
 The planner (routing in [[crates/tm-exec/src/plan/route.rs#route_bgp]]) splits the IR into regions and routes each region to the engine that handles its shape best. Regions compose because native operators are exposed to SQL as table-valued functions.
 
+Before planning, [[crates/tm-exec/src/sealed_query.rs]] rewrites constant equality on a sensitive predicate into a join with the matching sealed ids, and refuses other uses of a sealed value. See [[time-model#Erasure]].
+
 ```plantuml
 @startuml routing
 skinparam shadowing false
@@ -1047,6 +1049,8 @@ end
 ## Saved Answers
 
 A saved answer stores a query with its parameters, view and last result, and turns later events into conservative `recheck` and `stale` marks, so an agent knows when a remembered answer can no longer be trusted.
+
+A SPARQL cell holding a sealed value is stored as a reference and read back as the value or `sys:Erased`. Saving refuses a sensitive predicate compared with a constant (`SensitiveConstant`) and a Cypher query that can read one. See [[time-model#Erasure]].
 
 The facade API is in [[crates/tiramemsu/src/saved.rs]]: `Db::save_answer(name, &SavedQuery)`, `saved_answer`, `saved_answers`, `check_saved_answers`, `refresh_answer`, `delete_saved_answer`, with `_with` variants that take a `QueryBudget`. Records live in [[storage#Saved Answers]].
 

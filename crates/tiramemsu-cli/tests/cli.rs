@@ -813,3 +813,37 @@ fn rebase_cli_preview_and_apply() {
         assert!(dir.path().join("new.db").exists());
     }
 }
+
+// @tg: verifies:: [[openspec:memory-fork#Erasure reports forks holding a key#Erasure reaches the fork directory]]
+#[test]
+fn erase_with_forks_reports_the_fork_it_could_not_reach() {
+    use tiramemsu::{Db, ForkOptions, OpenOptions, TxOptions, Valid, Value};
+    let dir = tempfile::tempdir().unwrap();
+    let f = p(dir.path(), "mem.db");
+    let forks = dir.path().join("forks");
+    std::fs::create_dir(&forks).unwrap();
+    let v = |s: &str| Value::iri(format!("urn:tiramemsu:v:{s}"));
+    {
+        let db = Db::open(&f, OpenOptions::default()).unwrap();
+        db.transact(TxOptions::default(), |tx| {
+            tx.assert(v("email"), Value::iri("urn:tiramemsu:sys:sensitive"), Value::Bool(true), Valid::ALWAYS)?;
+            tx.assert(v("alice"), v("email"), Value::str("a@x.org"), Valid::ALWAYS)?;
+            Ok(())
+        })
+        .unwrap();
+        for name in ["open.db", "broken.db"] {
+            db.fork(forks.join(name), &ForkOptions::default()).unwrap();
+        }
+    }
+    // the second fork's file is damaged: it cannot be opened
+    std::fs::write(forks.join("broken.db"), b"not a database").unwrap();
+    let o = tm(&["erase", &f, "urn:tiramemsu:v:alice", "--with-forks", forks.to_str().unwrap()]);
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("destroyed the key") && out.contains("erased in fork"), "{out}");
+    assert!(out.contains("still holds the key"), "{out}");
+    // the fork that opened no longer reads the value
+    let open = Db::open(forks.join("open.db"), OpenOptions::default()).unwrap();
+    let r = open.now().sparql("SELECT ?e WHERE { <urn:tiramemsu:v:alice> <urn:tiramemsu:v:email> ?e }").unwrap();
+    assert_eq!(r.solutions().unwrap().rows[0][0], Some(Value::Erased));
+}

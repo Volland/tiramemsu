@@ -26,6 +26,7 @@ use crate::cypher::CypherTrace;
 use crate::db::Db;
 use crate::view::View;
 use tm_core::mapping::{read_settings, Settings};
+use std::collections::HashMap;
 
 /// The layout version of a `saved_answer` row this build writes and reads.
 pub const SAVED_ANSWER_LAYOUT: i64 = 1;
@@ -360,6 +361,7 @@ pub(crate) fn term_json(v: &Value) -> J {
         Value::BNode(n) => json!({ "bnode": n }),
         Value::Stmt(e) => json!({ "stmt": e.n() }),
         Value::Tx(t) => json!({ "tx": t.0 }),
+        Value::Erased => json!({ "iri": tm_core::vocab::SYS_ERASED }),
         Value::Int(i) if i.unsigned_abs() <= MAX_SAFE => json!(i),
         Value::Int(i) => json!({ "$int": i.to_string() }),
         Value::Bool(b) => json!(b),
@@ -404,14 +406,20 @@ fn term_from_json(j: &J) -> Result<Value> {
     })
 }
 
-fn solutions_json(s: &Solutions) -> J {
+fn solutions_json(s: &Solutions, sealed: &HashMap<(usize, usize), i64>) -> J {
     let rows: Vec<J> = s
         .rows
         .iter()
-        .map(|r| {
+        .enumerate()
+        .map(|(i, r)| {
             J::Array(
                 r.iter()
-                    .map(|c| c.as_ref().map_or(J::Null, term_json))
+                    .enumerate()
+                    .map(|(j, c)| match (c, sealed.get(&(i, j))) {
+                        // a sealed cell is stored by reference, never as plaintext
+                        (_, Some(id)) => json!({ "sealed": id }),
+                        (c, None) => c.as_ref().map_or(J::Null, term_json),
+                    })
                     .collect(),
             )
         })
@@ -653,6 +661,16 @@ struct Analysis {
     virtual_pred: bool,
     volatile: bool,
     views: Vec<tm_ir::View>,
+    /// Predicates of patterns whose object is a constant or parameter (`None`: a
+    /// variable predicate).
+    const_obj: Vec<Option<String>>,
+    /// Patterns binding an object variable: the predicate (`None`: variable) and it.
+    obj_vars: Vec<(Option<String>, tm_ir::Var)>,
+    /// Variables compared with a constant or parameter.
+    cmp_vars: std::collections::BTreeSet<tm_ir::Var>,
+    /// Every constant predicate, and whether any predicate is a variable.
+    preds: Vec<String>,
+    var_pred: bool,
 }
 
 impl Analysis {
@@ -668,6 +686,24 @@ impl Analysis {
         }
     }
 
+    /// Records what `check_sensitive` needs of one pattern.
+    fn sensitive_pattern(&mut self, t: &tm_ir::TriplePattern) {
+        let p = match &t.p {
+            TermOrVar::Const(Value::Iri(iri)) => Some(iri.to_string()),
+            _ => None,
+        };
+        match &p {
+            Some(p) => self.preds.push(p.clone()),
+            None => self.var_pred = true,
+        }
+        match &t.o {
+            TermOrVar::Const(_) | TermOrVar::Id(_) | TermOrVar::Param(_) => {
+                self.const_obj.push(p)
+            }
+            TermOrVar::Var(v) => self.obj_vars.push((p, v.clone())),
+        }
+    }
+
     fn op(&mut self, op: &tm_ir::Op) {
         use tm_ir::Op as O;
         match op {
@@ -675,6 +711,7 @@ impl Analysis {
                 self.views.push(t.view);
                 self.volatile |= t.include_volatile;
                 self.pred(&t.p);
+                self.sensitive_pattern(t);
             }
             O::Path(p) => {
                 self.views.push(p.view);
@@ -714,6 +751,11 @@ impl Analysis {
         match e {
             Expr::Var(_) | Expr::Const(_) | Expr::Param(_) | Expr::Bound(_) => {}
             Expr::Cmp(_, a, b) | Expr::SameTerm(a, b) | Expr::Arith(_, a, b) => {
+                for (x, y) in [(a, b), (b, a)] {
+                    if let (Expr::Var(v), Expr::Const(_) | Expr::Param(_)) = (&**x, &**y) {
+                        self.cmp_vars.insert(v.clone());
+                    }
+                }
                 self.expr(a);
                 self.expr(b);
             }
@@ -722,6 +764,9 @@ impl Analysis {
             }
             Expr::Not(a) | Expr::Neg(a) => self.expr(a),
             Expr::In(a, v, _) => {
+                if let Expr::Var(x) = &**a {
+                    self.cmp_vars.insert(x.clone());
+                }
                 self.expr(a);
                 v.iter().for_each(|x| self.expr(x));
             }
@@ -806,6 +851,117 @@ fn cypher_reads_clock(text: &str) -> bool {
     CYPHER_CLOCK.iter().any(|f| lower.contains(f))
 }
 
+/// The sensitive predicates of the database, as IRIs.
+fn sensitive_preds(view: &View<'_>) -> Result<std::collections::HashSet<String>> {
+    let mut out = std::collections::HashSet::new();
+    let Some(flag) = view.encode(&Value::iri(tm_core::vocab::SYS_SENSITIVE))? else {
+        return Ok(out);
+    };
+    for t in view.triples(None, Some(flag), None)? {
+        if view.decode(t.o)? == Value::Bool(true) {
+            if let Value::Iri(iri) = view.decode(t.s)? {
+                out.insert(iri.to_string());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Refuses a query that compares a sensitive predicate with a literal constant
+/// (the saved record would hold the value in its text), and a Cypher query that can
+/// read a sensitive predicate (its result cells cannot be stored by reference).
+// @tg: implements:: [[openspec:crypto-shredding#No plaintext in derived storage]]
+fn check_sensitive(view: &View<'_>, a: &Analysis, cypher: bool) -> Result<()> {
+    let sens = sensitive_preds(view)?;
+    if sens.is_empty() {
+        return Ok(());
+    }
+    let hit = |p: &Option<String>| match p {
+        Some(p) => sens.contains(p).then(|| p.clone()),
+        None => sens.iter().next().cloned(),
+    };
+    for p in &a.const_obj {
+        if let Some(predicate) = hit(p) {
+            return Err(Error::SensitiveConstant { predicate });
+        }
+    }
+    for (p, v) in &a.obj_vars {
+        if a.cmp_vars.contains(v) {
+            if let Some(predicate) = hit(p) {
+                return Err(Error::SensitiveConstant { predicate });
+            }
+        }
+    }
+    if cypher && (a.var_pred || a.preds.iter().any(|p| sens.contains(p))) {
+        return Err(Error::unsupported(
+            "a saved Cypher answer that can read a sensitive predicate",
+        ));
+    }
+    Ok(())
+}
+
+/// The cells of `sol` that hold a sealed value of a cited statement: `(row, column)`
+/// to the raw sealed `ObjectId`. Only SPARQL `SELECT` cites statements, so only its
+/// direct cells are found; a value computed from one is stored as it is.
+fn sealed_cells(view: &View<'_>, sol: &Solutions) -> Result<HashMap<(usize, usize), i64>> {
+    let mut out = HashMap::new();
+    let Some(prov) = &sol.provenance else {
+        return Ok(out);
+    };
+    let mut objects: HashMap<Eid, Option<(i64, Value)>> = HashMap::new();
+    for (i, (row, cited)) in sol.rows.iter().zip(prov).enumerate() {
+        for e in cited {
+            if !objects.contains_key(e) {
+                let o = view.either(
+                    |ex, _| {
+                        Ok(ex
+                            .query_i64(
+                                "SELECT o FROM triple WHERE eid = ?1",
+                                &[SqlValue::Integer(e.oid().raw())],
+                            )?
+                            .filter(|o| (o & 15) == tm_core::Tag::Sealed as i64))
+                    },
+                    |_, _, _| Ok(None),
+                )?;
+                let sealed = match o {
+                    Some(o) => Some((o, view.decode(ObjectId::from_raw(o))?)),
+                    None => None,
+                };
+                objects.insert(*e, sealed);
+            }
+            let Some((id, plain)) = &objects[e] else {
+                continue;
+            };
+            for (j, cell) in row.iter().enumerate() {
+                if cell.as_ref() == Some(plain) {
+                    out.insert((i, j), *id);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Replaces the `{"sealed": id}` cells of a SPARQL result with the term they name
+/// now: the value, or `sys:Erased` once its key is destroyed.
+fn resolve_sealed(e: &mut dyn Executor, keys: &tm_core::seal::SealKeys, a: &mut SavedAnswer) -> Result<()> {
+    let Some(rows) = a.result.get_mut("rows").and_then(J::as_array_mut) else {
+        return Ok(());
+    };
+    for cell in rows.iter_mut().filter_map(J::as_array_mut).flatten() {
+        let Some(id) = cell.get("sealed").and_then(J::as_i64) else {
+            continue;
+        };
+        let lex = e.first_row("SELECT lex FROM term WHERE id = ?1", &[SqlValue::Integer(id >> 4)])?;
+        let v = match lex {
+            Some(r) => keys.unseal(e, text_col(&r, 0)?)?,
+            None => Value::Erased,
+        };
+        *cell = term_json(&v);
+    }
+    Ok(())
+}
+
 /// One successful evaluation.
 struct Evaluation {
     result: J,
@@ -833,6 +989,7 @@ fn evaluate(
                     return Err(Error::unsupported("a saved answer of an update"));
                 };
                 a.query(&plan.query);
+                check_sensitive(view, &a, false)?;
                 // NOW() is a constant of the lowered query: lowering again at
                 // another instant shows whether the query reads the clock
                 let mut later = env.clone();
@@ -854,7 +1011,8 @@ fn evaluate(
                         if sol.provenance_complete() == Some(false) {
                             cov.push(CoverageReason::RecursivePath);
                         }
-                        solutions_json(sol)
+                        let sealed = sealed_cells(view, sol)?;
+                        solutions_json(sol, &sealed)
                     }
                     QueryForm::Ask => {
                         cov.push(CoverageReason::NoProvenance);
@@ -873,6 +1031,7 @@ fn evaluate(
                     a.query(ir);
                 }
                 a.volatile |= trace.volatile;
+                check_sensitive(view, &a, true)?;
                 cov.push(CoverageReason::NoProvenance);
                 if cypher_reads_clock(&q.text) {
                     cov.push(CoverageReason::Clock);
@@ -1304,10 +1463,18 @@ impl Db {
         let settings = self.read_committed(|e| read_settings(e))?;
         let (ev, head) = self.eval_saved(query, &settings, budget)?;
         let now = self.now_ms();
-        self.derived_write(|e| {
+        let a = self.derived_write(|e| {
             store_evaluation(e, name, query, &settings, &ev, head, now, 1)?;
             load(e, name)?.ok_or_else(|| not_found(name))
-        })
+        })?;
+        self.unsealed(a)
+    }
+
+    /// `a` with its sealed result cells read now (see [`resolve_sealed`]).
+    fn unsealed(&self, mut a: SavedAnswer) -> Result<SavedAnswer> {
+        let keys = self.term_reader().keys().clone();
+        self.read_committed(|e| resolve_sealed(e, &keys, &mut a))?;
+        Ok(a)
     }
 
     /// The saved answer `name` as stored (`None` when there is none). Reading
@@ -1318,7 +1485,14 @@ impl Db {
     ///
     /// `Sqlite` on a read failure, `Unsupported` for a record of a newer layout.
     pub fn saved_answer(&self, name: &str) -> Result<Option<SavedAnswer>> {
-        self.read_committed(|e| load(e, name))
+        let keys = self.term_reader().keys().clone();
+        self.read_committed(|e| {
+            let mut a = load(e, name)?;
+            if let Some(a) = &mut a {
+                resolve_sealed(e, &keys, a)?;
+            }
+            Ok(a)
+        })
     }
 
     /// Every saved answer, by name.
@@ -1327,7 +1501,14 @@ impl Db {
     ///
     /// As [`Db::saved_answer`].
     pub fn saved_answers(&self) -> Result<Vec<SavedAnswer>> {
-        self.read_committed(load_all)
+        let keys = self.term_reader().keys().clone();
+        self.read_committed(|e| {
+            let mut all = load_all(e)?;
+            for a in &mut all {
+                resolve_sealed(e, &keys, a)?;
+            }
+            Ok(all)
+        })
     }
 
     /// Deletes the saved answer `name`; returns whether there was one. Graph
@@ -1430,7 +1611,8 @@ impl Db {
                     cur.revision + 1,
                 )?;
                 load(e, name)?.ok_or_else(|| not_found(name))
-            }),
+            })
+            .and_then(|a| self.unsealed(a)),
             Err(err) => {
                 let message = err.to_string();
                 self.derived_write(|e| {

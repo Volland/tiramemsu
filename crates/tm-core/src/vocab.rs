@@ -51,10 +51,12 @@ pub const SYS_VALUE_TYPE: &str = "urn:tiramemsu:sys:valueType";
 pub const SYS_IS_EDGE: &str = "urn:tiramemsu:sys:isEdge";
 /// `sys:subjectType`: the subject kinds a predicate accepts (any-of).
 pub const SYS_SUBJECT_TYPE: &str = "urn:tiramemsu:sys:subjectType";
-/// `sys:sensitive` (reserved for M6).
+/// `sys:sensitive`: the predicate's literal objects are sealed per data subject.
 pub const SYS_SENSITIVE: &str = "urn:tiramemsu:sys:sensitive";
-/// Feature name reported for `sys:sensitive`.
-pub const SENSITIVE_FEATURE: &str = "sys:sensitive (M6)";
+/// Feature name reported for `sys:sensitive` where sealing is not available.
+pub const SENSITIVE_FEATURE: &str = "sys:sensitive (sealing)";
+/// The IRI a sealed value of an erased subject renders as.
+pub const SYS_ERASED: &str = "urn:tiramemsu:sys:Erased";
 /// `sys:one`.
 pub const SYS_ONE: &str = "urn:tiramemsu:sys:one";
 /// `sys:many`.
@@ -234,9 +236,10 @@ pub const SCHEMA_FLAGS: [&str; 5] = [
 ];
 
 /// `sys:` local names users may write as predicates with any subject.
-pub const SYS_ALLOWED: [&str; 9] = [
+pub const SYS_ALLOWED: [&str; 10] = [
     "cardinality",
     "unique",
+    "sensitive",
     "valueType",
     "subjectType",
     "isEdge",

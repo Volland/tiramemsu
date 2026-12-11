@@ -216,6 +216,8 @@ const ALLOWED_CALLS: &[&str] = &[
     "volatile",
     "pred_multi",
     "lineage",
+    "seal_key",
+    "randomblob",
 ];
 const ALLOWED_FROM: &[&str] = &[
     "sqlite_stat4",
@@ -227,6 +229,7 @@ const ALLOWED_FROM: &[&str] = &[
     "pred_multi",
     "event",
     "lineage",
+    "seal_key",
     "sqlite_schema",
 ];
 

@@ -331,6 +331,16 @@ pub fn bundle(exec: &mut dyn Executor, spec: &ViewSpec, root: Eid) -> Result<cra
     crate::bundle::export(exec, spec, root)
 }
 
+/// The bundle of `root` in `spec` and the eids withheld because they are sealed or
+/// reference a sealed statement ([`crate::BundleExport`]).
+pub fn bundle_with(
+    exec: &mut dyn Executor,
+    spec: &ViewSpec,
+    root: Eid,
+) -> Result<crate::BundleExport> {
+    crate::bundle::export_with_exec(exec, spec, root)
+}
+
 /// The ids of `sys:inGraph`, `rdf:type` and `sys:Graph`; `None` for one that is not
 /// interned yet (a store that never used graphs has none of them).
 fn graph_terms(exec: &mut dyn Executor) -> Result<[Option<ObjectId>; 3]> {

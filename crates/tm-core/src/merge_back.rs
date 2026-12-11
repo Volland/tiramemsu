@@ -181,6 +181,9 @@ pub struct MergeBackOptions {
     pub policy: Option<MergePolicy>,
     /// Label recorded for `sys:mergeApproval` (`"auto"` vs `"reviewed"`).
     pub approval: Option<String>,
+    /// Erase in the parent every data subject the child erased since the fork
+    /// (destroy its key there too). Off by default: the merge only reports them.
+    pub propagate_erasure: bool,
     /// Whether this call is running as a dry-run preview (captures check failures
     /// and unique clashes into the report instead of aborting early).
     #[doc(hidden)]
@@ -393,6 +396,14 @@ pub struct MergeBackReport {
     pub by_predicate: BTreeMap<String, usize>,
     /// Change counts grouped by graph IRI (for bounded agent reports, B13).
     pub by_graph: BTreeMap<String, usize>,
+    /// Child-new statements left out because their sealed value was already erased in
+    /// the child, so there is no plaintext to re-seal.
+    pub erased_skipped: usize,
+    /// Data subjects the child erased since the fork whose key is still live in the
+    /// parent (B9). With `propagate_erasure` they are erased in the parent too.
+    pub erased_in_child: Vec<Value>,
+    /// The subjects of `erased_in_child` this merge erased in the parent.
+    pub erasures_propagated: Vec<Value>,
 }
 
 /// A pending merge-back request recorded in the parent's lineage (D80).
@@ -480,6 +491,10 @@ pub fn decode_store_value(store: &dyn ReadStore, id: ObjectId) -> Result<Value> 
         position: Position::Value,
         reason: format!("unknown term id {term_id}"),
     })?;
+    if tag == Tag::Sealed {
+        // the child's plaintext, opened with the child's key
+        return store.unseal(&row.lex);
+    }
     let dt = match row.dt {
         Some(dt_raw) => match decode_store_value(store, ObjectId::from_raw(dt_raw))? {
             Value::Iri(s) => Some(s),
@@ -553,6 +568,61 @@ fn follow_canon(map: &HashMap<i64, i64>, mut id: i64) -> i64 {
 
 fn is_live_at(row: &StmtRow, t: i64) -> bool {
     row.t_add <= t && row.t_ret.is_none_or(|ret| ret > t)
+}
+
+/// B9: reports the data subjects the child erased since the fork whose key the
+/// parent still holds, and erases them in the parent when `propagate_erasure` is on.
+#[allow(clippy::too_many_arguments)]
+fn erasure_step(
+    tx: &mut TxHandle<'_>,
+    child: &dyn ReadStore,
+    ctx: &ForkContext,
+    opts: &MergeBackOptions,
+    target: ReplayTarget,
+    node_map: &HashMap<i64, i64>,
+    bnode_map: &HashMap<i64, i64>,
+    report: &mut MergeBackReport,
+    digest_effects: &mut Vec<DigestEffect>,
+) -> Result<()> {
+    if target != ReplayTarget::MergeBack {
+        return Ok(());
+    }
+    let parent_erased: HashSet<i64> = with_tx_reader(tx, |r| r.erased_subjects_since(0))?
+        .into_iter()
+        .collect();
+    for raw in child.erased_subjects_since(ctx.base_t as i64)? {
+        let id = ObjectId::from_raw(raw);
+        let subject = decode_store_value(child, id).ok();
+        let in_parent = match id.tag()? {
+            Tag::Iri => match &subject {
+                Some(v) => tx.lookup(v)?,
+                None => None,
+            },
+            Tag::Node => (id.counter().unwrap_or(0) <= ctx.hw[1])
+                .then_some(id)
+                .or_else(|| node_map.get(&raw).map(|r| ObjectId::from_raw(*r))),
+            Tag::BNode => (id.counter().unwrap_or(0) <= ctx.hw[2])
+                .then_some(id)
+                .or_else(|| bnode_map.get(&raw).map(|r| ObjectId::from_raw(*r))),
+            _ => None,
+        };
+        let Some(parent_id) = in_parent else { continue };
+        if parent_erased.contains(&parent_id.raw()) {
+            continue;
+        }
+        let name = subject.unwrap_or(Value::Node(id.counter().unwrap_or(0)));
+        if opts.propagate_erasure {
+            if tx.erase_subject(parent_id)? {
+                digest_effects.push(DigestEffect::Erase(format!("{name:?}"), true));
+                report.erasures_propagated.push(name.clone());
+                report.erased_in_child.push(name);
+            }
+        } else {
+            digest_effects.push(DigestEffect::Erase(format!("{name:?}"), false));
+            report.erased_in_child.push(name);
+        }
+    }
+    Ok(())
 }
 
 /// Core shared replay used by both `merge_back` (target = parent) and `rebase`
@@ -1043,7 +1113,12 @@ pub fn replay_into_target(
     // unless cursor needs advancing — wait: spec says "merge-back twice with no child
     // change in between changes nothing", and "Child revert merges as nothing").
     if added.is_empty() && removed.is_empty() {
-        report.digest = compute_digest(&report, opts, &[]);
+        // a child that only erased still has erasures to report or carry over
+        let mut effects = Vec::new();
+        erasure_step(
+            tx, child, ctx, opts, target, &node_map, &bnode_map, &mut report, &mut effects,
+        )?;
+        report.digest = compute_digest(&report, opts, &effects);
         if let Some(expected) = opts.expect.as_deref() {
             if expected != report.digest {
                 return Err(Error::PreviewStale {
@@ -1436,13 +1511,24 @@ pub fn replay_into_target(
             Err(e) => return Err(e),
         };
         let p_id = map_term(tx, add.p, &stmt_map, &mut node_map, &mut bnode_map)?;
-        let o_id = match map_term(tx, add.o, &stmt_map, &mut node_map, &mut bnode_map) {
-            Ok(id) => id,
-            Err(e) if opts.preview => {
-                report.failures.push(e.to_string());
-                continue;
+        let o_id = if ObjectId::from_raw(add.o).tag().ok() == Some(Tag::Sealed) {
+            // B9: the child's plaintext, sealed again under the parent's key for the subject
+            match decode_store_value(child, ObjectId::from_raw(add.o))? {
+                Value::Erased => {
+                    report.erased_skipped += 1;
+                    continue;
+                }
+                v => tx.seal_for(s_id, p_id, &v)?,
             }
-            Err(e) => return Err(e),
+        } else {
+            match map_term(tx, add.o, &stmt_map, &mut node_map, &mut bnode_map) {
+                Ok(id) => id,
+                Err(e) if opts.preview => {
+                    report.failures.push(e.to_string());
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
         };
 
         let child_supports = supports_by_stmt.get(&add.eid).cloned().unwrap_or_default();
@@ -1901,6 +1987,19 @@ pub fn replay_into_target(
         }
     }
 
+    // Step 3b (B9): subjects the child erased that the parent still holds a key for.
+    erasure_step(
+        tx,
+        child,
+        ctx,
+        opts,
+        target,
+        &node_map,
+        &bnode_map,
+        &mut report,
+        &mut digest_effects,
+    )?;
+
     // Step 4 (B6): Write source transaction metadata statements idempotently onto
     // `<urn:tiramemsu:fork:UUID/tx/N>`!
     write_source_tx_metadata(tx, child, &ctx.fork_uuid, &contributing_txs, &child_ids)?;
@@ -2094,6 +2193,8 @@ pub fn evaluate_policy(
 
 /// Canonical digest effect item (never includes minted parent eids).
 enum DigestEffect {
+    /// A subject the child erased, and whether this merge erases it in the parent.
+    Erase(String, bool),
     Retract(Eid, RetKind),
     AlreadyRetracted(Eid),
     Cascade(Eid),
@@ -2182,6 +2283,11 @@ fn compute_digest(
     h.update_u64(effects.len() as u64);
     for eff in effects {
         match eff {
+            DigestEffect::Erase(subject, propagated) => {
+                h.update_u8(8);
+                h.update_str(subject);
+                h.update_u8(*propagated as u8);
+            }
             DigestEffect::Retract(eid, kind) => {
                 h.update_u8(1);
                 h.update_i64(eid.oid().raw());

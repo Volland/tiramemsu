@@ -238,6 +238,7 @@ fn kind_rank(v: &Value) -> u8 {
         Value::Node(_) | Value::BNode(_) => 6,
         Value::Stmt(_) => 7,
         Value::Tx(_) => 8,
+        Value::Erased => 9,
     }
 }
 

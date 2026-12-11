@@ -205,7 +205,15 @@ pub fn run(view: &View<'_>, op: &str, args: &J) -> Res<J> {
                 .map(|e| e.n())
                 .collect::<Vec<_>>()))
         }
-        "bundle" => Ok(view.bundle(eid_arg(args)?)?.to_json()),
+        "bundle" => {
+            let x = view.bundle_with(eid_arg(args)?)?;
+            let mut j = x.bundle.to_json();
+            // eids left out because their object is sealed or they reference one
+            if !x.withheld.is_empty() {
+                j["withheld"] = json!(x.withheld.iter().map(|e| e.n()).collect::<Vec<_>>());
+            }
+            Ok(j)
+        }
         "textSearch" => text_search(view, args),
         "vectorSearch" => vector_search(view, args),
         "recall" => recall(view, args),

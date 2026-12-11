@@ -164,6 +164,8 @@ enum Cmd {
         #[arg(long, value_name = "DIR")]
         orphans: Option<PathBuf>,
     },
+    /// Crypto-shred a data subject, optionally in every fork that holds its key.
+    Erase(fork::EraseArgs),
     /// Delete the files of forks discarded or expired for longer than a grace period.
     PruneForks(fork::PruneArgs),
     /// Record that a fork was thrown away; optionally delete its file.
@@ -534,6 +536,7 @@ fn run(cmd: Cmd) -> Result<()> {
             Some(dir) => fork::orphans(&open(&file)?, &dir),
             None => fork::forks(&open(&file)?, json),
         },
+        Cmd::Erase(a) => fork::erase(&open(&a.file)?, &a),
         Cmd::PruneForks(a) => fork::prune(&open(&a.file)?, &a),
         Cmd::DiscardFork(a) => fork::discard(&open(&a.file)?, &a),
         Cmd::MergeBack(a) => fork::merge_back(&open(&a.parent)?, &open(&a.child)?, &a),

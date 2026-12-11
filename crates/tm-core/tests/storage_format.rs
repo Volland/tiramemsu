@@ -41,6 +41,8 @@ host_test! {
                 "lineage",
                 // format 7: merge-back and rebase
                 "merge_map", "merge_cursor", "merge_source", "rebase_map",
+                // format 8: sealing keys
+                "seal_key",
             ])
         );
         assert_eq!(
@@ -69,10 +71,12 @@ host_test! {
             "merge_source_no_update",
             "rebase_map_no_delete",
             "rebase_map_no_update",
+            "seal_key_no_delete",
+            "seal_key_destroy_once",
         ] {
             assert!(triggers.contains(t), "{t}");
         }
-        assert_eq!(triggers.len(), 19);
+        assert_eq!(triggers.len(), 21);
     }
 }
 
@@ -115,7 +119,7 @@ fn interrupted_creation_leaves_no_half_initialised_file() {
             &[],
         )
         .unwrap();
-    assert_eq!(n, Some(14));
+    assert_eq!(n, Some(15));
 }
 
 host_test! {
@@ -157,6 +161,7 @@ host_test! {
             .chain(storage::split_statements(storage::DDL_EMBEDDING))
             .chain(storage::split_statements(storage::DDL_LINEAGE))
             .chain(storage::split_statements(storage::DDL_MERGE_BACK))
+            .chain(storage::split_statements(storage::DDL_SEAL))
             .map(|s| s.trim_end_matches(';').trim().to_string())
             .collect();
         assert_eq!(stored, expected);
@@ -228,14 +233,14 @@ fn reserved_absent(db: &mut TestDb) {
     for r in rows {
         let n = r[0].as_str().unwrap();
         assert!(
-            n != "seal_key" && n != "term_fts" && !n.starts_with("vec_"),
+            n != "term_fts" && !n.starts_with("vec_"),
             "{n}"
         );
     }
 }
 
 host_test! {
-    /// Format 1 reserves names for later milestones.
+    /// Format 1 reserves names for later milestones; format 8 creates `seal_key`.
     fn reserved_names_are_absent(db) {
         reserved_absent(db);
         db.tx(|tx| tx.assert(iri("a"), iri("p"), iri("b"), Valid::ALWAYS).map(|_| ()));
@@ -531,7 +536,7 @@ fn foreign_and_empty_files() {
     let mut s = Store::open(&MinimalHost::new(), &no_tables, StoreOptions::default()).unwrap();
     assert_eq!(
         s.executor().query_i64("SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'", &[]).unwrap(),
-        Some(14)
+        Some(15)
     );
 }
 
@@ -742,7 +747,8 @@ host_test! {
         {
             let raw = db.raw();
             raw.execute_batch(
-                "DROP TABLE rebase_map;
+                "DROP TABLE seal_key;
+                 DROP TABLE rebase_map;
                  DROP TABLE merge_source;
                  DROP TABLE merge_cursor;
                  DROP TABLE merge_map;
@@ -777,5 +783,37 @@ host_test! {
         other.close();
         let b: String = other.raw().query_row("SELECT uuid FROM lineage", [], |r| r.get(0)).unwrap();
         assert_ne!(a, b);
+    }
+}
+
+host_test! {
+    /// Format 8: `seal_key` rejects deletes, and each row accepts exactly one update, from live to destroyed.
+    // @tg: verifies:: [[openspec:crypto-shredding#Key storage options#Key rows cannot be deleted]]
+    fn seal_key_triggers(db) {
+        let raw = db.raw();
+        raw.execute(
+            "INSERT INTO seal_key(subject, generation, key, created_t) VALUES (1, 1, x'aa', 1)",
+            [],
+        )
+        .unwrap();
+        let del = raw.execute("DELETE FROM seal_key", []).unwrap_err().to_string();
+        assert!(del.contains("never deleted"), "{del}");
+        // rewriting a live key, or touching other columns, is refused
+        for bad in [
+            "UPDATE seal_key SET key = x'bb'",
+            "UPDATE seal_key SET created_t = 9, destroyed_t = 2, key = NULL",
+            "UPDATE seal_key SET destroyed_t = 2",
+        ] {
+            let e = raw.execute(bad, []).unwrap_err().to_string();
+            assert!(e.contains("can only be destroyed"), "{bad}: {e}");
+        }
+        raw.execute("UPDATE seal_key SET key = NULL, destroyed_t = 2", []).unwrap();
+        let again = raw
+            .execute("UPDATE seal_key SET key = NULL, destroyed_t = 3", [])
+            .unwrap_err()
+            .to_string();
+        assert!(again.contains("can only be destroyed"), "{again}");
+        let n: i64 = raw.query_row("SELECT count(*) FROM seal_key", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
     }
 }

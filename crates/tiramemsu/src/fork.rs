@@ -642,6 +642,19 @@ impl Db {
         }
     }
 
+    /// The UUIDs of the forks recorded before transaction `t` that are not
+    /// discarded: each holds a copy of every sealing key the parent had then. A
+    /// failure to read the listing gives an empty list (the erasure has committed).
+    // @tg: implements:: [[openspec:memory-fork#Erasure reports forks holding a key]]
+    pub(crate) fn forks_holding_key_before(&self, t: u64) -> Vec<String> {
+        self.read_forks()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|f| f.state != ForkState::Discarded && f.recorded_in < t)
+            .map(|f| f.uuid)
+            .collect()
+    }
+
     /// The forks that are neither discarded nor rebased (those holding a live label).
     fn live_forks(&self) -> Result<Vec<ForkEntry>> {
         Ok(self

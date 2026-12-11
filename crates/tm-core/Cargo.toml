@@ -15,6 +15,9 @@ rust-version.workspace = true
 [dependencies]
 thiserror = "2"
 lru = "0.18"
+aes-siv = { version = "0.7", optional = true }
+zeroize = { version = "1", optional = true }
+aes-kw = { version = "0.3.1", optional = true }
 
 [dev-dependencies]
 proptest = "1"
@@ -24,3 +27,10 @@ rusqlite = { version = "0.40", features = ["bundled"] }
 
 [lints]
 workspace = true
+
+[features]
+default = ["sealing"]
+# Crypto-shredding (OpenSpec change add-crypto-shredding): AES-SIV sealing of
+# sensitive literals, AES-KW key wrapping, zeroized keys. Without it a build
+# refuses sealing-format files that hold a key.
+sealing = ["dep:aes-siv", "dep:zeroize", "dep:aes-kw"]

@@ -122,7 +122,7 @@ pub use tm_core::{
     TextQuery, TimeRef, Triple, TxId, TxOptions, TxReport, TxSel, Valid, ValidSel, Value, ViewSpec,
 };
 pub use tm_core::{recall, vector};
-pub use tm_core::{BTerm, Bundle, BundleStatement, IdUsage, ImportReport, ImportedStatement};
+pub use tm_core::{BTerm, Bundle, BundleExport, BundleStatement, IdUsage, ImportReport, ImportedStatement};
 pub use tm_core::{Conflict, ConflictEvidence, ConflictQuery, ConflictValue};
 pub use tm_core::{ConstraintBudget, ConstraintViolation};
 pub use tm_core::{

@@ -177,6 +177,18 @@ pub trait ReadStore {
     /// The term with this id.
     fn term(&self, id: i64) -> Result<Option<TermRow>>;
 
+    /// The value of a `SEALED` term with lexical form `lex`, or [`crate::Value::Erased`]
+    /// when its key is destroyed. Only a SQLite store with a key manager can.
+    fn unseal(&self, _lex: &str) -> Result<crate::Value> {
+        Err(Error::unsupported("sealed values on this store"))
+    }
+
+    /// The data subjects (raw ids) whose sealing key was destroyed after
+    /// transaction `t` and has no live generation now.
+    fn erased_subjects_since(&self, _t: i64) -> Result<Vec<i64>> {
+        Ok(Vec::new())
+    }
+
     /// The id of the term with this key.
     fn term_id(&self, key: &TermKey) -> Result<Option<i64>>;
 

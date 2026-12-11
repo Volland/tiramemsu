@@ -85,6 +85,10 @@ pub enum Value {
     Double(f64),
     /// An `xsd:decimal`, as its canonical lexical form.
     Decimal(String),
+    /// A sealed value whose subject was erased: the key is destroyed and the
+    /// plaintext is gone. Rendered as the IRI `urn:tiramemsu:sys:Erased` in
+    /// SPARQL, the JSON bridge and N-Triples, and as `null` in Cypher.
+    Erased,
 }
 
 impl Value {
@@ -215,6 +219,7 @@ impl Value {
             Value::Typed { lex, .. } => lex.clone(),
             Value::Double(x) => canonical_double(*x),
             Value::Decimal(s) => s.clone(),
+            Value::Erased => crate::vocab::SYS_ERASED.to_string(),
         }
     }
 

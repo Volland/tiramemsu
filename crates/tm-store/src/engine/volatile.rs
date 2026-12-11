@@ -7,6 +7,26 @@ use super::{IntoObject, Tx};
 use crate::store::VolatileRow;
 
 impl Tx<'_> {
+    /// Erasure needs sealing, which the redb store does not have yet (a follow-up
+    /// change gives it key destruction), so it is refused.
+    pub fn erase_subject(&mut self, _subject: impl IntoObject) -> Result<bool> {
+        Err(Error::Unsupported {
+            feature: "erase_subject on a backend without sealing (redb)".to_string(),
+        })
+    }
+
+    /// A backend without sealing has nothing to seal with.
+    pub fn seal_for(
+        &mut self,
+        _s: impl IntoObject,
+        _p: impl IntoObject,
+        _value: &tm_core::Value,
+    ) -> Result<ObjectId> {
+        Err(Error::Unsupported {
+            feature: "sealed values on a backend without sealing (redb)".to_string(),
+        })
+    }
+
     fn volatile_key(&mut self, s: ObjectId, key: ObjectId) -> Result<()> {
         if !s.tag()?.is_subject() {
             return Err(Error::InvalidTerm {

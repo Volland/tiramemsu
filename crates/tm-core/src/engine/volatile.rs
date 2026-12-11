@@ -37,6 +37,13 @@ impl Tx<'_> {
             value.into_object(self)?,
         );
         self.volatile_key(s, key)?;
+        // the volatile table is not sealed, so a sensitive key would hold plaintext
+        if self.is_sensitive(key)? {
+            return Err(Error::InvalidTerm {
+                position: Position::Key,
+                reason: "a sensitive predicate cannot be a volatile key".to_string(),
+            });
+        }
         self.check_known(value, Position::Value)?;
         self.exec.execute(
             "INSERT INTO volatile(s, key, value, updated_at) VALUES (?1, ?2, ?3, ?4) \

@@ -92,6 +92,8 @@ impl Val {
             Value::DateTime { ms, tz: Some(tz) } => Val::DateTime { ms: *ms, tz: *tz },
             Value::DateTime { ms, tz: None } => Val::LocalDateTime(*ms),
             Value::Tx(t) => Val::Int(t.0 as i64),
+            // an erased sealed value reads as null
+            Value::Erased => Val::Null,
             other => Val::Str(other.lexical()),
         }
     }
