@@ -422,6 +422,27 @@ impl ReadStore for SqlStore<'_> {
         rows.iter().map(|r| merge_source_of(r)).collect()
     }
 
+    fn merged_from_rows(&self, eid: i64) -> Result<Vec<(u16, i64, i64)>> {
+        let rows = match self.rows(
+            "SELECT origin, origin_t, origin_instant FROM merged_from WHERE eid = ?1",
+            &[SqlValue::Integer(eid)],
+        ) {
+            Ok(r) => r,
+            Err(e) if e.to_string().contains("no such table") => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        Ok(rows
+            .iter()
+            .map(|r| {
+                (
+                    r[0].as_i64().unwrap_or(0) as u16,
+                    r[1].as_i64().unwrap_or(0),
+                    r[2].as_i64().unwrap_or(0),
+                )
+            })
+            .collect())
+    }
+
     fn merge_source_for_tx(&self, fork: &str, merge_t: i64) -> Result<Vec<MergeSourceRow>> {
         let rows = self.rows(
             "SELECT eid, merge_t, op, fork, child_eid, child_t, child_instant FROM merge_source \

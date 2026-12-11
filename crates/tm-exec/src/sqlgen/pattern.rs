@@ -122,7 +122,11 @@ impl Gen<'_> {
                      FROM merge_source ms \
                      JOIN term tr ON tr.tag = 0 \
                       AND tr.lex = ('urn:tiramemsu:fork:' || ms.fork || '/tx/' || ms.child_t) \
-                     WHERE ms.op IN (0, 1)) AS {m}"
+                     WHERE ms.op IN (0, 1) \
+                     UNION \
+                     SELECT mf.eid AS eid, \
+                            ((((mf.origin << 48) | mf.origin_t) << 4) | 4) AS src_id \
+                     FROM merged_from mf) AS {m}"
                 ),
                 on: None,
             });

@@ -2710,6 +2710,16 @@ pub fn merged_from_iris(store: &dyn ReadStore, eid: Eid) -> Result<Vec<String>> 
             out.push(iri);
         }
     }
+    // a peer sync names the origin transaction `tx:<origin>.<t>` (design D10)
+    for (origin, t, _) in store.merged_from_rows(eid.oid().raw())? {
+        let iri = codec::skolem_text(
+            vocab::SKOLEM_TX,
+            (u64::from(origin) << crate::id::COUNTER_BITS) | t as u64,
+        );
+        if !out.contains(&iri) {
+            out.push(iri);
+        }
+    }
     Ok(out)
 }
 

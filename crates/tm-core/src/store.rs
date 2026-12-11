@@ -342,6 +342,13 @@ pub trait ReadStore {
         Ok(Vec::new())
     }
 
+    /// The `(origin, origin_t, origin_instant)` of statement `eid` when a peer sync
+    /// inserted it (`merged_from`); empty otherwise.
+    fn merged_from_rows(&self, eid: i64) -> Result<Vec<(u16, i64, i64)>> {
+        let _ = eid;
+        Ok(Vec::new())
+    }
+
     /// All `merge_source` rows for merge transaction `(fork, merge_t)`, ordered by `(op, eid, child_eid)`.
     fn merge_source_for_tx(&self, fork: &str, merge_t: i64) -> Result<Vec<MergeSourceRow>> {
         let _ = (fork, merge_t);
