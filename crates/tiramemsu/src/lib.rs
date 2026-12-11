@@ -52,6 +52,7 @@ mod n3_materialize;
 mod pool;
 mod rebase;
 mod review;
+mod sealing;
 mod sync;
 #[cfg(all(feature = "sparql", feature = "cypher"))]
 mod saved;
@@ -61,6 +62,7 @@ mod view;
 
 pub use backend::{Backend, Durability};
 pub use changeset::{ChangeSetFormat, CHANGESET_FORMAT};
+pub use sealing::SealKeyInfo;
 pub use sync::{MergePreview, PeerAssignment, SyncPeer};
 pub use tm_core::merge::{
     CTerm, CanonId, ChangeRetraction, ChangeSet, ChangeStatement, ExportFilter, ExportOptions,

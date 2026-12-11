@@ -2009,3 +2009,42 @@ fn mcp_rebase_at_fork_limit_moves_label_and_keeps_count() {
         .unwrap();
     assert_eq!(q["result"]["rows"].as_array().unwrap().len(), 2, "{q}");
 }
+
+// @tg: verifies:: [[openspec:crypto-shredding#Erase transaction#Erased value]] {level: integration}
+#[test]
+fn no_erase_tool_is_offered_and_an_erased_value_reads_as_the_marker() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("memory.db");
+    {
+        let db = tiramemsu::Db::open(&path, tiramemsu::OpenOptions::default()).unwrap();
+        let v = |s: &str| tiramemsu::Value::iri(format!("urn:tiramemsu:v:{s}"));
+        db.transact(tiramemsu::TxOptions::default(), |tx| {
+            tx.assert(
+                v("email"),
+                tiramemsu::Value::iri("urn:tiramemsu:sys:sensitive"),
+                tiramemsu::Value::Bool(true),
+                tiramemsu::Valid::ALWAYS,
+            )?;
+            tx.assert(v("alice"), v("email"), tiramemsu::Value::str("a@x.org"), tiramemsu::Valid::ALWAYS)?;
+            tx.erase_subject(v("alice"))?;
+            Ok(())
+        })
+        .unwrap();
+    }
+    let server = Server::open(Config {
+        allow_revert: true,
+        ..config(&dir)
+    })
+    .unwrap();
+    // erasure is an operator action: no tool for it, whatever else is switched on
+    assert!(!tool_names(&server).iter().any(|n| n.contains("erase")));
+    let r = server
+        .call_tool(
+            "query",
+            &json!({ "language": "sparql", "provenance": false,
+                     "text": "SELECT ?e WHERE { <urn:tiramemsu:v:alice> <urn:tiramemsu:v:email> ?e }" }),
+        )
+        .map(|j| j.to_string());
+    let text = r.expect("the query tool runs");
+    assert!(text.contains("urn:tiramemsu:sys:Erased") && !text.contains("a@x.org"), "{text}");
+}

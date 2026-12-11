@@ -1087,6 +1087,29 @@ describe("checkpoints", () => {
   });
 });
 
+// ---- crypto-shredding ------------------------------------------------------
+
+describe("crypto-shredding", () => {
+  it("seals a sensitive value, reads it, then erases the subject", () => {
+    const { db, dir } = tempDb();
+    try {
+      const sensitive = iri("urn:tiramemsu:sys:sensitive");
+      db.transact((tx) => {
+        tx.assert(v("email"), sensitive, true);
+        tx.assert(alice, v("email"), "a@x.org");
+      });
+      const q = "SELECT ?e WHERE { <urn:tiramemsu:v:alice> <urn:tiramemsu:v:email> ?e }";
+      expect(JSON.stringify(db.now().sparql(q))).toContain("a@x.org");
+      expect(db.sealKeyStatus(alice).map((k) => [k.generation, k.live])).toEqual([[1, true]]);
+      db.transact((tx) => { tx.eraseSubject(alice); });
+      const after = JSON.stringify(db.now().sparql(q));
+      expect(after).not.toContain("a@x.org");
+      expect(after).toContain("sys:Erased");
+      expect(db.sealKeyStatus(alice)[0].live).toBe(false);
+    } finally { cleanup(dir); }
+  });
+});
+
 // ---- peer sync -------------------------------------------------------------
 
 describe("peer sync", () => {

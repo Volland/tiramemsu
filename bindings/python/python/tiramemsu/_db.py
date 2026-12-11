@@ -401,6 +401,12 @@ class TxBuilder:
         """Retract the statement with this eid (and cascade to any layers on it)."""
         self._ops.append({"op": "retract", "eid": self._eid(eid)})
 
+    def erase_subject(self, subject: Any) -> None:
+        """Erase a data subject (crypto-shredding): destroy its sealing key, so the
+        sealed values of its sensitive predicates read as ``sys:Erased`` while every
+        statement, time and history row stays."""
+        self._ops.append({"op": "eraseSubject", "subject": term_to_json(subject)})
+
     def retract_matching(
         self,
         s: Any = None,
@@ -1412,6 +1418,8 @@ class Database:
         path_max_states: Optional[int] = None,
         reader_timeout_ms: Optional[int] = None,
         text_index: Optional[bool] = None,
+        sealing: Optional[bool] = None,
+        key_encryption_key: Optional[Any] = None,
         lftj: Optional[bool] = None,
         lftj_min_rows: Optional[int] = None,
         backend: Optional[str] = None,
@@ -1447,6 +1455,12 @@ class Database:
             options["readerTimeoutMs"] = reader_timeout_ms
         if text_index is not None:
             options["textIndex"] = bool(text_index)
+        if sealing is not None:
+            options["sealing"] = bool(sealing)
+        if key_encryption_key is not None:
+            # 32 bytes, as bytes or 64 hex digits
+            kek = key_encryption_key
+            options["keyEncryptionKey"] = kek.hex() if isinstance(kek, (bytes, bytearray)) else str(kek)
         if lftj is not None:
             options["lftj"] = bool(lftj)
         if lftj_min_rows is not None:
@@ -1781,6 +1795,15 @@ class Database:
         """The forks of this database: ``[{"uuid", "label", "recordedIn", "at",
         "expires", "mergedBack", "state"}]``."""
         out: List[Dict[str, Any]] = json.loads(_call(self._native, "forks", "{}"))
+        return out
+
+    def seal_key_status(self, subject: Any) -> List[Dict[str, Any]]:
+        """The sealing-key generations of a data subject, oldest first:
+        ``[{"generation", "createdT", "destroyedT", "live"}]`` (empty when nothing was
+        sealed for it)."""
+        out: List[Dict[str, Any]] = json.loads(
+            _call(self._native, "sealKeyStatus", json.dumps({"subject": term_to_json(subject)}))
+        )
         return out
 
     # ------------------------------------------------------------- peer sync

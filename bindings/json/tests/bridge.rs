@@ -2149,3 +2149,71 @@ fn peers_exchange_change_sets_through_the_bridge() {
         .unwrap();
     assert_eq!(refused["wouldCommit"], true, "no local statement is retracted by it");
 }
+
+#[test]
+fn sealed_values_erase_and_report_their_keys_through_the_bridge() {
+    let (_dir, db) = open();
+    let sensitive = json!({ "iri": "urn:tiramemsu:sys:sensitive" });
+    db.call(
+        "transact",
+        &json!({ "ops": [
+            { "op": "assert", "s": v("email"), "p": sensitive, "o": true },
+            { "op": "assert", "s": v("alice"), "p": v("email"), "o": "a@x.org" },
+        ]}),
+    )
+    .unwrap();
+    let read = || {
+        db.call(
+            "sparql",
+            &json!({ "text": "SELECT ?e WHERE { <urn:tiramemsu:v:alice> <urn:tiramemsu:v:email> ?e }" }),
+        )
+        .unwrap()
+    };
+    assert!(read().to_string().contains("a@x.org"));
+    let status = db.call("sealKeyStatus", &json!({ "subject": v("alice") })).unwrap();
+    assert_eq!((status[0]["generation"].as_u64(), status[0]["live"].as_bool()), (Some(1), Some(true)));
+    let erased = db
+        .call("transact", &json!({ "ops": [{ "op": "eraseSubject", "subject": v("alice") }] }))
+        .unwrap();
+    assert!(!erased.to_string().contains("a@x.org"));
+    let after = read().to_string();
+    assert!(after.contains("urn:tiramemsu:sys:Erased") && !after.contains("a@x.org"), "{after}");
+    let status = db.call("sealKeyStatus", &json!({ "subject": v("alice") })).unwrap();
+    assert_eq!(status[0]["live"], false);
+    assert!(status[0]["destroyedT"].is_u64());
+    // an unknown subject has no keys and erases nothing
+    assert_eq!(db.call("sealKeyStatus", &json!({ "subject": v("nobody") })).unwrap(), json!([]));
+    let none = db
+        .call("transact", &json!({ "ops": [{ "op": "eraseSubject", "subject": v("nobody") }] }))
+        .unwrap();
+    let _ = none;
+}
+
+#[test]
+fn sealing_options_are_validated_and_a_wrapped_file_needs_its_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("w.db");
+    let path = path.to_str().unwrap();
+    let kek = "11".repeat(32);
+    let wrapped = Database::open(path, &json!({ "keyEncryptionKey": kek })).unwrap();
+    wrapped
+        .call(
+            "transact",
+            &json!({ "ops": [
+                { "op": "assert", "s": v("email"), "p": { "iri": "urn:tiramemsu:sys:sensitive" }, "o": true },
+                { "op": "assert", "s": v("alice"), "p": v("email"), "o": "a@x.org" },
+            ]}),
+        )
+        .unwrap();
+    drop(wrapped);
+    let bad = Database::open(path, &json!({ "keyEncryptionKey": "zz" })).unwrap_err();
+    assert_eq!(bad.to_json()["code"], "InvalidArgument");
+    let off = Database::open(path, &json!({ "sealing": "no" })).unwrap_err();
+    assert_eq!(off.to_json()["code"], "InvalidArgument");
+    // without the key, the sealed value cannot be read; with it, it can
+    let keyless = Database::open(path, &J::Null).unwrap();
+    let q = json!({ "text": "SELECT ?e WHERE { <urn:tiramemsu:v:alice> <urn:tiramemsu:v:email> ?e }" });
+    assert!(keyless.call("sparql", &q).is_err());
+    let keyed = Database::open(path, &json!({ "keyEncryptionKey": kek })).unwrap();
+    assert!(keyed.call("sparql", &q).unwrap().to_string().contains("a@x.org"));
+}

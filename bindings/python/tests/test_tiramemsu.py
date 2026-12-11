@@ -3,6 +3,7 @@
 Each test group covers one capability area from the bridge specification.
 """
 
+import json
 import threading
 from datetime import date, datetime, timezone
 from typing import Any, List
@@ -1377,6 +1378,46 @@ class TestCheckpoints:
             with db.transact() as tx:
                 tx.tag("pre")
         assert e.value.code == "TagExists"
+
+
+# ----------------------------------------------------------------- crypto-shredding
+
+
+def _cells(db: Database, q: str) -> str:
+    """The first column of a SELECT, as text."""
+    return json.dumps([str(r["e"]) for r in db.now().sparql(q)])
+
+
+class TestSealing:
+    def test_a_sensitive_value_is_sealed_then_erased(self, tmp_path: Any) -> None:
+        db = Database(str(tmp_path / "s.db"))
+        sensitive = Iri("urn:tiramemsu:sys:sensitive")
+        with db.transact() as tx:
+            tx.assert_(iri("email"), sensitive, True)
+            tx.assert_(iri("alice"), iri("email"), "a@x.org")
+        q = "SELECT ?e WHERE { <urn:tiramemsu:v:alice> <urn:tiramemsu:v:email> ?e }"
+        assert "a@x.org" in _cells(db, q)
+        status = db.seal_key_status(iri("alice"))
+        assert [(k["generation"], k["live"]) for k in status] == [(1, True)]
+        with db.transact() as tx:
+            tx.erase_subject(iri("alice"))
+        after = _cells(db, q)
+        assert "a@x.org" not in after and "sys:Erased" in after
+        assert db.seal_key_status(iri("alice"))[0]["live"] is False
+
+    def test_a_wrapped_file_needs_its_key(self, tmp_path: Any) -> None:
+        path = str(tmp_path / "w.db")
+        kek = bytes([7] * 32)
+        db = Database(path, key_encryption_key=kek)
+        with db.transact() as tx:
+            tx.assert_(iri("email"), Iri("urn:tiramemsu:sys:sensitive"), True)
+            tx.assert_(iri("alice"), iri("email"), "a@x.org")
+        del db
+        q = "SELECT ?e WHERE { <urn:tiramemsu:v:alice> <urn:tiramemsu:v:email> ?e }"
+        with pytest.raises(TiramemsuError) as e:
+            Database(path).now().sparql(q)
+        assert e.value.code == "KeyUnavailable"
+        assert "a@x.org" in _cells(Database(path, key_encryption_key=kek), q)
 
 
 # ------------------------------------------------------------------- peer sync

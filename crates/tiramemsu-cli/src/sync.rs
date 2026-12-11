@@ -167,7 +167,7 @@ pub fn sync(cmd: SyncCmd, open: impl Fn(&PathBuf) -> Result<Db>) -> Result<()> {
                         "wouldCommit": p.would_commit(),
                         "failure": p.failure.as_ref().map(|e| e.to_string()),
                         "violations": p.report.as_ref().map_or(0, |r| r.constraint_violations.len()),
-                        "merge": p.merge.as_ref().map(|m| tiramemsu_json::sync::merge_report_json(m)),
+                        "merge": p.merge.as_ref().map(tiramemsu_json::sync::merge_report_json),
                     })
                 );
             } else if let Some(e) = &p.failure {

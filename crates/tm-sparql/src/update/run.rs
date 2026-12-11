@@ -219,6 +219,11 @@ impl<'a, 't> Inserter<'a, 't> {
     fn assert_valid(&mut self, t: &TripleN, valid: Valid) -> Result<Eid> {
         let s = self.resolve(&t.s)?;
         let p = self.tx.encode(&t.p)?;
+        // a value object goes in as a value, so a sensitive predicate seals it instead
+        // of interning its plaintext
+        if let Node::Val(v) = &t.o {
+            return Ok(self.tx.assert(s, p, v.clone(), valid)?.eid());
+        }
         let o = self.resolve(&t.o)?;
         Ok(self.tx.assert(s, p, o, valid)?.eid())
     }

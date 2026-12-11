@@ -569,3 +569,130 @@ fn propagate_erasure_destroys_the_key_in_the_parent() {
         vec![Some(Value::str("bob@example.com"))]
     );
 }
+
+fn plaintext_in_file(path: &std::path::Path, needle: &[u8]) -> bool {
+    file_bytes(path).windows(needle.len()).any(|w| w == needle)
+}
+
+// @tg: verifies:: [[openspec:crypto-shredding#Erase transaction#No key or plaintext left in the file]]
+#[test]
+fn no_write_path_leaves_plaintext_in_the_dictionary_or_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("m.db");
+    let db = Db::open(&path, OpenOptions::default()).unwrap();
+    db.transact(TxOptions::default(), |tx| {
+        tx.assert(v("email"), Value::iri("urn:tiramemsu:sys:sensitive"), Value::Bool(true), Valid::ALWAYS)?;
+        tx.assert(v("phone"), Value::iri("urn:tiramemsu:sys:sensitive"), Value::Bool(true), Valid::ALWAYS)
+            .map(|_| ())
+    })
+    .unwrap();
+    // the Rust API, SPARQL and Cypher each write a distinct secret
+    db.transact(TxOptions::default(), |tx| {
+        tx.assert(v("a"), v("email"), Value::str("secret-rust@x.org"), Valid::ALWAYS).map(|_| ())
+    })
+    .unwrap();
+    db.now()
+        .sparql("INSERT DATA { <urn:tiramemsu:v:b> <urn:tiramemsu:v:email> \"secret-sparql@x.org\" }")
+        .unwrap();
+    db.cypher_write(
+        TxOptions::default(),
+        "CREATE (n:Person {`urn:tiramemsu:v:email`: 'secret-cypher@x.org'})",
+        &Default::default(),
+    )
+        .unwrap();
+    db.cypher_write(
+        TxOptions::default(),
+        "MATCH (n:Person) SET n.`urn:tiramemsu:v:phone` = 'secret-set@x.org'",
+        &Default::default(),
+    )
+    .unwrap();
+    let in_term = |needle: &str| {
+        db.read_sql(&format!("SELECT count(*) FROM term WHERE lex LIKE '%{needle}%'"))
+            .unwrap()[0][0]
+            .clone()
+    };
+    for needle in ["secret-rust", "secret-sparql", "secret-cypher", "secret-set"] {
+        assert_eq!(in_term(needle), tm_core::SqlValue::Integer(0), "{needle} is in the dictionary");
+    }
+    // sealed values still read back
+    assert_eq!(
+        subjects(&db, "SELECT ?s WHERE { ?s v:email \"secret-sparql@x.org\" }").unwrap(),
+        vec![Some(v("b"))]
+    );
+    drop(db);
+    for needle in ["secret-rust", "secret-sparql", "secret-cypher", "secret-set"] {
+        assert!(!plaintext_in_file(&path, needle.as_bytes()), "{needle} is in the file");
+    }
+}
+
+/// An in-memory key store standing in for a keychain or KMS, with an outage switch.
+#[derive(Default)]
+struct Vault {
+    keys: std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>,
+    down: std::sync::atomic::AtomicBool,
+    next: std::sync::atomic::AtomicU64,
+}
+
+impl tm_core::seal::KeyProvider for Vault {
+    fn create(&self, _subject: &str) -> Result<(String, Vec<u8>)> {
+        let n = self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let key = vec![(n as u8).wrapping_add(7); 64];
+        let r = format!("ref-{n}");
+        self.keys.lock().unwrap().insert(r.clone(), key.clone());
+        Ok((r, key))
+    }
+    fn fetch(&self, reference: &str) -> Result<Vec<u8>> {
+        if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(Error::KeyUnavailable { reason: "the vault is down".into() });
+        }
+        self.keys
+            .lock()
+            .unwrap()
+            .get(reference)
+            .cloned()
+            .ok_or_else(|| Error::KeyUnavailable { reason: "no such key".into() })
+    }
+    fn destroy(&self, reference: &str) -> Result<()> {
+        self.keys.lock().unwrap().remove(reference);
+        Ok(())
+    }
+}
+
+// @tg: verifies:: [[openspec:crypto-shredding#Key storage options#External provider holds the key]]
+#[test]
+fn an_external_provider_holds_the_key_and_destroys_it_on_erasure() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("m.db");
+    let vault = std::sync::Arc::new(Vault::default());
+    let opts = |vault: &std::sync::Arc<Vault>| OpenOptions {
+        key_provider: Some(vault.clone()),
+        ..OpenOptions::default()
+    };
+    let db = Db::open(&path, opts(&vault)).unwrap();
+    seed(&db);
+    // the file holds a reference, never the key
+    let rows = db.read_sql("SELECT key IS NULL, provider_ref IS NOT NULL FROM seal_key").unwrap();
+    assert!(rows.iter().all(|r| r[0] == SqlValue::Integer(1) && r[1] == SqlValue::Integer(1)), "{rows:?}");
+    assert_eq!(emails(&db), vec![Some(Value::str("a@x.org"))]);
+    // an outage makes sealed values unavailable, and only them
+    vault.down.store(true, std::sync::atomic::Ordering::SeqCst);
+    drop(db);
+    let db = Db::open(&path, opts(&vault)).unwrap();
+    let r = db.now().sparql(&format!("{P}SELECT ?e WHERE {{ v:alice v:email ?e }}"));
+    assert!(matches!(r, Err(Error::KeyUnavailable { .. })), "{r:?}");
+    assert_eq!(
+        column(&db, &format!("{P}SELECT ?n WHERE {{ v:alice v:name ?n }}")),
+        vec![Some(Value::str("Alice"))]
+    );
+    // back up, erasure destroys the provider's key
+    vault.down.store(false, std::sync::atomic::Ordering::SeqCst);
+    let before = vault.keys.lock().unwrap().len();
+    db.transact(TxOptions::default(), |tx| tx.erase_subject(v("alice")).map(|_| ())).unwrap();
+    assert_eq!(vault.keys.lock().unwrap().len(), before - 1);
+    assert_eq!(emails(&db), vec![Some(Value::Erased)]);
+    // bob's key is untouched
+    assert_eq!(
+        column(&db, &format!("{P}SELECT ?e WHERE {{ v:bob v:email ?e }}")),
+        vec![Some(Value::str("bob@example.com"))]
+    );
+}

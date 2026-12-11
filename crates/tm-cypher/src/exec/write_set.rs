@@ -4,7 +4,7 @@ use tm_core::{Eid, Error, ObjectId, Patch, Valid, Value};
 use tm_ir::{Expr as IrExpr, Func, Key, Op, TermOrVar, TriplePattern, View};
 
 use super::access::{is_sys, is_tx_time, tv, RDF_TYPE};
-use super::write::{oid, refuse_tx, term_of};
+use super::write::{assert_obj, oid, refuse_tx, term_of};
 use super::{core, Exec, Row};
 use crate::ast::*;
 use crate::error::{CResult, CypherError};
@@ -69,19 +69,17 @@ impl Exec<'_> {
                     }
                 }
                 for t in &newterms {
-                    let o = oid(tx, t)?;
-                    tx.assert(s, p, o, Valid::ALWAYS)?;
+                    assert_obj(tx, s, p, t)?;
                 }
                 return Ok(());
             }
             let nv = &newterms[0];
-            let o = oid(tx, nv)?;
             if existing.is_empty() {
-                tx.assert(s, p, o, Valid::ALWAYS)?;
+                assert_obj(tx, s, p, nv)?;
                 return Ok(());
             }
             if existing.iter().any(|(_, x)| x == nv) {
-                tx.assert(s, p, o, Valid::ALWAYS)?;
+                assert_obj(tx, s, p, nv)?;
                 for (e, x) in &existing {
                     if x != nv {
                         tx.retract(*e)?;
@@ -90,7 +88,7 @@ impl Exec<'_> {
                 return Ok(());
             }
             if tx.schema(p)?.one {
-                tx.assert(s, p, o, Valid::ALWAYS)?;
+                assert_obj(tx, s, p, nv)?;
                 return Ok(());
             }
             if existing.len() == 1 {
@@ -100,7 +98,7 @@ impl Exec<'_> {
             for (e, _) in &existing {
                 tx.retract(*e)?;
             }
-            tx.assert(s, p, o, Valid::ALWAYS)?;
+            assert_obj(tx, s, p, nv)?;
             Ok(())
         })
     }

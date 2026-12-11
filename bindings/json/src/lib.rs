@@ -121,6 +121,9 @@ pub fn error_code(e: &Error) -> &'static str {
         Error::DeleteConnectedNode { .. } => "DeleteConnectedNode",
         Error::InvalidQuery { .. } => "InvalidQuery",
         Error::MissingCapability { .. } => "MissingCapability",
+        Error::KeyUnavailable { .. } => "KeyUnavailable",
+        Error::SealedValue { .. } => "SealedValue",
+        Error::SensitiveConstant { .. } => "SensitiveConstant",
         Error::InvalidTerm { .. } => "InvalidTerm",
         Error::InvalidInterval { .. } => "InvalidInterval",
         Error::NotUniquePredicate(_) => "NotUniquePredicate",
@@ -190,6 +193,19 @@ pub fn error_code(e: &Error) -> &'static str {
         Error::Custom(_) => "Custom",
         _ => "Error",
     }
+}
+
+/// The key-encryption key of the `keyEncryptionKey` option: 64 hex digits (32 bytes).
+fn kek_bytes(v: &J) -> Res<Vec<u8>> {
+    let s = v
+        .as_str()
+        .ok_or_else(|| arg("option keyEncryptionKey must be 64 hex digits"))?;
+    if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(arg("option keyEncryptionKey must be 64 hex digits (32 bytes)"));
+    }
+    Ok((0..32)
+        .map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).expect("hex"))
+        .collect())
 }
 
 impl BindError {
@@ -325,6 +341,16 @@ impl Database {
                     continue;
                 }
                 if k == "create" {
+                    continue;
+                }
+                if k == "sealing" {
+                    opts.sealing = v
+                        .as_bool()
+                        .ok_or_else(|| arg("option sealing must be a boolean"))?;
+                    continue;
+                }
+                if k == "keyEncryptionKey" {
+                    opts.key_encryption_key = Some(kek_bytes(v)?);
                     continue;
                 }
                 if k == "backend" {
@@ -664,6 +690,25 @@ impl Database {
             | "undoMergeBack" => fork::run(&self.db, op, args),
             "origin" | "origins" | "syncPeers" | "setOrigin" | "makePeer" | "exportChanges"
             | "previewMerge" | "merge" => sync::run(&self.db, op, args),
+            "sealKeyStatus" => {
+                let subject = value::value_from_json(
+                    args.get("subject").ok_or_else(|| arg("`subject` is required"))?,
+                )?;
+                Ok(J::Array(
+                    self.db
+                        .seal_key_status(&subject)?
+                        .iter()
+                        .map(|k| {
+                            json!({
+                                "generation": k.generation,
+                                "createdT": k.created_t,
+                                "destroyedT": k.destroyed_t,
+                                "live": k.is_live(),
+                            })
+                        })
+                        .collect(),
+                ))
+            }
             "with" => tx::with(&self.db, args),
             "optimize" => {
                 self.db.optimize()?;

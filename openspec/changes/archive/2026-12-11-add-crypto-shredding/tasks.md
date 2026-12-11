@@ -29,14 +29,14 @@
 
 ## 6. Bindings
 
-- [ ] 6.1 JSON bridge `eraseSubject`, `sealKeyStatus`, open options `sealing`, `keyEncryptionKey`; Node and Python wrappers; MCP renders `sys:Erased`, no erase tool.
+- [x] 6.1 JSON bridge `eraseSubject`, `sealKeyStatus`, open options `sealing`, `keyEncryptionKey`; Node and Python wrappers; MCP renders `sys:Erased`, no erase tool.
 
 ## 7. Tests
 
-- [ ] 7.1 Idempotent assert of the same sealed value; equality query with bound and unbound subject; range filter; annotation of a sensitive fact uses the fact's subject key.
-- [ ] 7.2 Erasure: after `erase_subject` and checkpoint, scanning the database file and WAL bytes finds neither the key nor any plaintext of the subject's values; statements, eids, times and history remain; values read as `sys:Erased`; tx metadata records the eraser.
-- [ ] 7.3 Flag rules: refused on a used predicate (history included), refused retraction, refused with `sys:unique`.
-- [ ] 7.4 Wrapped keys without the KEK give `KeyUnavailable` for sealed values only; external provider destroy and outage paths.
+- [x] 7.1 Idempotent assert of the same sealed value; equality query with bound and unbound subject; range filter; annotation of a sensitive fact uses the fact's subject key.
+- [x] 7.2 Erasure: after `erase_subject` and checkpoint, scanning the database file and WAL bytes finds neither the key nor any plaintext of the subject's values; statements, eids, times and history remain; values read as `sys:Erased`; tx metadata records the eraser.
+- [x] 7.3 Flag rules: refused on a used predicate (history included), refused retraction, refused with `sys:unique`.
+- [x] 7.4 Wrapped keys without the KEK give `KeyUnavailable` for sealed values only; external provider destroy and outage paths.
 - [x] 7.5 Never-forget audit still passes; triggers reject deleting a `seal_key` row and a second update.
 
 ## 8. Forks (moved from `add-memory-fork` 7.1, D74)
@@ -47,4 +47,4 @@
 
 ## 9. Documentation
 
-- [ ] 9.1 `lat.md/time-model.md#Erasure` (implemented, options), `lat.md/data-model.md#ObjectId` and `#Predicate Schema`, `lat.md/storage.md`, roadmap M6 done; `lat check`; validate OpenSpec.
+- [x] 9.1 `lat.md/time-model.md#Erasure` (implemented, options), `lat.md/data-model.md#ObjectId` and `#Predicate Schema`, `lat.md/storage.md`, roadmap M6 done; `lat check`; validate OpenSpec.

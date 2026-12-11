@@ -390,6 +390,10 @@ export interface OpenOptions {
   readerTimeoutMs?: number;
   /** Build the derived text index at open so `View.textSearch` can run (default: false; ignored without FTS5). */
   textIndex?: boolean;
+  /** Crypto-shredding switch (default true). With `false`, sealing or reading a sealed value fails. */
+  sealing?: boolean;
+  /** A 256-bit key-encryption key as 64 hex digits: sealing keys are then stored wrapped under it. */
+  keyEncryptionKey?: string;
   /**
    * Route pure cyclic patterns (triangles and longer cycles) to the native leapfrog-triejoin
    * operator when the estimate policy agrees (default: false). Results are identical either way.
@@ -2098,6 +2102,14 @@ export class Tx {
     return this._push(op, true);
   }
 
+  /**
+   * Erases a data subject (crypto-shredding): destroys its sealing key, so the sealed values of
+   * its sensitive predicates read as `sys:Erased` while every statement, time and history row stays.
+   */
+  eraseSubject(subject: TermInput): void {
+    this._ops.push({ op: "eraseSubject", subject: toJson(subject) });
+  }
+
   /** Retracts the statement with the given eid (and cascades to its layers). */
   retract(eid: number | Ref): void {
     this._ops.push({ op: "retract", eid: isRef(eid) ? { ref: (eid as Ref)._refName } : eid });
@@ -2599,6 +2611,16 @@ export class Database {
   /** Records that a fork was thrown away; with `deleteFile`, deletes its file. */
   discardFork(uuid: string, opts?: DiscardForkOptions): void {
     callNative(this._db, "discardFork", { uuid, ...opts });
+  }
+
+  /** The sealing-key generations of a data subject, oldest first (empty when nothing was sealed for it). */
+  sealKeyStatus(subject: TermInput): { generation: number; createdT: number; destroyedT: number | null; live: boolean }[] {
+    return callNative(this._db, "sealKeyStatus", { subject: toJson(subject) }) as {
+      generation: number;
+      createdT: number;
+      destroyedT: number | null;
+      live: boolean;
+    }[];
   }
 
   /** This file's origin number, 0 until it becomes a peer. */

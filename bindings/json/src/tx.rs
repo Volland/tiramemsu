@@ -160,6 +160,15 @@ fn resolve(j: &J, refs: &Refs) -> Res<tiramemsu::Value> {
     value_from_json(j)
 }
 
+/// The object of a statement as a value, not yet interned: a sensitive predicate seals
+/// it under its subject's key instead of storing the plaintext in the dictionary.
+fn object(op: &J, refs: &Refs) -> Res<tiramemsu::Value> {
+    let j = op
+        .get("o")
+        .ok_or_else(|| arg("`o` is required"))?;
+    resolve(j, refs)
+}
+
 fn term(tx: &mut Tx<'_>, op: &J, key: &str, refs: &Refs) -> Res<ObjectId> {
     let j = op
         .get(key)
@@ -242,7 +251,7 @@ fn apply(tx: &mut Tx<'_>, ops: &[J]) -> Res<(Vec<J>, HashMap<String, Eid>)> {
                 let (s, p, o) = (
                     term(tx, op, "s", &refs)?,
                     term(tx, op, "p", &refs)?,
-                    term(tx, op, "o", &refs)?,
+                    object(op, &refs)?,
                 );
                 let a = tx.assert_with(s, p, o, assert_opts(op)?)?;
                 named = Some(a.eid());
@@ -252,7 +261,7 @@ fn apply(tx: &mut Tx<'_>, ops: &[J]) -> Res<(Vec<J>, HashMap<String, Eid>)> {
                 let (s, p, o) = (
                     term(tx, op, "s", &refs)?,
                     term(tx, op, "p", &refs)?,
-                    term(tx, op, "o", &refs)?,
+                    object(op, &refs)?,
                 );
                 let e = tx.create(s, p, o, valid(op)?)?;
                 named = Some(e);
@@ -314,6 +323,17 @@ fn apply(tx: &mut Tx<'_>, ops: &[J]) -> Res<(Vec<J>, HashMap<String, Eid>)> {
             }
             #[cfg(not(feature = "elpi"))]
             "storeElpiProgram" | "enforceElpi" => return Err(crate::no_elpi()),
+            "eraseSubject" => {
+                // destroys the subject's sealing key: its sealed values read as `sys:Erased`
+                let subject = resolve(
+                    op.get("subject").ok_or_else(|| arg("`subject` is required"))?,
+                    &refs,
+                )?;
+                match tx.lookup(&subject)? {
+                    Some(id) => json!(tx.erase_subject(id)?),
+                    None => json!(false),
+                }
+            }
             "retract" => json!(tx.retract(eid(op, "eid", &refs)?)?),
             "retractMatching" => {
                 let (s, p, o) = (

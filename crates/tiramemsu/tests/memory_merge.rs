@@ -653,7 +653,7 @@ fn four_files_converge_over_random_writes_retractions_layers_and_merges() {
                         let e = live[rng.below(live.len())];
                         fresh += 1;
                         db.transact(TxOptions::default(), |tx| {
-                            tx.assert(e, v("note"), Value::str(&format!("n{fresh}")), Valid::ALWAYS).map(|_| ())
+                            tx.assert(e, v("note"), Value::str(format!("n{fresh}")), Valid::ALWAYS).map(|_| ())
                         })
                         .unwrap();
                     }

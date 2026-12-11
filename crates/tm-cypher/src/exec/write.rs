@@ -31,6 +31,21 @@ pub(crate) fn oid(tx: &mut Tx<'_>, v: &Value) -> tm_core::Result<ObjectId> {
     }
 }
 
+/// Asserts `(s p o)` with the object given as a value, so a sensitive predicate seals
+/// it under its subject's key instead of interning the plaintext.
+pub(crate) fn assert_obj(
+    tx: &mut Tx<'_>,
+    s: ObjectId,
+    p: ObjectId,
+    o: &Value,
+) -> tm_core::Result<()> {
+    match o {
+        Value::Stmt(e) => tx.assert(s, p, e.oid(), Valid::ALWAYS),
+        other => tx.assert(s, p, other.clone(), Valid::ALWAYS),
+    }
+    .map(|_| ())
+}
+
 /// A subject or object term of a value.
 pub(crate) fn term_of(v: &Val) -> Option<Value> {
     match v {
@@ -292,8 +307,8 @@ impl Exec<'_> {
         self.tx_do(move |tx| {
             let s = oid(tx, &t2)?;
             for (p, o) in &writes {
-                let (p, o) = (tx.encode(Value::iri(p.clone()))?, oid(tx, o)?);
-                tx.assert(s, p, o, Valid::ALWAYS)?;
+                let p = tx.encode(Value::iri(p.clone()))?;
+                assert_obj(tx, s, p, o)?;
             }
             Ok(())
         })?;
@@ -487,8 +502,8 @@ impl Exec<'_> {
             // the key statement is asserted idempotently so that it is reported
             tx.assert(node, p, o, Valid::ALWAYS)?;
             for (pi, t) in &writes {
-                let (pi, t) = (tx.encode(Value::iri(pi.clone()))?, oid(tx, t)?);
-                tx.assert(node, pi, t, Valid::ALWAYS)?;
+                let pi = tx.encode(Value::iri(pi.clone()))?;
+                assert_obj(tx, node, pi, t)?;
             }
             Ok((tx.decode(node)?, created))
         })?;
