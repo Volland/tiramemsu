@@ -99,6 +99,14 @@ fn stdio_session_end_to_end() {
         ]);
     }
     expected.extend([
+        "set_volatile",
+        "clear_volatile",
+        "claim_lease",
+        "release_lease",
+        "prune_leases",
+        "leases",
+    ]);
+    expected.extend([
         "forks",
         "preview_merge_back",
         "merge_requests",

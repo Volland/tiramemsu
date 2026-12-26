@@ -60,3 +60,10 @@ One writer commits at a time ([[architecture#Connections and Concurrency]]), so 
 Every crate published to crates.io must depend only on registry crates; Cargo refuses git and path-only dependencies, optional ones included.
 
 - constrains:: [[reasoning#Eyeron From Crates.io]] {strength: must, source: "cargo publish"}
+
+## Caller Owns The Clock
+
+The core never reads a clock to judge time-limited state: lease instants come from the caller. Only the outermost surfaces, the MCP server and the `tm` CLI, may default an instant to the wall clock, and they report the instant they used.
+
+- constrains:: [[volatile-surfaces#Instants Are Required Below The Edges]] {strength: must, source: "openspec/changes/archive add-volatile-leases, design L2"}
+- constrains:: [[storage#Leases]] {strength: must, source: "add-volatile-leases"}

@@ -1555,3 +1555,61 @@ def test_signed_bundle_imports_under_a_policy(tmp_path):
     with b.transact() as tx:
         tx.import_signed_bundle(signed, require_signature=True)
     assert len(b.now().events(0)) >= 1
+
+
+# ---- Volatile values and leases ---------------------------------------------
+
+# The same script runs in the Node tests; both must report the same outcomes.
+# @tg: verifies:: [[openspec:volatile-state#Bindings expose volatile values and leases#Same story in both bindings]]
+# @tg: verifies:: [[openspec:volatile-state#Bindings expose volatile values and leases#Held one-claim call writes nothing]]
+def test_shared_lease_story(db):
+    from datetime import datetime, timezone
+
+    from tiramemsu import Iri, TiramemsuError
+
+    def v(s):
+        return Iri(f"urn:tiramemsu:v:{s}")
+
+    msg, key, a, b = v("msg61"), v("lease"), v("a"), v("b")
+    # A claims; B is refused and nothing is written
+    c1 = db.claim_lease(msg, key, a, 1_000, 31_000)
+    assert (c1["granted"], c1["lease"]["expires_at"]) == (True, 31_000)
+    with db.transact() as tx:
+        tx.set_volatile(msg, v("seen"), 1)
+    t0 = tx.report.t
+    c2 = db.claim_lease(msg, key, b, 2_000, 32_000)
+    assert c2["granted"] is False
+    assert c2["lease"]["holder"] == a
+    assert (c2["lease"]["claimed_at"], c2["lease"]["expires_at"]) == (1_000, 31_000)
+    # A renews; the held one-claim call committed no transaction in between
+    with db.transact() as tx:
+        tx.claim_lease(msg, key, a, 20_000, 50_000)
+    assert tx.report.results[0]["granted"] is True
+    assert tx.report.t == t0 + 1
+    assert db.now().lease(msg, key, 40_000)["expires_at"] == 50_000
+    # past the expiry B takes it; A's release then finds nothing of its own
+    when = datetime.fromtimestamp(50, tz=timezone.utc)
+    assert db.claim_lease(msg, key, b, when, 80_000)["granted"] is True
+    with db.transact() as tx:
+        tx.release_lease(msg, key, a)
+        tx.prune_leases(60_000)
+    assert tx.report.results == [{"released": False}, {"pruned": 0}]
+    live = db.now().leases(60_000)
+    assert [(l["s"], l["key"], l["holder"]) for l in live] == [(msg, key, b)]
+    # a required claim that is held aborts the transaction with LeaseHeld
+    try:
+        with db.transact() as tx:
+            tx.claim_lease(msg, key, a, 61_000, 90_000, require=True)
+            tx.assert_(msg, v("assignee"), a)
+        raise AssertionError("expected LeaseHeld")
+    except TiramemsuError as e:
+        assert e.code == "LeaseHeld"
+        assert (e.holder, e.expires_at) == (b, 80_000)
+    assert db.now().triples(s=msg, p=v("assignee")) == []
+    # volatile values: set, read, clear
+    with db.transact() as tx:
+        tx.set_volatile(v("alice"), v("lastSeen"), 42)
+    assert db.now().values(v("alice"), v("lastSeen")) == [42]
+    with db.transact() as tx:
+        tx.clear_volatile(v("alice"), v("lastSeen"))
+    assert db.now().values(v("alice"), v("lastSeen")) == []

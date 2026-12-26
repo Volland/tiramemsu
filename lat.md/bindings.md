@@ -173,6 +173,20 @@ A term is a JSON value: a string is a plain string, a number is an integer or a 
 
 What JSON cannot hold exactly comes back as `{"lex", "datatype"}`: integers beyond 2^53 use `{"$int"}`, and whole doubles, dates, date-times and decimals keep their canonical lexical form. So a value read from a result can be written back unchanged. The conversion is [[bindings/json/src/value.rs#value_to_json]] and its inverse `value_from_json`. Cypher results use the core's own `CypherValue::to_json`.
 
+### Volatile Values And Leases
+
+The volatile and lease calls of [[storage#Volatile Table]] and [[storage#Leases]], with op names that follow the Rust methods. Instants are epoch milliseconds or RFC 3339 text and are required: the bridge reads no clock.
+
+The transaction ops are `setVolatile` (`s`, `key`, `value`) and `clearVolatile` (`s`, `key`), both → `null`; `claimLease` (`s`, `key`, `holder`, `at`, `until`, `require`) → `{"granted", "lease": {"holder", "claimedAt", "expiresAt"}}`; `releaseLease` (`s`, `key`, `holder`) → `{"released"}`; and `pruneLeases` (`at`) → `{"pruned"}`. Volatile values are not interned as triples. The reads are `lease` (`s`, `key`, `at`) → a lease or `null`, and `leases` (`at`) → `{"leases": [{"s", "key", "holder", "claimedAt", "expiresAt"}]}`, both in a now view only. They are in [[bindings/json/src/tx.rs#volatile_op]] and [[bindings/json/src/tx.rs#claim_lease]].
+
+`require: true` turns a held claim into the error `LeaseHeld` with `holder`, `claimedAt` and `expiresAt`, so the whole op list rolls back: claim and work commit together or not at all.
+
+The wrappers:
+
+- **Node:** `Tx.setVolatile`, `clearVolatile`, `claimLease(s, key, holder, at, until, {require})`, `releaseLease` and `pruneLeases`; `View.lease` and `leases`; `Database.claimLease` for a claim on its own.
+- **Python:** `TxBuilder.set_volatile`, `clear_volatile`, `claim_lease(…, require=)`, `release_lease` and `prune_leases`; `View.lease` and `leases`; `Database.claim_lease`.
+- `Database.claimLease` / `claim_lease` always claim with `require` and turn `LeaseHeld` back into `granted: false`, so a held claim commits no transaction. `TiramemsuError` carries `holder`, `claimedAt` / `claimed_at` and `expiresAt` / `expires_at`.
+
 ### Errors
 
 Every failure has a code: the name of the core `Error` variant (`Parse`, `NotLive`, `UniqueViolation`, `DeadlineExceeded`, `Cancelled`, `PoolTimeout`, `ResultLimitExceeded`, ...), or `InvalidArgument` when the bridge rejected the call itself.

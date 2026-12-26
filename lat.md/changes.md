@@ -39,5 +39,11 @@ Goal calls of both languages share one path: `GoalLanguage` on the IR leaf and p
 
 The OpenSpec change of 2026-12-26 that added leases: exclusive, expiring claims on `(s, key)` judged at the caller's instant, in a `lease` table beside the volatile table.
 
-It was asked for by Credenza as prerequisite P11 (open-on-demand owner files and mailbox consumers). It moved SQLite to format 10 and redb to layout 5 together, because both share one logical format number. [[storage#Leases]] describes the result. The bindings, CLI and query languages do not expose leases yet.
+It was asked for by Credenza as prerequisite P11 (open-on-demand owner files and mailbox consumers). It moved SQLite to format 10 and redb to layout 5 together, because both share one logical format number. [[storage#Leases]] describes the result. [[changes#Add Volatile Surfaces]] exposed leases beyond Rust; the query languages still do not.
+
+## Add Volatile Surfaces
+
+The OpenSpec change of 2026-12-26 that put volatile values and leases on the JSON bridge, Node, Python, MCP and the `tm` CLI, which until then were Rust-only.
+
+No format change. The decisions are in [[volatile-surfaces]]: op names follow Rust, `require` maps to `LeaseHeld`, the clock is defaulted only at the edges, and single-claim calls abort a held claim's transaction.
 

@@ -217,6 +217,7 @@ High-churn state (`lastSeen`, counters, per-turn scores) lives in `volatile(s, k
 - The rule of thumb: if you would ever ask "why" or "as of when" about a value, it is a triple. Otherwise it is volatile.
 - Volatile values do not time-travel. Under `asOf` or `history` views, volatile properties are absent rather than wrong.
 - Writes are part of their transaction: `set_volatile` upserts with `updated_at` = the tx instant, `clear_volatile` deletes the row. A failed transaction, a dry run or a speculation discards them.
+- The bridge ops `setVolatile` and `clearVolatile`, the bindings' `Tx` methods, the MCP tools and `tm volatile` write them ([[bindings#JSON Bridge#Volatile Values And Leases]]).
 - Before a query language exists, `View::values(s, key)` resolves a key: statement objects first, else the volatile value under `Now` only.
 
 ## Leases
@@ -228,6 +229,7 @@ A lease is an exclusive claim on `(s, key)` that lapses by itself: `lease(s, key
 - **Release and prune:** `Tx::release_lease(s, key, holder)` removes the holder's own lease, live or expired. `Tx::prune_leases(at)` deletes every lease not live at `at`. Rows are replaced and deleted in place: the table is outside [[time-model#Never Forget]].
 - **Not statements:** no eid, history or layers. Leases are not volatile values or virtual properties, are seen only in a now view, and are part of their transaction like volatile writes.
 - **Why a table, not a column:** volatile values are read as properties by the SQL generator, the native runner and the resolvers, none of which has an instant to hide an expired value with. A separate table leaves those paths unchanged.
+- **Surfaces:** the bridge, Node, Python, MCP and `tm` expose leases and volatile writes ([[bindings#JSON Bridge#Volatile Values And Leases]], [[api#MCP Tools]], [[api#CLI]]). The bridge and bindings need the instant; MCP and the CLI default it to the wall clock and report it. A single-claim call aborts a held claim's transaction, so polling leaves no history.
 - **One implementation:** [[crates/tm-core/src/lease.rs#claim]] and its siblings work over the storage traits. The SQL engine reaches them through `SqlStore`, the storage-trait engine directly, so SQLite, redb and the in-memory store share the rules.
 
 ## Format Versioning

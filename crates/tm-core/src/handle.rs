@@ -847,6 +847,8 @@ impl<'a> TxHandle<'a> {
     }
 
     /// Upserts a volatile value.
+    // @tg: implements:: [[openspec:volatile-state#Volatile values are upserted per subject and key]]
+    // @tg: implements:: [[openspec:volatile-state#Volatile values are not statements]]
     pub fn set_volatile(
         &mut self,
         s: impl IntoObj,

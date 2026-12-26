@@ -104,6 +104,7 @@ pub fn triples(
 /// The values of `(s, key)`: objects of the statements selected by the view, or,
 /// only for a now view and only when there is no such statement, the volatile value.
 // @lat: [[storage#Volatile Table]]
+// @tg: implements:: [[openspec:volatile-state#Volatile values are visible only in the now view]]
 pub fn values(
     exec: &mut dyn Executor,
     spec: &ViewSpec,

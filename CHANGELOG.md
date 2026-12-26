@@ -11,7 +11,14 @@ OpenSpec changes in `openspec/changes/archive/`.
 
 ### Added
 
-- Leases (`add-volatile-leases`, format 10, redb layout 5): exclusive, expiring claims on `(s, key)` beside the volatile table. `Tx::claim_lease(s, key, holder, at, until)` is granted unless another holder's lease is live at `at` (a holder's own claim renews it), `Tx::release_lease`, `Tx::prune_leases(at)`, `Tx::lease`, and `View::lease(s, key, at)` and `View::leases(at)` in a now view. Liveness is judged only at the instant the caller passes (`at < expires_at`), never by a clock. Leases are not statements or volatile values, and are part of their transaction. Format-9 SQLite files and layout-4 redb files gain the empty `lease` table on open; `convert` carries leases. New error `InvalidLease` (JSON code `InvalidLease`). Not yet in the bindings, the CLI or the query languages.
+- Leases (`add-volatile-leases`, format 10, redb layout 5): exclusive, expiring claims on `(s, key)` beside the volatile table. `Tx::claim_lease(s, key, holder, at, until)` is granted unless another holder's lease is live at `at` (a holder's own claim renews it), `Tx::release_lease`, `Tx::prune_leases(at)`, `Tx::lease`, and `View::lease(s, key, at)` and `View::leases(at)` in a now view. Liveness is judged only at the instant the caller passes (`at < expires_at`), never by a clock. Leases are not statements or volatile values, and are part of their transaction. Format-9 SQLite files and layout-4 redb files gain the empty `lease` table on open; `convert` carries leases. New error `InvalidLease` (JSON code `InvalidLease`). Not in the query languages.
+- Volatile values and leases beyond Rust (`add-volatile-surfaces`, no format change):
+  - **JSON bridge:** transaction ops `setVolatile`, `clearVolatile`, `claimLease` (`require`), `releaseLease` and `pruneLeases`, and reads `lease` and `leases` in a now view. Instants are required.
+  - **Node and Python:** the same on `Tx` / `TxBuilder` and `View`, plus `Database.claimLease` / `claim_lease`.
+  - **MCP:** tools `set_volatile`, `clear_volatile`, `claim_lease` (`at` defaults to the server's clock, `ttlMs`, capped by `--max-lease-ttl`, 24 h), `release_lease`, `prune_leases` and `leases` (offered in read-only mode).
+  - **CLI:** `tm lease claim|release|list|prune` and `tm volatile set|clear|get`; a claim another holder has exits 3.
+  - **New error `LeaseHeld`** (`holder`, `claimedAt`, `expiresAt`): a claim with `require` (bridge), `--require` (CLI) or `require: true` (MCP) that finds the lease held fails, so its whole transaction rolls back.
+  - A single claim (MCP, CLI, `Database.claimLease`) that finds the lease held commits no transaction, so polling a busy lease leaves no history.
 
 - Dropping an embedding model from every surface: JSON bridge transaction op `dropEmbeddingModel` (returns `{"dropped": bool}`), MCP write tool `drop_embedding_model`, Node `Tx.dropEmbeddingModel` and Python `TxBuilder.drop_embedding_model`. Same semantics as `Tx::drop_embedding_model`: stored vectors stay, views before the drop still search, a second drop is a no-op and the identical redefinition restores the model.
 

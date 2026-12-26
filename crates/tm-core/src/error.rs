@@ -294,6 +294,19 @@ pub enum Error {
         /// The requested expiry.
         until: i64,
     },
+    /// A required lease claim found another holder's lease live at the claim's
+    /// instant; the transaction is aborted. Raised by surfaces that offer a required
+    /// claim (the JSON bridge's `claimLease` with `require`, `tm lease claim
+    /// --require`), never by `Tx::claim_lease`, which returns `LeaseClaim::Held`.
+    #[error("lease held by {holder} until {expires_at}")]
+    LeaseHeld {
+        /// The live holder.
+        holder: crate::Value,
+        /// The caller instant of the live lease's latest claim or renewal.
+        claimed_at: i64,
+        /// The caller instant the live lease expires at.
+        expires_at: i64,
+    },
     /// `upsert` on a predicate without `sys:unique true`.
     #[error("predicate {0} is not unique")]
     NotUniquePredicate(ObjectId),

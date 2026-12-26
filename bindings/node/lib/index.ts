@@ -143,6 +143,12 @@ export class TiramemsuError extends Error {
   constraint?: string;
   /** With code `ConstraintViolated`: the violations the transaction would have introduced. */
   violations?: ConstraintViolation[];
+  /** With code `LeaseHeld`: the holder of the live lease that refused a required claim. */
+  holder?: Term;
+  /** With code `LeaseHeld`: the caller instant (epoch ms) of the live lease's latest claim. */
+  claimedAt?: number;
+  /** With code `LeaseHeld`: the caller instant (epoch ms) the live lease expires at. */
+  expiresAt?: number;
 
   constructor(message: string, public readonly code: string) {
     super(message);
@@ -166,6 +172,9 @@ function parseError(e: unknown): TiramemsuError {
     if (Array.isArray(obj.violations)) {
       err.violations = (obj.violations as Array<Record<string, unknown>>).map(decodeConstraintViolation);
     }
+    if (obj.holder !== undefined) err.holder = fromJson(obj.holder);
+    if (typeof obj.claimedAt === "number") err.claimedAt = obj.claimedAt;
+    if (typeof obj.expiresAt === "number") err.expiresAt = obj.expiresAt;
     return err;
   }
   return new TiramemsuError(msg, "Error");
@@ -180,6 +189,58 @@ function callNative(db: NativeInstance, op: string, args: unknown): unknown {
 }
 
 // ---- Result types --------------------------------------------------------
+
+/** A lease: who holds it and its caller instants (epoch ms). Live at `at` while `at < expiresAt`. */
+export interface Lease {
+  holder: Term;
+  claimedAt: number;
+  expiresAt: number;
+}
+
+/** A lease with the `(s, key)` pair it is on, as `View.leases` returns it. */
+export interface KeyedLease extends Lease {
+  s: Term;
+  key: Term;
+}
+
+/**
+ * The outcome of a claim: `granted` with the caller's lease, or not granted with the live
+ * holder's lease (and nothing written).
+ */
+export interface LeaseClaimResult {
+  granted: boolean;
+  lease: Lease;
+}
+
+/** Options of a lease claim. */
+export interface ClaimLeaseOpts {
+  /** Fail the whole transaction with `LeaseHeld` when another holder's lease is live. */
+  require?: boolean;
+}
+
+function decodeLease(j: Record<string, unknown>): Lease {
+  return { holder: fromJson(j.holder), claimedAt: j.claimedAt as number, expiresAt: j.expiresAt as number };
+}
+
+function claimLeaseOp(
+  s: TermInput,
+  key: TermInput,
+  holder: TermInput,
+  at: Date | number | string,
+  until: Date | number | string,
+  opts?: ClaimLeaseOpts,
+): Record<string, unknown> {
+  const op: Record<string, unknown> = {
+    op: "claimLease",
+    s: toJson(s),
+    key: toJson(key),
+    holder: toJson(holder),
+    at: timeArg(at),
+    until: timeArg(until),
+  };
+  if (opts?.require) op.require = true;
+  return op;
+}
 
 /** One SELECT row: variable name → decoded Term. */
 export type SelectRow = Record<string, Term>;
@@ -1919,6 +1980,28 @@ export class View {
   }
 
   /**
+   * The lease on `(s, key)` live at the caller's instant `at`, or null. Only a now view sees
+   * leases; tiramemsu never reads a clock to judge one.
+   */
+  // @tg: implements:: [[openspec:volatile-state#Bindings expose volatile values and leases]]
+  lease(s: TermInput, key: TermInput, at: Date | number | string): Lease | null {
+    const j = callNative(this._db, "lease", {
+      ...this._base(),
+      s: toJson(s),
+      key: toJson(key),
+      at: timeArg(at),
+    }) as Record<string, unknown> | null;
+    return j === null ? null : decodeLease(j);
+  }
+
+  /** Every lease live at the caller's instant `at`, by `(s, key)`; empty outside a now view. */
+  leases(at: Date | number | string): KeyedLease[] {
+    return (callNative(this._db, "leases", { ...this._base(), at: timeArg(at) }) as Array<Record<string, unknown>>).map(
+      (j) => ({ ...decodeLease(j), s: fromJson(j.s), key: fromJson(j.key) }),
+    );
+  }
+
+  /**
    * Runs N3 rules (`rules` text, or a `ruleSet` stored with `Tx.storeRules`) over this view
    * and returns what follows, with proofs; writes nothing. A conclusion holds at an instant
    * only if it follows from the statements valid then; a `validAt` view reasons over one
@@ -2129,6 +2212,43 @@ export class Tx {
    */
   eraseSubject(subject: TermInput): void {
     this._ops.push({ op: "eraseSubject", subject: toJson(subject) });
+  }
+
+  /** Upserts the volatile value of `(s, key)`: no statement, no history, seen only by now views. */
+  // @tg: implements:: [[openspec:volatile-state#Bindings expose volatile values and leases]]
+  setVolatile(s: TermInput, key: TermInput, value: TermInput): void {
+    this._ops.push({ op: "setVolatile", s: toJson(s), key: toJson(key), value: toJson(value) });
+  }
+
+  /** Removes the volatile value of `(s, key)`. */
+  clearVolatile(s: TermInput, key: TermInput): void {
+    this._ops.push({ op: "clearVolatile", s: toJson(s), key: toJson(key) });
+  }
+
+  /**
+   * Claims the lease on `(s, key)` for `holder` at the caller's instant `at` until `until`
+   * (exclusive). Its `{granted, lease}` is in `report.results` after commit; a held claim writes
+   * nothing. With `require`, a held claim fails the whole transaction with `LeaseHeld`.
+   */
+  claimLease(
+    s: TermInput,
+    key: TermInput,
+    holder: TermInput,
+    at: Date | number | string,
+    until: Date | number | string,
+    opts?: ClaimLeaseOpts,
+  ): void {
+    this._ops.push(claimLeaseOp(s, key, holder, at, until, opts));
+  }
+
+  /** Releases `holder`'s own lease on `(s, key)`, live or expired (`{released}` in the results). */
+  releaseLease(s: TermInput, key: TermInput, holder: TermInput): void {
+    this._ops.push({ op: "releaseLease", s: toJson(s), key: toJson(key), holder: toJson(holder) });
+  }
+
+  /** Deletes every lease not live at the caller's instant `at` (`{pruned}` in the results). */
+  pruneLeases(at: Date | number | string): void {
+    this._ops.push({ op: "pruneLeases", at: timeArg(at) });
   }
 
   /** Retracts the statement with the given eid (and cascades to its layers). */
@@ -2476,6 +2596,33 @@ export class Database {
       ops = fnOrOps;
     }
     return decodeReport(callNative(this._db, "transact", txArgs({ ops }, options)) as Report);
+  }
+
+  /**
+   * Claims a lease in its own transaction and returns the outcome: granted with the caller's
+   * lease, or held with the live holder's. Instants are the caller's (epoch ms, RFC 3339 or Date).
+   */
+  claimLease(
+    s: TermInput,
+    key: TermInput,
+    holder: TermInput,
+    at: Date | number | string,
+    until: Date | number | string,
+    opts?: ClaimLeaseOpts,
+  ): LeaseClaimResult {
+    // always a required claim: a held one aborts its transaction and leaves nothing behind
+    try {
+      const r = callNative(this._db, "transact", {
+        ops: [claimLeaseOp(s, key, holder, at, until, { require: true })],
+      }) as { results: Array<{ granted: boolean; lease: Record<string, unknown> }> };
+      return { granted: r.results[0].granted, lease: decodeLease(r.results[0].lease) };
+    } catch (e) {
+      if (opts?.require || !(e instanceof TiramemsuError) || e.code !== "LeaseHeld") throw e;
+      return {
+        granted: false,
+        lease: { holder: e.holder as Term, claimedAt: e.claimedAt as number, expiresAt: e.expiresAt as number },
+      };
+    }
   }
 
   /** A Cypher statement that may write, executed as one transaction. */

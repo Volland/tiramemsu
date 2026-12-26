@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Give your agent a memory over MCP: tiramemsu</title>
-<meta name="description" content="Set up tiramemsu-mcp in Claude Code or Claude Desktop: the fourteen tools, read-only mode, per-call budgets, provenance coverage, and a sample session with real responses.">
+<meta name="description" content="Set up tiramemsu-mcp in Claude Code or Claude Desktop: the memory tools, leases for agents that share work, read-only mode, per-call budgets, provenance coverage, and a sample session with real responses.">
 <link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../style.css">
 </head>
@@ -56,12 +56,13 @@ claude mcp add tiramemsu-ro -- tiramemsu-mcp --db ./memory.db --read-only --text
 <tr><td><code>--max-rows</code></td><td>Rows one call may decode</td><td>10 000</td></tr>
 <tr><td><code>--max-bytes</code></td><td>Bytes one call may produce</td><td>8 MiB</td></tr>
 <tr><td><code>--text-index</code></td><td>Build the text index at open, for <code>text_search</code></td><td>off</td></tr>
+<tr><td><code>--max-lease-ttl</code></td><td>Longest lease an agent may claim, in milliseconds</td><td>86 400 000 (24 h)</td></tr>
 </tbody>
 </table>
 <p><code>0</code> turns a bound off.</p>
 
 <h2>The tools</h2>
-<p>There are fourteen. Arguments use the JSON forms of the bindings: a plain string is a string literal, <code>{"iri": "urn:tiramemsu:v:alice"}</code> is an IRI (which queries write <code>v:alice</code>), and <code>{"stmt": 7}</code> is a statement id. A view is <code>{"kind": "now" | "asOf" | "history", "tx": n, "validAt": time}</code> and defaults to now. Every read echoes the view it used, so the agent always knows <em>when</em> it was looking.</p>
+<p>The main ones are below. Arguments use the JSON forms of the bindings: a plain string is a string literal, <code>{"iri": "urn:tiramemsu:v:alice"}</code> is an IRI (which queries write <code>v:alice</code>), and <code>{"stmt": 7}</code> is a statement id. A view is <code>{"kind": "now" | "asOf" | "history", "tx": n, "validAt": time}</code> and defaults to now. Every read echoes the view it used, so the agent always knows <em>when</em> it was looking.</p>
 <table>
 <thead><tr><th>Tool</th><th>What it does</th></tr></thead>
 <tbody>
@@ -75,6 +76,8 @@ claude mcp add tiramemsu-ro -- tiramemsu-mcp --db ./memory.db --read-only --text
 <tr><td><code>preview_bundle</code></td><td>Dry-run an import and report what it would do</td></tr>
 <tr><td><code>dependents</code></td><td>What retracting a fact would take with it</td></tr>
 <tr><td><code>export_bundle</code></td><td>A fact with its layers and evidence, to hand to another memory</td></tr>
+<tr><td><code>claim_lease</code>, <code>release_lease</code>, <code>leases</code>, <code>prune_leases</code></td><td>Claim work so that two agents do not both do it (see <a href="#leases">Two agents, one ticket</a>)</td></tr>
+<tr><td><code>set_volatile</code>, <code>clear_volatile</code></td><td>Keep a value that changes all the time, such as a counter, outside history</td></tr>
 <tr><td><code>save_answer</code>, <code>saved_answers</code>, <code>check_answers</code>, <code>refresh_answer</code></td><td>Keep answers and learn when they go stale (see <a href="recall-review-recheck.html">Recall, review, recheck</a>)</td></tr>
 </tbody>
 </table>
@@ -123,6 +126,23 @@ claude mcp add tiramemsu-ro -- tiramemsu-mcp --db ./memory.db --read-only --text
 ← {"view": {"kind": "asOf", "tx": 1},
    "result": {"rows": [{"o": {"iri": "urn:tiramemsu:v:acme"}}], …},
    "provenance": {"coverage": "complete", "gaps": []}}</code></pre>
+
+<h2 id="leases">Two agents, one ticket</h2>
+<p>Two agents share one memory file and both see ticket 42. A lease lets one of them say "mine, for ten minutes" before starting, so the other moves on. The agent passes no clock: the server uses its own, reports the instant it used, and the lease lapses on its own if the agent dies. Real responses again, from a fresh file:</p>
+<pre><code>→ claim_lease {"s": {"iri": "urn:tiramemsu:v:ticket42"}, "key": {"iri": "urn:tiramemsu:v:workedOnBy"},
+               "holder": {"iri": "urn:tiramemsu:v:triage-agent"}, "ttlMs": 600000}
+← {"granted": true, "at": 1798293499130, "capped": false, "t": 1,
+   "lease": {"holder": {"iri": "urn:tiramemsu:v:triage-agent"},
+             "claimedAt": 1798293499130, "expiresAt": 1798294099130}}
+
+→ claim_lease {… "holder": {"iri": "urn:tiramemsu:v:billing-agent"}, "ttlMs": 600000}
+← {"granted": false, "at": 1798293499138, "capped": false,
+   "lease": {"holder": {"iri": "urn:tiramemsu:v:triage-agent"},
+             "claimedAt": 1798293499130, "expiresAt": 1798294099130}}
+
+→ release_lease {"s": …, "key": …, "holder": {"iri": "urn:tiramemsu:v:triage-agent"}}
+← {"released": true, "t": 2}</code></pre>
+<p>The refused claim has no <code>t</code>: it wrote nothing, so an agent that keeps asking leaves no trace in history. With <code>"require": true</code> a refusal is the error <code>LeaseHeld</code> instead. Leases are not facts. They have no history and never show up in a query; <code>leases</code> lists the live ones. The same calls exist in the Node and Python packages, where the caller passes the instant, and on the command line as <code>tm lease claim</code>, which exits with status 3 when someone else holds the lease.</p>
 
 <h2>The rules it keeps</h2>
 <h3>Queries only read</h3>

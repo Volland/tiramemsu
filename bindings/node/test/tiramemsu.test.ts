@@ -1235,3 +1235,61 @@ describe("signed bundles", () => {
     } finally { cleanup(a.dir); cleanup(b.dir); }
   });
 });
+
+// ---- Volatile values and leases --------------------------------------------
+
+describe("volatile values and leases", () => {
+  // The same script runs in the Python tests; both must report the same outcomes.
+  // @tg: verifies:: [[openspec:volatile-state#Bindings expose volatile values and leases#Same story in both bindings]]
+  // @tg: verifies:: [[openspec:volatile-state#Bindings expose volatile values and leases#Held one-claim call writes nothing]]
+  it("runs the shared lease story", () => {
+    const { db, dir } = tempDb();
+    try {
+      const msg = v("msg61"), key = v("lease"), a = v("a"), b = v("b");
+      // A claims; B is refused and nothing is written
+      const c1 = db.claimLease(msg, key, a, 1_000, 31_000);
+      expect([c1.granted, c1.lease.expiresAt]).toEqual([true, 31_000]);
+      const t0 = db.transact((tx) => tx.setVolatile(msg, v("seen"), 1)).t;
+      const c2 = db.claimLease(msg, key, b, 2_000, 32_000);
+      expect(c2.granted).toBe(false);
+      expect(c2.lease.holder).toEqual(a);
+      expect([c2.lease.claimedAt, c2.lease.expiresAt]).toEqual([1_000, 31_000]);
+      // A renews; the held one-claim call committed no transaction in between
+      const r = db.transact((tx) => tx.claimLease(msg, key, a, 20_000, 50_000));
+      expect(r.t).toBe(t0 + 1);
+      expect((r.results[0] as { granted: boolean }).granted).toBe(true);
+      expect(db.now().lease(msg, key, 40_000)?.expiresAt).toBe(50_000);
+      // past the expiry B takes it; A's release then finds nothing of its own
+      expect(db.claimLease(msg, key, b, new Date(50_000), 80_000).granted).toBe(true);
+      const rel = db.transact((tx) => {
+        tx.releaseLease(msg, key, a);
+        tx.pruneLeases(60_000);
+      });
+      expect(rel.results).toEqual([{ released: false }, { pruned: 0 }]);
+      const live = db.now().leases(60_000);
+      expect(live.map((l) => [l.s, l.key, l.holder])).toEqual([[msg, key, b]]);
+      // a required claim that is held aborts the transaction with LeaseHeld
+      let err: unknown;
+      try {
+        db.transact((tx) => {
+          tx.claimLease(msg, key, a, 61_000, 90_000, { require: true });
+          tx.assert(msg, v("assignee"), a);
+        });
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(TiramemsuError);
+      expect((err as TiramemsuError).code).toBe("LeaseHeld");
+      expect((err as TiramemsuError).holder).toEqual(b);
+      expect((err as TiramemsuError).expiresAt).toBe(80_000);
+      expect(db.now().triples({ s: msg, p: v("assignee") })).toEqual([]);
+      // volatile values: set, read, clear
+      db.transact((tx) => tx.setVolatile(alice, v("lastSeen"), 42));
+      expect(db.now().values(alice, v("lastSeen"))).toEqual([42]);
+      db.transact((tx) => tx.clearVolatile(alice, v("lastSeen")));
+      expect(db.now().values(alice, v("lastSeen"))).toEqual([]);
+    } finally {
+      cleanup(dir);
+    }
+  });
+});

@@ -123,6 +123,7 @@ fn read_only_refuses_writes_before_a_transaction() {
     if cfg!(feature = "elpi") {
         expected.extend(["elpi_query", "elpi_check"]);
     }
+    expected.push("leases");
     // the fork and merge-back read surfaces (OpenSpec `add-memory-fork`, `add-memory-merge-back`)
     expected.extend(["forks", "preview_merge_back", "merge_requests"]);
     assert_eq!(names, expected);
@@ -538,8 +539,9 @@ fn protocol_handshake_and_errors() {
         // + forks, fork, discard_fork,
         // + preview_merge_back, merge_requests, request_merge_back,
         // + preview_rebase, rebase
+        // + set_volatile, clear_volatile, claim_lease, release_lease, prune_leases, leases
         // (`merge_back` needs --allow-merge, `undo_merge_back` needs --allow-revert)
-        32 + n3_tools + datalog_tools + elpi_tools
+        38 + n3_tools + datalog_tools + elpi_tools
     );
     // protocol errors
     let code = |r: Option<J>| r.unwrap()["error"]["code"].as_i64().unwrap();
@@ -2025,7 +2027,12 @@ fn no_erase_tool_is_offered_and_an_erased_value_reads_as_the_marker() {
                 tiramemsu::Value::Bool(true),
                 tiramemsu::Valid::ALWAYS,
             )?;
-            tx.assert(v("alice"), v("email"), tiramemsu::Value::str("a@x.org"), tiramemsu::Valid::ALWAYS)?;
+            tx.assert(
+                v("alice"),
+                v("email"),
+                tiramemsu::Value::str("a@x.org"),
+                tiramemsu::Valid::ALWAYS,
+            )?;
             tx.erase_subject(v("alice"))?;
             Ok(())
         })
@@ -2046,7 +2053,10 @@ fn no_erase_tool_is_offered_and_an_erased_value_reads_as_the_marker() {
         )
         .map(|j| j.to_string());
     let text = r.expect("the query tool runs");
-    assert!(text.contains("urn:tiramemsu:sys:Erased") && !text.contains("a@x.org"), "{text}");
+    assert!(
+        text.contains("urn:tiramemsu:sys:Erased") && !text.contains("a@x.org"),
+        "{text}"
+    );
 }
 
 fn b64url(bytes: &[u8]) -> String {
@@ -2071,7 +2081,10 @@ fn the_server_applies_its_trust_policy_to_bundles() {
     let dir = tempfile::tempdir().unwrap();
     let source = open(&dir);
     source
-        .call_tool("assert", &json!({ "s": v("alice"), "p": v("worksAt"), "o": v("acme") }))
+        .call_tool(
+            "assert",
+            &json!({ "s": v("alice"), "p": v("worksAt"), "o": v("acme") }),
+        )
         .unwrap();
     let exported = source
         .call_tool("export_bundle", &json!({ "eid": 1 }))
@@ -2092,7 +2105,11 @@ fn the_server_applies_its_trust_policy_to_bundles() {
         (exported.clone(), "SignatureRequired"),
         (sign(&other), "UntrustedSigner"),
     ] {
-        let r = rpc_call(&mut strict, "import_bundle", json!({ "bundle": bundle.clone() }));
+        let r = rpc_call(
+            &mut strict,
+            "import_bundle",
+            json!({ "bundle": bundle.clone() }),
+        );
         assert_eq!(tool_error(&r), code);
         let r = rpc_call(&mut strict, "preview_bundle", json!({ "bundle": bundle }));
         assert_eq!(tool_error(&r), code);
@@ -2105,7 +2122,177 @@ fn the_server_applies_its_trust_policy_to_bundles() {
     let p = strict
         .call_tool("preview_bundle", &json!({ "bundle": sign(&good) }))
         .unwrap();
-    assert!(p["preview"]["signer"].as_str().unwrap().starts_with("urn:tiramemsu:key:ed25519:"));
-    let r = strict.call_tool("import_bundle", &json!({ "bundle": sign(&good) })).unwrap();
+    assert!(p["preview"]["signer"]
+        .as_str()
+        .unwrap()
+        .starts_with("urn:tiramemsu:key:ed25519:"));
+    let r = strict
+        .call_tool("import_bundle", &json!({ "bundle": sign(&good) }))
+        .unwrap();
     assert!(!r["statements"].as_array().unwrap().is_empty());
+}
+
+// ---------------------------------------------------------------- leases
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+// @tg: verifies:: [[openspec:volatile-state#MCP tools claim and release leases#Agent claims without a clock]] {level: integration}
+// @tg: verifies:: [[openspec:volatile-state#MCP tools claim and release leases#Held claim over MCP writes nothing]] {level: integration}
+#[test]
+fn an_agent_claims_a_lease_without_a_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = open(&dir);
+    let before = now_ms();
+    let r = rpc_call(
+        &mut server,
+        "claim_lease",
+        json!({ "s": v("task7"), "key": v("lease"), "holder": v("agent-a"), "ttlMs": 30_000 }),
+    );
+    let r = &r["structuredContent"];
+    assert_eq!(r["granted"], true, "{r}");
+    let at = r["at"].as_i64().unwrap();
+    assert!(at >= before && at <= now_ms(), "{r}");
+    assert_eq!(r["lease"]["expiresAt"].as_i64(), Some(at + 30_000));
+    assert_eq!(r["capped"], false);
+    // a second agent is refused and nothing is written; with require the refusal is an error
+    let before = counters(&server);
+    let held = server
+        .call_tool(
+            "claim_lease",
+            &json!({ "s": v("task7"), "key": v("lease"), "holder": v("agent-b"), "ttlMs": 30_000 }),
+        )
+        .unwrap();
+    assert_eq!(held["granted"], false);
+    assert_eq!(held["lease"]["holder"], v("agent-a"));
+    assert_eq!(held["lease"]["expiresAt"].as_i64(), Some(at + 30_000));
+    assert_eq!(counters(&server), before, "a held claim wrote");
+    let e = server
+        .call_tool(
+            "claim_lease",
+            &json!({ "s": v("task7"), "key": v("lease"), "holder": v("agent-b"), "ttlMs": 30_000,
+                     "require": true }),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, "LeaseHeld");
+    // listing, filtering, releasing and pruning
+    let l = server.call_tool("leases", &json!({})).unwrap();
+    assert_eq!(l["leases"].as_array().unwrap().len(), 1, "{l}");
+    let one = server
+        .call_tool("leases", &json!({ "s": v("task7"), "key": v("lease") }))
+        .unwrap();
+    assert_eq!(one["leases"][0]["holder"], v("agent-a"), "{one}");
+    let none = server
+        .call_tool("leases", &json!({ "s": v("other") }))
+        .unwrap();
+    assert_eq!(none["leases"], json!([]));
+    let rel = server
+        .call_tool(
+            "release_lease",
+            &json!({ "s": v("task7"), "key": v("lease"), "holder": v("agent-a") }),
+        )
+        .unwrap();
+    assert_eq!(rel["released"], true);
+    let p = server.call_tool("prune_leases", &json!({})).unwrap();
+    assert_eq!(p["pruned"], 0);
+    // a claim longer than the server's maximum is cut to it
+    let long = server
+        .call_tool(
+            "claim_lease",
+            &json!({ "s": v("task8"), "key": v("lease"), "holder": v("agent-a"), "at": 1_000,
+                     "until": 1_000 + 10 * 86_400_000_i64 }),
+        )
+        .unwrap();
+    assert_eq!(long["capped"], true);
+    assert_eq!(long["lease"]["expiresAt"], json!(1_000 + 86_400_000_i64));
+    // volatile values: a property of a node the graph already has
+    seed(&server);
+    server
+        .call_tool(
+            "set_volatile",
+            &json!({ "s": v("alice"), "key": v("lastSeen"), "value": 7 }),
+        )
+        .unwrap();
+    let q = server
+        .call_tool(
+            "query",
+            &json!({ "language": "cypher", "provenance": false,
+                     "text": "MATCH (n) WHERE n.lastSeen = 7 RETURN count(n) AS c" }),
+        )
+        .unwrap();
+    assert_eq!(q["result"]["rows"][0][0], json!(1), "{q}");
+    server
+        .call_tool(
+            "clear_volatile",
+            &json!({ "s": v("alice"), "key": v("lastSeen") }),
+        )
+        .unwrap();
+}
+
+// @tg: verifies:: [[openspec:volatile-state#MCP tools claim and release leases#Read-only server]] {level: integration}
+#[test]
+fn a_read_only_server_lists_leases_but_no_lease_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(&open(&dir));
+    let mut ro = Server::open(Config {
+        read_only: true,
+        ..config(&dir)
+    })
+    .unwrap();
+    let out: J = serde_json::from_str(
+        &ro.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string())
+            .unwrap(),
+    )
+    .unwrap();
+    let names: Vec<&str> = out["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"leases"));
+    for w in [
+        "set_volatile",
+        "clear_volatile",
+        "claim_lease",
+        "release_lease",
+        "prune_leases",
+    ] {
+        assert!(!names.contains(&w), "{w} listed in read-only mode");
+    }
+    let e = ro
+        .call_tool(
+            "claim_lease",
+            &json!({ "s": v("t"), "key": v("lease"), "holder": v("a"), "ttlMs": 1_000 }),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, "ReadOnly");
+}
+
+#[test]
+fn a_lease_claimed_in_a_branch_stays_in_the_branch() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = open(&dir);
+    forked(&server, "plan-a");
+    let r = server
+        .call_tool(
+            "claim_lease",
+            &json!({ "s": v("task7"), "key": v("lease"), "holder": v("a"), "ttlMs": 60_000,
+                     "branch": "plan-a" }),
+        )
+        .unwrap();
+    assert_eq!(
+        (r["granted"].clone(), r["branch"].clone()),
+        (json!(true), json!("plan-a"))
+    );
+    let in_branch = server
+        .call_tool("leases", &json!({ "branch": "plan-a" }))
+        .unwrap();
+    assert_eq!(in_branch["leases"].as_array().unwrap().len(), 1);
+    let in_parent = server.call_tool("leases", &json!({})).unwrap();
+    assert_eq!(in_parent["leases"], json!([]));
 }

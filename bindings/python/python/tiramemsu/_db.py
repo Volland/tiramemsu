@@ -407,6 +407,40 @@ class TxBuilder:
         statement, time and history row stays."""
         self._ops.append({"op": "eraseSubject", "subject": term_to_json(subject)})
 
+    # @tg: implements:: [[openspec:volatile-state#Bindings expose volatile values and leases]]
+    def set_volatile(self, s: Any, key: Any, value: Any) -> None:
+        """Upsert the volatile value of ``(s, key)``: no statement, no history, seen only
+        by now views."""
+        self._ops.append(
+            {"op": "setVolatile", "s": self._v(s), "key": self._v(key), "value": self._v(value)}
+        )
+
+    def clear_volatile(self, s: Any, key: Any) -> None:
+        """Remove the volatile value of ``(s, key)``."""
+        self._ops.append({"op": "clearVolatile", "s": self._v(s), "key": self._v(key)})
+
+    def claim_lease(
+        self, s: Any, key: Any, holder: Any, at: Any, until: Any, *, require: bool = False
+    ) -> None:
+        """Claim the lease on ``(s, key)`` for *holder* at the caller's instant *at* until
+        *until* (exclusive).  Its ``{"granted", "lease"}`` is in ``report.results`` after
+        the block; a held claim writes nothing.  With *require*, a held claim fails the
+        whole transaction with ``LeaseHeld``.  Instants are the caller's: epoch
+        milliseconds, a ``datetime`` or an RFC 3339 string."""
+        self._ops.append(_claim_lease_op(s, key, holder, at, until, require))
+
+    def release_lease(self, s: Any, key: Any, holder: Any) -> None:
+        """Release *holder*'s own lease on ``(s, key)``, live or expired
+        (``{"released"}`` in the results)."""
+        self._ops.append(
+            {"op": "releaseLease", "s": self._v(s), "key": self._v(key), "holder": self._v(holder)}
+        )
+
+    def prune_leases(self, at: Any) -> None:
+        """Delete every lease not live at the caller's instant *at* (``{"pruned"}`` in the
+        results)."""
+        self._ops.append({"op": "pruneLeases", "at": time_to_json(at)})
+
     def retract_matching(
         self,
         s: Any = None,
@@ -1212,6 +1246,26 @@ class View:
         )
         return [term_from_json(v) for v in items]
 
+    # @tg: implements:: [[openspec:volatile-state#Bindings expose volatile values and leases]]
+    def lease(self, s: Any, key: Any, at: Any) -> Optional[Dict[str, Any]]:
+        """The lease on ``(s, key)`` live at the caller's instant *at*, as ``{"holder",
+        "claimed_at", "expires_at"}``, or ``None``.  Only a now view sees leases."""
+        j = json.loads(
+            self._call(
+                "lease", {"s": term_to_json(s), "key": term_to_json(key), "at": time_to_json(at)}
+            )
+        )
+        return None if j is None else _lease_from_json(j)
+
+    def leases(self, at: Any) -> List[Dict[str, Any]]:
+        """Every lease live at the caller's instant *at*, by ``(s, key)``, each
+        ``{"s", "key", "holder", "claimed_at", "expires_at"}``; empty outside a now view."""
+        items: List[Dict[str, Any]] = json.loads(self._call("leases", {"at": time_to_json(at)}))
+        return [
+            {"s": term_from_json(j["s"]), "key": term_from_json(j["key"]), **_lease_from_json(j)}
+            for j in items
+        ]
+
     def reason(
         self,
         rules: Optional[str] = None,
@@ -1422,6 +1476,30 @@ class View:
 # --------------------------------------------------------------------------- Database
 
 
+def _claim_lease_op(
+    s: Any, key: Any, holder: Any, at: Any, until: Any, require: bool
+) -> Dict[str, Any]:
+    op: Dict[str, Any] = {
+        "op": "claimLease",
+        "s": term_to_json(s),
+        "key": term_to_json(key),
+        "holder": term_to_json(holder),
+        "at": time_to_json(at),
+        "until": time_to_json(until),
+    }
+    if require:
+        op["require"] = True
+    return op
+
+
+def _lease_from_json(j: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "holder": term_from_json(j["holder"]),
+        "claimed_at": j["claimedAt"],
+        "expires_at": j["expiresAt"],
+    }
+
+
 class Database:
     """A tiramemsu database.
 
@@ -1600,6 +1678,30 @@ class Database:
             budget=budget,
             constraint_budget=constraint_budget,
         )
+
+    def claim_lease(
+        self, s: Any, key: Any, holder: Any, at: Any, until: Any, *, require: bool = False
+    ) -> Dict[str, Any]:
+        """Claim a lease in its own transaction and return ``{"granted", "lease"}``: granted
+        with the caller's lease, or not granted with the live holder's (nothing written).
+        Instants are the caller's: epoch milliseconds, a ``datetime`` or an RFC 3339
+        string."""
+        # always a required claim: a held one aborts its transaction and leaves nothing
+        args = {"ops": [_claim_lease_op(s, key, holder, at, until, True)]}
+        try:
+            r = json.loads(_call(self._native, "transact", json.dumps(args)))["results"][0]
+        except TiramemsuError as e:
+            if require or e.code != "LeaseHeld":
+                raise
+            return {
+                "granted": False,
+                "lease": {
+                    "holder": e.holder,
+                    "claimed_at": e.claimed_at,
+                    "expires_at": e.expires_at,
+                },
+            }
+        return {"granted": r["granted"], "lease": _lease_from_json(r["lease"])}
 
     def cypher_write(
         self,
