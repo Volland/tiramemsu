@@ -9,6 +9,12 @@ OpenSpec changes in `openspec/changes/archive/`.
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-26
+
+### Fixed
+
+- Forks by full copy failed on Windows with "Access is denied": the copy was synced through a read-only handle, and `FlushFileBuffers` needs write access. This also blocked the 0.15.0 npm package, whose Windows build runs the fork tests.
+
 ## [0.15.0] - 2026-12-26
 
 Trust and erasure (`add-crypto-shredding`, `add-redb-sealing`, `add-signed-bundles`), peer sync (`add-memory-merge`, `add-redb-peer-sync`), leases (`add-volatile-leases`) and volatile values and leases on every surface (`add-volatile-surfaces`); the changes are archived in `openspec/changes/archive/`. SQLite upgrades in place from format 7 to 10 and redb from layout 3 to 5 when a file is opened, without touching graph rows.
@@ -398,7 +404,8 @@ First release.
 - Named graphs: `Tx::add_to_graph`, `remove_from_graph`, `clear_graph`, `View::graphs`, `View::graph_members`. SPARQL gains `GRAPH`, `FROM NAMED` and graph management updates.
 - JSON bridge (`tiramemsu-json`), Node.js bindings (`@tiramemsu/node`) and Python bindings (`tiramemsu`), with release workflows for PyPI wheels and npm.
 
-[Unreleased]: https://github.com/Volland/tiramemsu/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/Volland/tiramemsu/compare/v0.15.1...HEAD
+[0.15.1]: https://github.com/Volland/tiramemsu/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/Volland/tiramemsu/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/Volland/tiramemsu/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/Volland/tiramemsu/compare/v0.12.0...v0.13.0
