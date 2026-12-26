@@ -27,7 +27,26 @@ M7 exists because recall by text or embedding, not by graph pattern, is how agen
 
 Status as of 0.4.0: M0–M5 are done, M4 as an opt-in operator; M7 had its text half done and M6 was future work. 0.5.0 completes M7 with vector and hybrid recall (storage format 5). 0.4.0 adds the conformance repairs of [[overview#Formal Model]] and storage format 4.
 
-The releases after 0.4.0 are proposed in `docs/feature-roadmap.md` (see [[project-review#Second Review]]): hardening, evidence at scale, the vector half of M7 and hybrid recall (now implemented), Cypher temporal types, crypto-shredding (M6), memory merge over origin bits, and a 1.0 stability promise.
+The releases after 0.4.0 were proposed on 2026-10-10 in `docs/feature-roadmap.md` (see [[project-review#Second Review]]). That plan was replaced on 2026-12-26 by the one below; its outcome is listed at the end of the same file.
+
+### Releases After 0.14
+
+The plan of 2026-12-26 puts adoption before engine depth: release what is built, reach agent frameworks, then make memory defensible, provable and visible.
+
+It follows the product strategy in `docs/product-strategy.md`, which compares tiramemsu with other agent-memory products and ranks features by expected adoption. The release plan is `docs/feature-roadmap.md`. None of the new items has an OpenSpec proposal yet.
+
+| Release | Theme | Headline items |
+|---|---|---|
+| 0.15 | Ship trust and erasure | Crypto-shredding ([[time-model#Erasure]]), peer sync ([[branching]]), signed bundles and volatile leases released; leases on every surface |
+| 0.16 | Fits your stack | Framework adapters (Vercel AI SDK, LangGraph, CrewAI, LlamaIndex), MCP prompts and resources ([[api#MCP Tools]]), a Claude Code plugin, the optional `tiramemsu-ingest` companion |
+| 0.17 | Memory you can defend | Taint trace over provenance and `sys:derivedFrom` ([[derived-beliefs]]), poisoning rollback, quarantine forks, trust-aware recall, verified authors, read-time salience |
+| 0.18 | Memory you can prove | Signed audit export of the event log ([[time-model#Event Log]]) with a verifier, decision receipts over saved answers ([[query#Saved Answers]]), an interop profile |
+| 0.19 | Memory you can see | A memory inspector on the WASM host ([[architecture#WebAssembly Host]]) with timeline, "why", fork diff and merge review |
+| Track E | Evidence | An open temporal-memory benchmark, LongMemEval and LoCoMo runs, `add-scale-benchmarks` |
+| Track L | Time in every language | `add-cypher-temporal-types`, `add-interval-algebra`, `fix-sparql-value-semantics` |
+| 1.0 | Stability | Format and API stability, migration tooling, hosted docs |
+
+The store still calls no model: `tiramemsu-ingest` is a separate package, and a network server or hosted service stays out of scope.
 
 ### Proposed Changes
 
