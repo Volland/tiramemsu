@@ -1,0 +1,15 @@
+{
+  "name": "tiramemsu",
+  "description": "Plugins of the tiramemsu memory project",
+  "owner": {
+    "name": "Volodymyr Pavlyshyn",
+    "url": "https://github.com/Volland"
+  },
+  "plugins": [
+    {
+      "name": "tiramemsu",
+      "source": "./plugins/claude-code",
+      "description": "Project memory for Claude Code: one memory per repository, a fork per git branch, merged back when the branch merges."
+    }
+  ]
+}

@@ -72,6 +72,8 @@ which `npm-publish.yml` sets. The published package then shows a provenance badg
 ## 3. Release
 
 1. Bump the workspace version in the root `Cargo.toml` and the `version` in `bindings/node/package.json`.
+   Bump the Claude Code plugin with it: `version` in `plugins/claude-code/.claude-plugin/plugin.json` and
+   `TM_MIN_VERSION` in `plugins/claude-code/scripts/common.sh` (the plugin's tests check all three agree).
    The Python package reads its version from the same workspace, so both stay in step.
 2. Commit "Release X.Y.Z", create an annotated tag `vX.Y.Z` and push it.
 

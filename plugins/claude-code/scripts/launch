@@ -1,0 +1,43 @@
+#!/bin/sh
+# Starts the `memory` MCP server: finds tiramemsu-mcp (the configured path,
+# then PATH; never downloads or builds it), checks its version, opens the
+# project's memory and maps the plugin options to server flags (design C2, C3, C7).
+# @tg: implements:: [[openspec:claude-code-plugin#Plugin bundles the memory server]]
+# @tg: implements:: [[openspec:claude-code-plugin#Binary is found and never downloaded]]
+# @tg: implements:: [[openspec:claude-code-plugin#One memory per repository]]
+set -eu
+. "$(dirname "$0")/common.sh"
+
+problem=$(tm_binary_problem)
+if [ -n "$problem" ]; then
+    printf 'tiramemsu plugin: %s\n' "$problem" >&2
+    exit 1
+fi
+bin=$(tm_binary)
+
+project=${CLAUDE_PROJECT_DIR:-$PWD}
+home=$(tm_home "$project")
+mkdir -p "$home/forks"
+
+set -- --db "$home/memory.tm" --fork-dir "$home/forks"
+
+# Options map to flags and nothing else (design C7). --allow-revert has no option.
+# @tg: implements:: [[openspec:claude-code-plugin#Reviewer mode is read-only]]
+[ "$(tm_opt MODE)" = read-only ] && set -- "$@" --read-only
+[ "$(tm_opt ALLOW_MERGE)" = true ] && set -- "$@" --allow-merge
+policy=$(tm_opt MERGE_POLICY)
+[ -n "$policy" ] && set -- "$@" --merge-policy "$policy"
+days=$(tm_opt FORK_TTL_DAYS)
+case $days in '' | *[!0-9]*) days=90 ;; esac
+set -- "$@" --fork-ttl "$((days * 86400))"
+forks=$(tm_opt MAX_FORKS)
+case $forks in '' | *[!0-9]*) forks=32 ;; esac
+set -- "$@" --max-forks "$forks"
+[ "$(tm_opt TEXT_INDEX)" != false ] && set -- "$@" --text-index
+
+# for tests: print the command instead of running it
+if [ -n "${TM_PLUGIN_DRY_RUN:-}" ]; then
+    printf '%s\n' "$bin $*"
+    exit 0
+fi
+exec "$bin" "$@"

@@ -1,0 +1,92 @@
+#!/bin/sh
+# SessionStart hook (design C2, C5, C6): says where the memory is, which branch
+# and fork calls go to, what is missing (git, jq, the binary), and which forks
+# belong to git branches merged into the default branch. It suggests merging;
+# it never merges.
+# @tg: implements:: [[openspec:claude-code-plugin#Merge-back follows the branch]] {confidence: partial}
+set -u
+. "$(dirname "$0")/common.sh"
+
+cwd=${CLAUDE_PROJECT_DIR:-$PWD}
+if command -v jq >/dev/null 2>&1; then
+    c=$(jq -r '.cwd // empty' 2>/dev/null || true)
+    [ -n "$c" ] && cwd=$c
+else
+    cat >/dev/null
+fi
+
+lines=
+say() {
+    lines="$lines$1
+"
+}
+
+missing=
+command -v git >/dev/null 2>&1 || missing="$missing git"
+command -v jq >/dev/null 2>&1 || missing="$missing jq"
+if [ -n "$missing" ]; then
+    say "The tiramemsu plugin needs:$missing. Until it is installed, memory calls on a branch other than the default one are refused, so nothing lands in the wrong memory."
+fi
+problem=$(tm_binary_problem)
+[ -n "$problem" ] && say "The tiramemsu memory server cannot start: $problem."
+
+home=$(tm_home "$cwd")
+say "Tiramemsu memory for this project: $home/memory.tm (forks in $home/forks/), shared by every worktree."
+[ "$(tm_opt MODE)" = read-only ] && say "Reviewer mode: the memory server is read-only."
+
+branch=$(tm_branch "$cwd")
+default=$(tm_default_branch "$cwd")
+map=$(tm_map "$home")
+if [ -z "$branch" ] || [ "$branch" = "$default" ]; then
+    say "Git: ${branch:-detached HEAD} is the default branch here, so memory calls use the main memory."
+else
+    label=$(tm_label "$branch")
+    if [ -f "$map" ] && command -v jq >/dev/null 2>&1 && jq -e --arg l "$label" 'has($l)' "$map" >/dev/null 2>&1; then
+        say "Git: branch $branch; memory calls are routed to its fork \"$label\"."
+    else
+        say "Git: branch $branch has no memory fork yet. Reads use the main memory; before writing, call the memory tool fork with label \"$label\"."
+    fi
+fi
+
+# Branches merged into the default branch whose fork is still live (C6).
+if [ -f "$map" ] && command -v jq >/dev/null 2>&1; then
+    target=
+    for ref in "refs/remotes/origin/$default" "refs/heads/$default"; do
+        if t=$(git -C "$cwd" rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null); then
+            target=$t
+            break
+        fi
+    done
+    merged=
+    updated=$(cat "$map")
+    for label in $(jq -r 'keys[]' "$map"); do
+        b=$(jq -r --arg l "$label" '.[$l].branch' "$map")
+        base=$(jq -r --arg l "$label" '.[$l].base // empty' "$map")
+        tip=$(jq -r --arg l "$label" '.[$l].tip // empty' "$map")
+        exists=
+        if now=$(git -C "$cwd" rev-parse --verify --quiet "refs/heads/$b^{commit}" 2>/dev/null); then
+            exists=yes
+            tip=$now
+            updated=$(printf '%s' "$updated" | jq --arg l "$label" --arg t "$tip" '.[$l].tip = $t')
+        fi
+        is_merged=
+        # merged by ancestry: the branch has commits of its own, all in the default branch
+        if [ -n "$target" ] && [ -n "$tip" ] && [ "$tip" != "$base" ] &&
+            git -C "$cwd" merge-base --is-ancestor "$tip" "$target" 2>/dev/null; then
+            is_merged="merged into $default"
+        elif [ -z "$exists" ] && command -v gh >/dev/null 2>&1 &&
+            [ "$(cd "$cwd" && gh pr view "$b" --json state --jq .state 2>/dev/null)" = MERGED ]; then
+            is_merged="merged by pull request"
+        fi
+        [ -n "$is_merged" ] && merged="$merged
+- fork \"$label\" of git branch $b ($is_merged)"
+    done
+    printf '%s\n' "$updated" | tm_map_write "$map"
+    if [ -n "$merged" ]; then
+        say "These memory forks belong to git branches that were merged; their memory is not merged yet. Use the merge-memory skill to preview and merge each one back:$merged"
+    fi
+fi
+
+printf '%s' "$lines" | jq -Rsc '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: .}}' 2>/dev/null ||
+    printf '%s' "$lines"
+exit 0

@@ -3098,3 +3098,62 @@ fn an_answer_larger_than_max_bytes_is_refused() {
     );
     assert_eq!(rpc(&mut server, "ping", json!({}))["result"], json!({}));
 }
+
+// The Claude Code plugin's route hook keeps its own lists of write tools and
+// fork-managing tools (plugins/claude-code/scripts/route); they must agree with
+// the server, or a write could slip into the main memory on a branch.
+#[test]
+fn plugin_route_lists_agree_with_the_server() {
+    let route = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../plugins/claude-code/scripts/route"
+    ))
+    .unwrap();
+    let list = |var: &str| -> std::collections::BTreeSet<String> {
+        let line = route
+            .lines()
+            .find(|l| l.starts_with(&format!("{var}='")))
+            .unwrap_or_else(|| panic!("no {var} in route"));
+        line[var.len() + 2..line.len() - 1]
+            .split_whitespace()
+            .map(str::to_string)
+            .collect()
+    };
+    let (writes, fork_tools) = (list("WRITE_TOOLS"), list("FORK_TOOLS"));
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = config(&dir);
+    c.allow_merge = true;
+    c.allow_revert = true;
+    let memory: std::collections::BTreeSet<String> = tiramemsu_mcp::tools::definitions(&c)
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    let server = Server::open(c).unwrap();
+    for t in server.tools() {
+        let name = t["name"].as_str().unwrap();
+        if memory.contains(name) {
+            // a memory tool takes `branch`: route must know whether it writes
+            assert!(
+                !fork_tools.contains(name),
+                "{name} takes branch but route passes it"
+            );
+            assert_eq!(
+                writes.contains(name),
+                tiramemsu_mcp::tools::is_write_tool(name),
+                "route's WRITE_TOOLS is wrong about {name}"
+            );
+        } else {
+            assert!(
+                fork_tools.contains(name),
+                "route does not know fork tool {name}"
+            );
+        }
+    }
+    // every listed write tool is a write tool of some build (feature-gated ones may be absent here)
+    for w in &writes {
+        assert!(
+            !memory.contains(w) || tiramemsu_mcp::tools::is_write_tool(w),
+            "{w} in WRITE_TOOLS is not a write tool"
+        );
+    }
+}

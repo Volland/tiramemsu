@@ -35,6 +35,13 @@ Claude Desktop (`claude_desktop_config.json`; use an absolute path, since the wo
 }
 ```
 
+In Claude Code you can also install the plugin, which starts this server per project with one memory per repository and a fork per git branch ([plugins/claude-code](https://github.com/Volland/tiramemsu/tree/main/plugins/claude-code)):
+
+```text
+/plugin marketplace add Volland/tiramemsu
+/plugin install tiramemsu@tiramemsu
+```
+
 ## Options
 
 | Flag | Meaning | Default |

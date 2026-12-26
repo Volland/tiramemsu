@@ -1,0 +1,72 @@
+#!/bin/sh
+# PreToolUse hook for the memory server's tools (design C5): on a branch other
+# than the default one, send each memory call to that branch's fork. Decided
+# per call from the git branch of the call's cwd, never as server state.
+#
+#  1. fork-managing tools and calls that already set `branch` pass unchanged;
+#  2. on the default branch (or a detached HEAD) every call passes unchanged;
+#  3. on a branch whose fork is in the branch map, the input gains `branch`;
+#  4. on a branch without a fork, reads pass and writes are denied with an
+#     instruction to call `fork`.
+#
+# The rewritten input carries no permissionDecision, so the user's own
+# permission rules still decide whether the call runs.
+# @tg: implements:: [[openspec:claude-code-plugin#A fork per git branch]]
+set -u
+. "$(dirname "$0")/common.sh"
+
+# Tools that take no `branch` of their own: they name the fork themselves.
+FORK_TOOLS='fork forks discard_fork preview_merge_back request_merge_back merge_requests preview_rebase rebase merge_back undo_merge_back'
+
+# Every memory tool that writes (tools::is_write_tool, all features; compared
+# with the server by crates/tiramemsu-mcp/tests/server.rs).
+WRITE_TOOLS='assert confirm supersede derive import_bundle checkpoint revert define_embedding_model drop_embedding_model set_embedding save_answer check_answers refresh_answer store_rules materialize store_program enforce_program materialize_program store_elpi_program enforce_elpi materialize_elpi set_volatile clear_volatile claim_lease release_lease prune_leases'
+
+input=$(cat)
+
+deny() {
+    reason=$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')
+    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$reason"
+    exit 0
+}
+
+has_word() {
+    case " $2 " in *" $1 "*) return 0 ;; esac
+    return 1
+}
+
+if command -v jq >/dev/null 2>&1; then
+    tool=$(printf '%s' "$input" | jq -r '.tool_name // empty')
+    cwd=$(printf '%s' "$input" | jq -r '.cwd // empty')
+    explicit=$(printf '%s' "$input" | jq -r 'if (.tool_input.branch | type) == "string" then "yes" else "" end')
+else
+    tool=$(printf '%s' "$input" | sed -n 's/.*"tool_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+    cwd=$(printf '%s' "$input" | sed -n 's/.*"cwd"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+    explicit=
+fi
+cwd=${cwd:-${CLAUDE_PROJECT_DIR:-$PWD}}
+short=${tool#"$TM_TOOL_PREFIX"}
+
+has_word "$short" "$FORK_TOOLS" && exit 0
+[ -n "$explicit" ] && exit 0
+
+branch=$(tm_branch "$cwd")
+default=$(tm_default_branch "$cwd")
+[ -z "$branch" ] || [ "$branch" = "$default" ] && exit 0
+
+label=$(tm_label "$branch")
+
+# without jq the call cannot be rewritten: refuse it rather than reach the main memory
+command -v jq >/dev/null 2>&1 ||
+    deny "This worktree is on git branch $branch, and routing its memory calls needs jq, which is not installed. Install jq, or switch to $default."
+
+map=$(tm_map "$(tm_home "$cwd")")
+if [ -f "$map" ] && jq -e --arg l "$label" 'has($l)' "$map" >/dev/null 2>&1; then
+    printf '%s' "$input" | jq -c --arg l "$label" \
+        '{hookSpecificOutput: {hookEventName: "PreToolUse", updatedInput: ((.tool_input // {}) + {branch: $l})}}'
+    exit 0
+fi
+
+has_word "$short" "$WRITE_TOOLS" &&
+    deny "This worktree is on git branch $branch, which has no memory fork yet, so writes would land in the main memory. Call the memory tool fork with label \"$label\" first; later calls are routed to it."
+exit 0

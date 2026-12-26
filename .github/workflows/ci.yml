@@ -54,6 +54,25 @@ jobs:
   # library, tests and examples, the test suite with its runtime smoke tests, and a
   # database file handed to and from the default build. `bindings` asserts that the
   # JSON bridge, the MCP server and the bindings keep both front ends.
+  plugin:
+    # The Claude Code plugin (plugins/claude-code): its POSIX sh hooks and
+    # launcher against the real tiramemsu-mcp and tm binaries, under dash.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.91.1"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: plugin
+      - name: Tools
+        run: sudo apt-get install -y jq dash
+      - name: Build the binaries
+        run: cargo build -p tiramemsu-mcp -p tiramemsu-cli
+      - name: Plugin tests
+        run: dash plugins/claude-code/tests/run.sh
+
   features:
     strategy:
       fail-fast: false

@@ -41,6 +41,12 @@ The OpenSpec change of 2026-12-26 that added leases: exclusive, expiring claims 
 
 It was asked for by Credenza as prerequisite P11 (open-on-demand owner files and mailbox consumers). It moved SQLite to format 10 and redb to layout 5 together, because both share one logical format number. [[storage#Leases]] describes the result. [[changes#Add Volatile Surfaces]] exposed leases beyond Rust; the query languages still do not.
 
+## Add Claude Code Plugin
+
+The OpenSpec change of 2026-12-26 that added the Claude Code plugin in `plugins/claude-code/`: a launcher for `tiramemsu-mcp`, hooks that route memory calls to the git branch's fork, and skills for memory and merge-back.
+
+New files only, plus a CI job and a server test of the hook's tool lists. The decisions are in [[plugins]].
+
 ## Add MCP Prompts And Resources
 
 The OpenSpec change of 2026-12-26 that gave `tiramemsu-mcp` saved answers as resources, change notifications, a `--watch-ms` timer and four prompts; until then the server offered tools only.
