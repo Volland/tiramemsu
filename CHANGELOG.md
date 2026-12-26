@@ -9,7 +9,13 @@ OpenSpec changes in `openspec/changes/archive/`.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-26
+
+Trust and erasure (`add-crypto-shredding`, `add-redb-sealing`, `add-signed-bundles`), peer sync (`add-memory-merge`, `add-redb-peer-sync`), leases (`add-volatile-leases`) and volatile values and leases on every surface (`add-volatile-surfaces`); the changes are archived in `openspec/changes/archive/`. SQLite upgrades in place from format 7 to 10 and redb from layout 3 to 5 when a file is opened, without touching graph rows.
+
 ### Added
+
+- Signed fact bundles (`add-signed-bundles`, cargo feature `signing`, on in the bindings and the MCP server): the envelope `tiramemsu-signed-bundle/1` with an Ed25519 signature over the RFC 8785 canonical bundle, `SignedBundle::sign` and `verify`, and `Tx::import_signed_bundle` under a `TrustPolicy` (trusted keys, `require_signature`). The signer is recorded as the import transaction's `sys:source`, so conflict review and recall evidence count it; with `confirm_existing`, reused statements are confirmed by it. `Db::preview_bundle` reports the verification. New errors `SignatureInvalid`, `UntrustedSigner` and `SignatureRequired`. JSON bridge `signBundle`, `verifyBundle` and `importBundle` with `signature`, `trustedKeys`, `requireSignature` and `confirmExisting`; Node and Python wrappers; MCP `--trusted-key` (repeatable) and `--require-signed-bundles` for `import_bundle` and `preview_bundle`. The store never holds a private key.
 
 - Leases (`add-volatile-leases`, format 10, redb layout 5): exclusive, expiring claims on `(s, key)` beside the volatile table. `Tx::claim_lease(s, key, holder, at, until)` is granted unless another holder's lease is live at `at` (a holder's own claim renews it), `Tx::release_lease`, `Tx::prune_leases(at)`, `Tx::lease`, and `View::lease(s, key, at)` and `View::leases(at)` in a now view. Liveness is judged only at the instant the caller passes (`at < expires_at`), never by a clock. Leases are not statements or volatile values, and are part of their transaction. Format-9 SQLite files and layout-4 redb files gain the empty `lease` table on open; `convert` carries leases. New error `InvalidLease` (JSON code `InvalidLease`). Not in the query languages.
 - Volatile values and leases beyond Rust (`add-volatile-surfaces`, no format change):
@@ -392,7 +398,9 @@ First release.
 - Named graphs: `Tx::add_to_graph`, `remove_from_graph`, `clear_graph`, `View::graphs`, `View::graph_members`. SPARQL gains `GRAPH`, `FROM NAMED` and graph management updates.
 - JSON bridge (`tiramemsu-json`), Node.js bindings (`@tiramemsu/node`) and Python bindings (`tiramemsu`), with release workflows for PyPI wheels and npm.
 
-[Unreleased]: https://github.com/Volland/tiramemsu/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/Volland/tiramemsu/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/Volland/tiramemsu/compare/v0.14.0...v0.15.0
+[0.14.0]: https://github.com/Volland/tiramemsu/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/Volland/tiramemsu/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/Volland/tiramemsu/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/Volland/tiramemsu/compare/v0.10.0...v0.11.0
