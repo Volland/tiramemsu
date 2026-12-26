@@ -1,0 +1,58 @@
+# perf-probe, 2026-12-05, Apple M2 Max (12 threads), macOS, release build, working tree at acdeedc + uncommitted fork work.
+# 301 185 statements of the WatDiv-style graph (tm-bench gen::watdiv(300000, 7)), 15 789 users with `follows`.
+# One run per line; the read loops are 20 000 queries per thread after a 2 000-query warm-up. Read differences under ~10 % as noise.
+
+## Full pass (./perf-probe 300000 ./data), readers = 8
+sqlite-default: load 27.9 s (92.7 us per statement) + finish/ANALYZE 0.39 s, file 67 MB
+sqlite-default: full ANALYZE again: 0.38 s
+sqlite-default: trivial query 7.0 us | same point 34.9 us | point (random user) 51.3 us | 2-hop (random user) 40.6 us
+sqlite-default: 2-hop, 1 threads: 22731 q/s
+sqlite-default: 2-hop, 2 threads: 42658 q/s
+sqlite-default: 2-hop, 4 threads: 29271 q/s
+sqlite-default: 2-hop, 8 threads: 17908 q/s
+sqlite-default: single-statement commit: mean 572 us, p50 147, p99 1461, max 387230 us     (optimize_every = 1000, the default)
+sqlite-default: 100-statement commits: 68.5 us per statement
+sqlite-tuned (cache_size = 256 MiB, mmap_size = 2 GiB): load 25.0 s (83.1 us per statement) + finish/ANALYZE 0.36 s, file 67 MB
+sqlite-tuned: trivial query 6.8 us | same point 36.1 us | point (random user) 47.9 us | 2-hop (random user) 39.6 us
+sqlite-tuned: 2-hop, 1 threads: 25885 q/s
+sqlite-tuned: 2-hop, 2 threads: 48826 q/s
+sqlite-tuned: 2-hop, 4 threads: 28585 q/s
+sqlite-tuned: 2-hop, 8 threads: 18561 q/s
+sqlite-tuned: single-statement commit: mean 533 us, p50 120, p99 1504, max 359654 us
+sqlite-tuned: 100-statement commits: 64.5 us per statement
+redb: load 8.4 s (27.9 us per statement) + finish 0.00 s, file 570 MB
+redb: open one read snapshot (all tables): 6.06 us
+redb: trivial query 17.0 us | same point 30.0 us | point (random user) 35.8 us | 2-hop (random user) 35.7 us
+redb: 2-hop, 1 threads: 27314 q/s
+redb: 2-hop, 2 threads: 42264 q/s
+redb: 2-hop, 4 threads: 76720 q/s
+redb: 2-hop, 8 threads: 79601 q/s
+redb: single-statement commit: mean 187 us, p50 137, p99 201, max 14782 us
+redb: 100-statement commits: 38.2 us per statement
+
+## SQLite reads on the same file, one switch at a time
+read-sqlite-plain: trivial query 7.0 us | same point 35.0 us | point (random user) 44.9 us | 2-hop (random user) 37.6 us
+read-sqlite-plain: 2-hop, 1 / 2 / 4 / 8 threads: 26403 / 48729 / 27450 / 18792 q/s
+read-sqlite-mmap (mmap_size = 2 GiB): same point 34.8 us | point 39.1 us | 2-hop 36.9 us
+read-sqlite-mmap: 2-hop, 1 / 2 / 4 / 8 threads: 28130 / 54921 / 24563 / 19488 q/s
+read-sqlite-qpsg (SQLITE_DBCONFIG_ENABLE_QPSG: no re-preparation on bind): same point 18.1 us | point 27.7 us | 2-hop 23.2 us
+read-sqlite-qpsg: 2-hop, 1 / 2 / 4 / 8 threads: 44264 / 76784 / 88559 / 40044 q/s
+read-sqlite-qpsg-mmap: same point 18.2 us | point 21.9 us | 2-hop 21.6 us
+read-sqlite-qpsg-mmap: 2-hop, 1 / 2 / 4 / 8 threads: 47693 / 87758 / 156233 / 125844 q/s
+
+## SQLite writes on a fresh file, one switch at a time (optimize_every = never)
+wsqlite: load 25.7 s (85.3 us per statement); single-statement commit mean 153 us, p50 114, p99 1298, max 2246 us; 100-statement commits 63.0 us per statement
+wsqlite-temp (temp_store = MEMORY): load 7.1 s (23.5 us); commit mean 173, p50 149, p99 1388, max 2279 us; 100-statement commits 23.3 us per statement
+wsqlite-temp-cache (+ cache_size = 256 MiB): load 4.5 s (14.9 us); commit mean 163, p50 134, p99 1442, max 2299 us; 100-statement commits 21.9 us per statement
+wsqlite-temp-cache-wal (+ wal_autocheckpoint = 20000): load 4.3 s (14.2 us); commit mean 130, p50 118, p99 238, max 44110 us; 100-statement commits 21.2 us per statement
+
+## Sampled loops (macOS `sample`, 6 s each; shares are of the worker's time)
+read-sqlite-st: sqlite3Reprepare 38 % of View::sparql_with; VDBE execution 22 %; decode 8 %; SPARQL parse and lowering 8 %; settings read 7 %; planner 7 %; pread 12-15 %
+read-sqlite-mt (8 threads, 11 700 q/s while sampled): sqlite3Reprepare 83 %; 9 900 of 15 600 samples waiting in __psynch_mutexwait, called from sqlite3Malloc and the frees of the SQL parser and planner (the allocator's global statistics mutex), then pcache1Fetch / pcache1Unpin
+spin-qpsg (8 threads, 24 900 q/s while sampled): 8 300 samples in __psynch_mutexwait, all from pcache1Fetch / pcache1Unpin (the shared page-cache group mutex of SQLITE_ENABLE_MEMORY_MANAGEMENT)
+load-sqlite: pwrite 84 %; about 76 % of the load is subjournalPageIfRequired -> unixWrite (the statement journal) under sqlite3BtreeInsert; engine checks before the INSERT under 10 %
+commit-sqlite (182 us per commit): COMMIT 80 % = WAL frame pwrite 64 % + auto-checkpoint 16 % (fsync 9 %); the engine body 15 %
+load-redb: insert_statement 59 %; Table opens (RedbWrite::table -> open_table) 23 %; commit 26 %; prefix_count 6 %; pred_stats get + put 5 %
+commit-redb (192 us per commit): commit 52 % (table-tree flush 32-41 %, dirty checksums 26 %, PageAllocator::uncommitted 15 %, fsync 11 %); begin_write 7.5 %; open_table 8 %; statement insert 21 %
+read-redb-st: opening snapshots (RedbRead::new) 40 %, of it open_table 36 %; View::sparql_env (settings, own snapshot) 23 %; join execution 32 %; SPARQL parse 10 %
+read-redb-mt (8 threads, 57 000 q/s while sampled): lock waits in TermCache::get (878 samples), redb TransactionTracker register / deallocate (950)
