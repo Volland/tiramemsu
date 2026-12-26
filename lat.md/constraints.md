@@ -19,6 +19,7 @@ A live statement never rests on a retracted one: what refers to a statement, and
 - constrains:: [[derived-beliefs#Support Links Extend The Referent Relation]] {strength: must, source: "paper/layered-bitemporal-graphs.tex, the ground core and the least grounded retraction"}
 - constrains:: [[derived-beliefs#Idempotent Per Support Set]] {strength: must, source: "paper/layered-bitemporal-graphs.tex"}
 - constrains:: [[ai-sdk#Forget Is A Retraction With A Reason]] {strength: must, note: "a forgotten memory takes its text, confidence and source layers with it"}
+- constrains:: [[integrations#Removal Is A Retraction With A Reason]] {strength: must, note: "a retracted record takes its layers, memberships and vector with it"}
 
 ## Crash Consistency
 
@@ -56,6 +57,8 @@ Nothing is deleted or rewritten: corrections are supersedes and forgetting is a 
 - constrains:: [[openspec:langgraph-checkpointer#Thread deletion retracts]] {strength: must}
 - constrains:: [[langgraph#Delete Is A Retraction With A Reason]] {strength: must, note: "no store operation deletes a row; the file does not shrink"}
 - constrains:: [[langgraph#Thread Deletion Retracts]] {strength: must}
+- constrains:: [[openspec:framework-memory#Deletes are retractions with a reason]] {strength: must}
+- constrains:: [[integrations#Removal Is A Retraction With A Reason]] {strength: must, note: "no adapter erases or deletes a row"}
 
 ## Single Writer
 
@@ -69,6 +72,7 @@ One writer commits at a time ([[architecture#Connections and Concurrency]]), so 
 - constrains:: [[ai-sdk#Embeddings Before The Transaction]] {strength: must, note: "vectors are computed before the write transaction, never inside it"}
 - constrains:: [[langgraph#Index Statements Carry Text And Vectors]] {strength: must, note: "IndexConfig.embed runs before the write transaction"}
 - constrains:: [[langgraph#Async By Worker Thread]] {strength: must, note: "abatch moves native calls off the event loop; writes still serialise"}
+- constrains:: [[integrations#Async By Worker Thread]] {strength: must, note: "asave and adelete queue on the writer; the adapter does not retry"}
 
 ## Publishable Crates
 

@@ -1,0 +1,32 @@
+name: framework-memory-latest
+
+# Weekly: tiramemsu-memory against the newest CrewAI and llama-index-core, past the ranges
+# its extras pin, so a change in either framework's memory interface shows up here first.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+jobs:
+  latest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.91.1"
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test against the newest frameworks
+        working-directory: integrations/memory
+        run: |
+          python -m venv .venv
+          source .venv/bin/activate
+          pip install maturin pytest pytest-asyncio
+          (cd ../../bindings/python && maturin develop)
+          pip install -e . --no-deps
+          pip install --upgrade crewai llama-index-core
+          pip show crewai llama-index-core | grep -E "^(Name|Version):"
+          python -m pytest

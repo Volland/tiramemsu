@@ -153,6 +153,18 @@ jobs:
           pip install -e ".[test]"
           python -m pytest
           python -m mypy
+      # tiramemsu-memory (CrewAI and LlamaIndex) in its own venv, so the frameworks'
+      # dependencies stay apart from LangGraph's; maturin reuses the build above.
+      - name: Framework memory package
+        working-directory: integrations/memory
+        run: |
+          python -m venv .venv
+          source .venv/bin/activate
+          pip install maturin
+          (cd ../../bindings/python && maturin develop)
+          pip install -e ".[test]"
+          python -m pytest
+          python -m mypy
 
   node:
     strategy:

@@ -142,6 +142,10 @@ and no API token is stored anywhere.
 Add a second pending publisher the same way for the LangGraph package: PyPI Project Name
 `tiramemsu-langgraph`, the same owner, repository, workflow `python-wheels.yml` and environment `pypi`.
 
+Add a third for the CrewAI and LlamaIndex package, which has its own workflow and its own tags: PyPI
+Project Name `tiramemsu-memory`, the same owner and repository, workflow `tiramemsu-memory.yml` and
+environment `pypi`.
+
 After the first successful upload, the pending publisher becomes a normal publisher of the `tiramemsu`
 project. The name `tiramemsu` was free on PyPI when this guide was written; a pending publisher does not
 reserve it, so register the publisher and release soon after.
@@ -175,6 +179,24 @@ Pushing the tag starts `python-wheels.yml`:
 Check the result at <https://pypi.org/project/tiramemsu/>, then run `pip install tiramemsu==X.Y.Z` in a
 clean environment. The same tag also starts `npm-publish.yml`, described in
 [node-publishing.md](node-publishing.md).
+
+### tiramemsu-memory, from its own tag
+
+`tiramemsu-memory` (`integrations/memory`, the CrewAI and LlamaIndex adapters) is released apart from the
+binding, because both frameworks release often. Its minor version follows the `tiramemsu` minor it pins
+(`tiramemsu>=0.15.1,<0.16` for 0.15.x); a patch release can follow a framework change at any time.
+
+1. Bump `version` in `integrations/memory/pyproject.toml` and `__version__` in
+   `src/tiramemsu_memory/__init__.py` (the workflow checks they agree). When the binding's minor changes,
+   bump the pin in `dependencies` with it.
+2. Commit, create the tag `tiramemsu-memory-vX.Y.Z` and push it.
+3. The `tiramemsu-memory.yml` workflow builds the wheel and sdist, checks the tag against the version,
+   runs `twine check --strict` and publishes through trusted publishing.
+
+To rehearse, build locally (`python -m build` in `integrations/memory`) and upload to TestPyPI with
+`twine upload --repository testpypi dist/*`, as for the binding below. The weekly
+`framework-memory-latest.yml` workflow runs the package's tests against the newest CrewAI and
+llama-index-core, past the ranges its extras pin.
 
 ### When the tag run fails
 

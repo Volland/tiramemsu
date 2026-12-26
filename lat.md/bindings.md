@@ -1,5 +1,5 @@
 ---
-openspec: [ai-sdk-memory, langgraph-store, langgraph-checkpointer]
+openspec: [ai-sdk-memory, langgraph-store, langgraph-checkpointer, framework-memory, crewai-memory, llamaindex-memory]
 ---
 # Bindings
 
@@ -237,6 +237,12 @@ A `datetime` is written as an `xsd:dateTime` literal (a naive one is taken as UT
 `@tiramemsu/ai-sdk` (`integrations/ai-sdk/`) is a TypeScript package over `@tiramemsu/node`: AI SDK tools, the same operations as direct calls, and an opt-in middleware. It adds nothing to the core, the bridge or the binding.
 
 [[integrations/ai-sdk/src/memory.ts#TiramemsuMemory]] maps `remember` to `assert` with `onExisting` confirmation, layers and graph membership; `correct_memory` to `supersede`; `forget_memory` to `retract`, each with `sys:reason`; and `recall_memory` to `View.recall` over the scope's graphs. `ai` 7 is a peer dependency. Its tests (vitest, a real file, AI SDK mock models) run in the CI `node` job, and the release workflow stages it after `@tiramemsu/node`, pinned to the same version. The decisions are in [[ai-sdk]].
+
+## Framework Memory
+
+`tiramemsu-memory` (`integrations/memory/`) is a pure-Python package over `tiramemsu` with the extras `crewai` and `llamaindex`. It adds nothing to the core, the bridge or the binding.
+
+[[integrations/memory/src/tiramemsu_memory/records.py#RecordStore]] is the shared encoding: a record is a node with one statement per field, each a member of its scope's graph. Removal is a retraction with `sys:reason` and `sys:author`, and a change is a supersede. [[integrations/memory/src/tiramemsu_memory/crewai.py#TiramemsuStorage]] implements CrewAI's `StorageBackend`. [[integrations/memory/src/tiramemsu_memory/llamaindex.py#TiramemsuChatStore]] and [[integrations/memory/src/tiramemsu_memory/llamaindex.py#TiramemsuMemoryBlock]] are LlamaIndex's chat store and a long-term memory block. Its tests run real CrewAI and LlamaIndex objects in the CI `python` job; a weekly workflow tests the newest frameworks, and `tiramemsu-memory.yml` publishes it on its own tag. The decisions are in [[integrations]].
 
 ## LangGraph
 
