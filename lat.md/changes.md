@@ -41,6 +41,12 @@ The OpenSpec change of 2026-12-26 that added leases: exclusive, expiring claims 
 
 It was asked for by Credenza as prerequisite P11 (open-on-demand owner files and mailbox consumers). It moved SQLite to format 10 and redb to layout 5 together, because both share one logical format number. [[storage#Leases]] describes the result. [[changes#Add Volatile Surfaces]] exposed leases beyond Rust; the query languages still do not.
 
+## Add Vercel AI SDK Memory Provider
+
+The OpenSpec change of 2026-12-26 that added `@tiramemsu/ai-sdk` in `integrations/ai-sdk/`: AI SDK tools, direct calls, an opt-in middleware and thread branches over `@tiramemsu/node`.
+
+New files, a step in the CI `node` job and a job in the npm release workflow; nothing under `crates/` or `bindings/` changed. The decisions are in [[ai-sdk]].
+
 ## Add Claude Code Plugin
 
 The OpenSpec change of 2026-12-26 that added the Claude Code plugin in `plugins/claude-code/`: a launcher for `tiramemsu-mcp`, hooks that route memory calls to the git branch's fork, and skills for memory and merge-back.

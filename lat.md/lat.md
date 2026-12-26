@@ -26,6 +26,7 @@ This directory defines the high-level concepts, business logic, and architecture
 - [[derived-beliefs]] — Decisions D45–D52: derived beliefs with `sys:derivedFrom` support links, the support cascade, supersede, bundles and derived upsert
 - [[checkpoints]] — Decisions D54–D60: tags on transactions, the net diff, revert as a compensating transaction, revert preview, and opt-in agent revert
 - [[branching]] — Decisions D61–D77 (proposed): forks as copy-on-write files with lineage, squash merge-back into the parent, rebase by re-fork and replay, peer sync with parent-assigned origins
+- [[ai-sdk]] — Decisions A1–A11: the Vercel AI SDK package, tools over assert, supersede and retract, a text layer per fact, scopes as named graphs
 - [[plugins]] — Decisions C1–C8: the Claude Code plugin, one memory per repository, a fork per git branch routed by hook, merge-back by skill
 - [[mcp-surfaces]] — Decisions P1–P5: saved answers as MCP resources, notifications by reading, prompts built from the listed tools
 - [[volatile-surfaces]] — Decisions V1–V7: volatile values and leases on the bridge, Node, Python, MCP and `tm`; who supplies the clock; why single claims abort when held

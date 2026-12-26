@@ -150,7 +150,7 @@ reserve it, so register the publisher and release soon after.
 1. Bump the workspace version in the root `Cargo.toml` (`[workspace.package] version`) and the
    `version` of the three internal dependencies there and in `bindings/node/package.json`, and the Claude Code
    plugin's `version` (`plugins/claude-code/.claude-plugin/plugin.json`) and `TM_MIN_VERSION`
-   (`plugins/claude-code/scripts/common.sh`).
+   (`plugins/claude-code/scripts/common.sh`), and `integrations/ai-sdk/package.json`.
 2. Commit "Release X.Y.Z".
 3. Create an annotated tag `vX.Y.Z` and push it.
 

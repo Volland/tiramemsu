@@ -1,5 +1,6 @@
 # Builds the `@tiramemsu/node` addon (bindings/node) on every supported platform, packs one
-# package that carries all of them, and publishes it to npm with provenance.
+# package that carries all of them, and publishes it to npm with provenance; then publishes
+# `@tiramemsu/ai-sdk` (integrations/ai-sdk), which depends on that same version.
 # See docs/node-publishing.md.
 #
 # - A `v*` tag (the release tag) builds and stages the version on npm.
@@ -97,5 +98,47 @@ jobs:
           npm install -g npm@11
           npm stage publish --provenance --access public
           npm stage list @tiramemsu/node
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  # @tiramemsu/ai-sdk: TypeScript only, built against the binding in this checkout, then
+  # pointed at the @tiramemsu/node version staged above. Both go public on the same approval.
+  publish-ai-sdk:
+    needs: [publish]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/@tiramemsu/ai-sdk
+    permissions:
+      contents: read
+      id-token: write   # npm provenance
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - name: Build the binding's types
+        working-directory: bindings/node
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+      - name: Build and check the package
+        working-directory: integrations/ai-sdk
+        run: |
+          npm ci --ignore-scripts
+          npm run typecheck
+          npm run build
+          version="$(node -p "require('../../bindings/node/package.json').version")"
+          test "$(node -p "require('./package.json').version")" = "$version"
+          npm pkg set "dependencies.@tiramemsu/node=$version"
+          npm pack --dry-run
+      - name: Stage for publishing
+        working-directory: integrations/ai-sdk
+        run: |
+          npm install -g npm@11
+          npm stage publish --provenance --access public
+          npm stage list @tiramemsu/ai-sdk
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

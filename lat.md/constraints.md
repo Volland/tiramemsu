@@ -18,6 +18,7 @@ A live statement never rests on a retracted one: what refers to a statement, and
 
 - constrains:: [[derived-beliefs#Support Links Extend The Referent Relation]] {strength: must, source: "paper/layered-bitemporal-graphs.tex, the ground core and the least grounded retraction"}
 - constrains:: [[derived-beliefs#Idempotent Per Support Set]] {strength: must, source: "paper/layered-bitemporal-graphs.tex"}
+- constrains:: [[ai-sdk#Forget Is A Retraction With A Reason]] {strength: must, note: "a forgotten memory takes its text, confidence and source layers with it"}
 
 ## Crash Consistency
 
@@ -49,6 +50,8 @@ Nothing is deleted or rewritten: corrections are supersedes and forgetting is a 
 - constrains:: [[mcp-surfaces#Notifications Come From Reading Not Checking]] {strength: must, note: "detection reads; no resource or prompt adds, retracts or marks"}
 - constrains:: [[plugins#Routing By Hook Per Call From The Git Branch]] {strength: must, note: "the plugin discards no fork and deletes no memory file"}
 - constrains:: [[plugins#Merge-Back Is Suggested And Done By A Skill]] {strength: must, note: "an expired fork stays mergeable with tm merge-back --allow-expired until --fork-grace"}
+- constrains:: [[openspec:ai-sdk-memory#Forget retracts and never deletes]] {strength: must}
+- constrains:: [[openspec:ai-sdk-memory#Correct supersedes with a reason]] {strength: must}
 
 ## Single Writer
 
@@ -59,6 +62,7 @@ One writer commits at a time ([[architecture#Connections and Concurrency]]), so 
 - constrains:: [[datalog#Warn And Error Constraints]] {strength: must, source: "lat.md/architecture.md#Connections and Concurrency", note: "checks are seeded by the change and budgeted"}
 - constrains:: [[mcp-surfaces#Notifications Follow The Response]] {strength: must, note: "a watch tick takes a reader, never the writer"}
 - constrains:: [[plugins#One Memory Per Repository In The Git Directory]] {strength: must, note: "sessions in several worktrees share one SQLite file; their writes serialise"}
+- constrains:: [[ai-sdk#Embeddings Before The Transaction]] {strength: must, note: "vectors are computed before the write transaction, never inside it"}
 
 ## Publishable Crates
 

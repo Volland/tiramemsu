@@ -1,3 +1,6 @@
+---
+openspec: [ai-sdk-memory]
+---
 # Bindings
 
 The Node.js and Python packages are thin wrappers over one Rust JSON bridge, so both behave the same and a new facade feature reaches both through a single change. The layout follows oxilite's bindings.
@@ -228,6 +231,12 @@ Text recall: `Database(text_index=True)`, `View.text_search(text, mode=, graphs=
 `Database.transact` is both a context manager, which records ops and submits them when the block exits cleanly, and a function of a list of op dicts. The GIL is released during each call, so threads can query one `Database` in parallel.
 
 A `datetime` is written as an `xsd:dateTime` literal (a naive one is taken as UTC) and a `date` as `xsd:date`, and both are read back as the same Python types. `supersede` tells an omitted bound from `None`, which clears it. Wheels and the sdist are built by `.github/workflows/python-wheels.yml`; see `docs/python-publishing.md`.
+
+## Vercel AI SDK
+
+`@tiramemsu/ai-sdk` (`integrations/ai-sdk/`) is a TypeScript package over `@tiramemsu/node`: AI SDK tools, the same operations as direct calls, and an opt-in middleware. It adds nothing to the core, the bridge or the binding.
+
+[[integrations/ai-sdk/src/memory.ts#TiramemsuMemory]] maps `remember` to `assert` with `onExisting` confirmation, layers and graph membership; `correct_memory` to `supersede`; `forget_memory` to `retract`, each with `sys:reason`; and `recall_memory` to `View.recall` over the scope's graphs. `ai` 7 is a peer dependency. Its tests (vitest, a real file, AI SDK mock models) run in the CI `node` job, and the release workflow stages it after `@tiramemsu/node`, pinned to the same version. The decisions are in [[ai-sdk]].
 
 ## WebAssembly
 

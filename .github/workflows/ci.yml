@@ -167,6 +167,15 @@ jobs:
           npm run build:native
           npm run build
           npm test
+      # @tiramemsu/ai-sdk over the binding just built: types, tests (with the README's
+      # examples) and the build.
+      - name: AI SDK package
+        working-directory: integrations/ai-sdk
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
 
   # The Lean model of the store contract (lat.md/architecture.md#Store Abstraction):
   # the pure model must keep building. The SQLite connector needs leansqlite and is
