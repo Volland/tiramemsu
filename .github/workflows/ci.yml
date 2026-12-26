@@ -144,6 +144,15 @@ jobs:
           maturin develop
           python -m pytest
           mypy --strict python/tiramemsu
+      # tiramemsu-langgraph over the binding just built: its tests (the LangGraph
+      # checkpointer conformance suite and the README's examples included) and mypy.
+      - name: LangGraph package
+        working-directory: integrations/langgraph
+        run: |
+          source ../../bindings/python/.venv/bin/activate
+          pip install -e ".[test]"
+          python -m pytest
+          python -m mypy
 
   node:
     strategy:

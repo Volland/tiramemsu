@@ -41,6 +41,12 @@ The OpenSpec change of 2026-12-26 that added leases: exclusive, expiring claims 
 
 It was asked for by Credenza as prerequisite P11 (open-on-demand owner files and mailbox consumers). It moved SQLite to format 10 and redb to layout 5 together, because both share one logical format number. [[storage#Leases]] describes the result. [[changes#Add Volatile Surfaces]] exposed leases beyond Rust; the query languages still do not.
 
+## Add LangGraph Store
+
+The OpenSpec change of 2026-12-26 that added `tiramemsu-langgraph` in `integrations/langgraph/`: a LangGraph `BaseStore` and `BaseCheckpointSaver` over the `tiramemsu` Python package.
+
+New files, a step in the CI `python` job and two jobs in `python-wheels.yml`; nothing under `crates/` or `bindings/` changed. The decisions are in [[langgraph]].
+
 ## Add Vercel AI SDK Memory Provider
 
 The OpenSpec change of 2026-12-26 that added `@tiramemsu/ai-sdk` in `integrations/ai-sdk/`: AI SDK tools, direct calls, an opt-in middleware and thread branches over `@tiramemsu/node`.

@@ -52,6 +52,10 @@ Nothing is deleted or rewritten: corrections are supersedes and forgetting is a 
 - constrains:: [[plugins#Merge-Back Is Suggested And Done By A Skill]] {strength: must, note: "an expired fork stays mergeable with tm merge-back --allow-expired until --fork-grace"}
 - constrains:: [[openspec:ai-sdk-memory#Forget retracts and never deletes]] {strength: must}
 - constrains:: [[openspec:ai-sdk-memory#Correct supersedes with a reason]] {strength: must}
+- constrains:: [[openspec:langgraph-store#Delete retracts with a reason]] {strength: must}
+- constrains:: [[openspec:langgraph-checkpointer#Thread deletion retracts]] {strength: must}
+- constrains:: [[langgraph#Delete Is A Retraction With A Reason]] {strength: must, note: "no store operation deletes a row; the file does not shrink"}
+- constrains:: [[langgraph#Thread Deletion Retracts]] {strength: must}
 
 ## Single Writer
 
@@ -63,6 +67,8 @@ One writer commits at a time ([[architecture#Connections and Concurrency]]), so 
 - constrains:: [[mcp-surfaces#Notifications Follow The Response]] {strength: must, note: "a watch tick takes a reader, never the writer"}
 - constrains:: [[plugins#One Memory Per Repository In The Git Directory]] {strength: must, note: "sessions in several worktrees share one SQLite file; their writes serialise"}
 - constrains:: [[ai-sdk#Embeddings Before The Transaction]] {strength: must, note: "vectors are computed before the write transaction, never inside it"}
+- constrains:: [[langgraph#Index Statements Carry Text And Vectors]] {strength: must, note: "IndexConfig.embed runs before the write transaction"}
+- constrains:: [[langgraph#Async By Worker Thread]] {strength: must, note: "abatch moves native calls off the event loop; writes still serialise"}
 
 ## Publishable Crates
 

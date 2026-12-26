@@ -76,7 +76,9 @@ which `npm-publish.yml` sets. The published package then shows a provenance badg
    `TM_MIN_VERSION` in `plugins/claude-code/scripts/common.sh` (the plugin's tests check all three agree),
    and the `version` in `integrations/ai-sdk/package.json` (the `publish-ai-sdk` job checks it equals the binding's
    and pins `@tiramemsu/node` to it).
-   The Python package reads its version from the same workspace, so both stay in step.
+   The Python package reads its version from the same workspace, so both stay in step; the LangGraph
+   package (`integrations/langgraph/pyproject.toml` and its `__version__`) is bumped by hand, and its
+   release job checks it equals the workspace version.
 2. Commit "Release X.Y.Z", create an annotated tag `vX.Y.Z` and push it.
 
 The tag starts `npm-publish.yml`:

@@ -1,5 +1,5 @@
 ---
-openspec: [ai-sdk-memory]
+openspec: [ai-sdk-memory, langgraph-store, langgraph-checkpointer]
 ---
 # Bindings
 
@@ -237,6 +237,12 @@ A `datetime` is written as an `xsd:dateTime` literal (a naive one is taken as UT
 `@tiramemsu/ai-sdk` (`integrations/ai-sdk/`) is a TypeScript package over `@tiramemsu/node`: AI SDK tools, the same operations as direct calls, and an opt-in middleware. It adds nothing to the core, the bridge or the binding.
 
 [[integrations/ai-sdk/src/memory.ts#TiramemsuMemory]] maps `remember` to `assert` with `onExisting` confirmation, layers and graph membership; `correct_memory` to `supersede`; `forget_memory` to `retract`, each with `sys:reason`; and `recall_memory` to `View.recall` over the scope's graphs. `ai` 7 is a peer dependency. Its tests (vitest, a real file, AI SDK mock models) run in the CI `node` job, and the release workflow stages it after `@tiramemsu/node`, pinned to the same version. The decisions are in [[ai-sdk]].
+
+## LangGraph
+
+`tiramemsu-langgraph` (`integrations/langgraph/`) is a pure-Python package over `tiramemsu`: a LangGraph store and checkpointer on one file. It adds nothing to the core, the bridge or the binding.
+
+[[integrations/langgraph/src/tiramemsu_langgraph/store.py#TiramemsuStore]] maps a namespace to a named graph, a put to the diff of its fields (supersede, retract, assert), a delete to `retract_matching` with `sys:reason`, and a search with a query to `View.recall` over index statements. [[integrations/langgraph/src/tiramemsu_langgraph/saver.py#TiramemsuSaver]] keeps checkpoints, channel values and pending writes as statements, one transaction per `put`, and reads the store as of a checkpoint's transaction. It passes LangGraph's checkpointer conformance suite. Its pytest suite (real files, LangGraph graphs, the conformance suite and the README's examples) runs in the CI `python` job, and `python-wheels.yml` publishes it after `tiramemsu`. The decisions are in [[langgraph]].
 
 ## WebAssembly
 

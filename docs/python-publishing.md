@@ -139,6 +139,9 @@ and no API token is stored anywhere.
    gh api -X POST repos/Volland/tiramemsu/environments/pypi/deployment-branch-policies -f name=main -f type=branch
    ```
 
+Add a second pending publisher the same way for the LangGraph package: PyPI Project Name
+`tiramemsu-langgraph`, the same owner, repository, workflow `python-wheels.yml` and environment `pypi`.
+
 After the first successful upload, the pending publisher becomes a normal publisher of the `tiramemsu`
 project. The name `tiramemsu` was free on PyPI when this guide was written; a pending publisher does not
 reserve it, so register the publisher and release soon after.
@@ -150,7 +153,9 @@ reserve it, so register the publisher and release soon after.
 1. Bump the workspace version in the root `Cargo.toml` (`[workspace.package] version`) and the
    `version` of the three internal dependencies there and in `bindings/node/package.json`, and the Claude Code
    plugin's `version` (`plugins/claude-code/.claude-plugin/plugin.json`) and `TM_MIN_VERSION`
-   (`plugins/claude-code/scripts/common.sh`), and `integrations/ai-sdk/package.json`.
+   (`plugins/claude-code/scripts/common.sh`), and `integrations/ai-sdk/package.json`, and the
+   `version` in `integrations/langgraph/pyproject.toml` and `__version__` in its
+   `src/tiramemsu_langgraph/__init__.py`.
 2. Commit "Release X.Y.Z".
 3. Create an annotated tag `vX.Y.Z` and push it.
 
@@ -164,6 +169,8 @@ Pushing the tag starts `python-wheels.yml`:
 2. **`sdist`** builds the source distribution.
 3. **`publish`** downloads every artifact and uploads it to PyPI through trusted publishing. If you added
    a required reviewer, approve the deployment in the Actions tab.
+4. **`langgraph`** builds `tiramemsu-langgraph` (one pure-Python wheel and an sdist), checks that its version
+   is the workspace version and runs `twine check`; **`publish-langgraph`** uploads it after `publish`.
 
 Check the result at <https://pypi.org/project/tiramemsu/>, then run `pip install tiramemsu==X.Y.Z` in a
 clean environment. The same tag also starts `npm-publish.yml`, described in
