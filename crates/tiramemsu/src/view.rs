@@ -386,6 +386,30 @@ impl<'a> View<'a> {
         })
     }
 
+    /// The lease on `(s, key)` live at caller instant `at`. Only a now view sees leases,
+    /// as only it sees volatile values: they have no history.
+    pub fn lease(&self, s: ObjectId, key: ObjectId, at: i64) -> Result<Option<tm_core::Lease>> {
+        let spec = self.spec;
+        self.op(|| {
+            self.either(
+                |e, _| read::lease(e, &spec, s, key, at),
+                |r, _, _| tm_store::read::lease(r, &spec, s, key, at),
+            )
+        })
+    }
+
+    /// Every lease live at caller instant `at` as `(subject, key, lease)`, ascending by
+    /// `(subject, key)`; empty outside a now view.
+    pub fn leases(&self, at: i64) -> Result<Vec<(ObjectId, ObjectId, tm_core::Lease)>> {
+        let spec = self.spec;
+        self.op(|| {
+            self.either(
+                |e, _| read::leases(e, &spec, at),
+                |r, _, _| tm_store::read::leases(r, &spec, at),
+            )
+        })
+    }
+
     /// Encodes a value for a lookup, so it can be passed to [`View::triples`],
     /// `View::path` (feature `exec`) or [`View::values`]. Never inserts: `None` when a dictionary value
     /// is not stored, so any pattern using it matches nothing.

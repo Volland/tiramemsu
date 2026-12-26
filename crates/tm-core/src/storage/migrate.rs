@@ -28,7 +28,8 @@ impl std::fmt::Debug for Migration {
 /// The migrations of this build: format 1 to 2 adds the text-index bookkeeping,
 /// format 2 to 3 the saved-answer tables, format 3 to 4 the transaction-date guards,
 /// format 4 to 5 the embedding table, format 5 to 6 the lineage table, format 6 to 7
-/// the merge-back and rebase tables, format 7 to 8 the `seal_key` table, format 8 to 9 the sync tables.
+/// the merge-back and rebase tables, format 7 to 8 the `seal_key` table, format 8 to 9 the sync tables,
+/// format 9 to 10 the `lease` table.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         from: 1,
@@ -62,7 +63,22 @@ pub const MIGRATIONS: &[Migration] = &[
         from: 8,
         apply: v8_to_v9,
     },
+    Migration {
+        from: 9,
+        apply: v9_to_v10,
+    },
 ];
+
+/// Format 9 to 10: the empty `lease` table of `add-volatile-leases`. No graph row is
+/// read or written; a file without leases behaves as before.
+// @lat: [[storage#Leases]]
+// @tg: implements:: [[openspec:storage-format#Format 10 adds the lease table]]
+fn v9_to_v10(exec: &mut dyn Executor) -> Result<()> {
+    for stmt in super::split_statements(super::DDL_LEASE) {
+        exec.execute_batch(&stmt)?;
+    }
+    Ok(())
+}
 
 /// Format 8 to 9: the empty sync tables of `add-memory-merge` and `meta.origin = 0`.
 /// No graph row is read or written; a file that never syncs behaves as before.

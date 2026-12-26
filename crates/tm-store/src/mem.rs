@@ -19,7 +19,7 @@ use tm_core::{
 
 use crate::store::{
     duplicate, Backend, EmbeddingRow, Pattern, ReadStore, RowIter, Scope, StmtRow, TermRow,
-    TextDoc, VolatileRow, WriteStore, WriteTxn,
+    LeaseRow, TextDoc, VolatileRow, WriteStore, WriteTxn,
 };
 
 type Key4 = (i64, i64, i64, i64);
@@ -101,6 +101,7 @@ struct State {
     log_ret: BTreeSet<(i64, i64)>,
     pred_multi: BTreeSet<i64>,
     volatile: BTreeMap<(i64, i64), VolatileRow>,
+    leases: BTreeMap<(i64, i64), LeaseRow>,
     embeddings: BTreeMap<(i64, i64), EmbeddingRow>,
     lineage: BTreeMap<&'static str, LineageRow>,
     merge_map: BTreeMap<(String, MapKind, i64), i64>,
@@ -225,6 +226,19 @@ macro_rules! read_impl {
 
             fn volatile(&self, s: i64, key: i64) -> Result<Option<VolatileRow>> {
                 Ok(self.$state().volatile.get(&(s, key)).copied())
+            }
+
+            fn lease(&self, s: i64, key: i64) -> Result<Option<LeaseRow>> {
+                Ok(self.$state().leases.get(&(s, key)).copied())
+            }
+
+            fn lease_all(&self) -> Result<Vec<(i64, i64, LeaseRow)>> {
+                Ok(self
+                    .$state()
+                    .leases
+                    .iter()
+                    .map(|((s, k), l)| (*s, *k, *l))
+                    .collect())
             }
 
             fn volatile_all(&self) -> Result<Vec<(i64, i64, VolatileRow)>> {
@@ -652,6 +666,15 @@ impl WriteStore for MemWriter {
 
     fn delete_volatile(&mut self, s: i64, key: i64) -> Result<bool> {
         Ok(self.state.volatile.remove(&(s, key)).is_some())
+    }
+
+    fn put_lease(&mut self, s: i64, key: i64, row: LeaseRow) -> Result<()> {
+        self.state.leases.insert((s, key), row);
+        Ok(())
+    }
+
+    fn delete_lease(&mut self, s: i64, key: i64) -> Result<bool> {
+        Ok(self.state.leases.remove(&(s, key)).is_some())
     }
 
     fn insert_embedding(&mut self, row: &EmbeddingRow) -> Result<()> {

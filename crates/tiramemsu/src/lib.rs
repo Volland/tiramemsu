@@ -118,6 +118,7 @@ pub use tm_core::{
     SkippedBookkeeping, TagBefore, UndoMergeReport,
 };
 pub use tm_core::{DiffOptions, RevertOptions, RevertReport, TxRef};
+pub use tm_core::{Lease, LeaseClaim};
 pub use view::View;
 #[cfg(feature = "exec")]
 pub use view::{PathArgs, PathReport};

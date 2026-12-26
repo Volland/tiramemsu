@@ -213,6 +213,32 @@ pub fn values(
         .collect())
 }
 
+/// The lease on `(s, key)` live at caller instant `at`: only in a now view.
+pub fn lease(
+    store: &dyn ReadStore,
+    spec: &ViewSpec,
+    s: ObjectId,
+    key: ObjectId,
+    at: i64,
+) -> Result<Option<tm_core::lease::Lease>> {
+    if spec.tx != TxSel::Now {
+        return Ok(None);
+    }
+    tm_core::lease::live(store, s, key, at)
+}
+
+/// Every lease live at caller instant `at`; empty outside a now view.
+pub fn leases(
+    store: &dyn ReadStore,
+    spec: &ViewSpec,
+    at: i64,
+) -> Result<Vec<(ObjectId, ObjectId, tm_core::lease::Lease)>> {
+    if spec.tx != TxSel::Now {
+        return Ok(Vec::new());
+    }
+    tm_core::lease::live_all(store, at)
+}
+
 /// Every event with `t > since`, ordered by time, asserts before retracts, then eid.
 pub fn events_since(store: &dyn ReadStore, since: u64) -> Result<Vec<Event>> {
     let since = since as i64;

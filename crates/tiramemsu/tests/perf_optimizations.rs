@@ -968,6 +968,12 @@ fn native_count_query_performs_zero_dictionary_lookups() {
         fn volatile_all(&self) -> tm_core::Result<Vec<(i64, i64, VolatileRow)>> {
             self.inner.volatile_all()
         }
+        fn lease(&self, s: i64, key: i64) -> tm_core::Result<Option<tm_core::store::LeaseRow>> {
+            self.inner.lease(s, key)
+        }
+        fn lease_all(&self) -> tm_core::Result<Vec<(i64, i64, tm_core::store::LeaseRow)>> {
+            self.inner.lease_all()
+        }
         fn has_volatile_any(&self) -> tm_core::Result<bool> {
             self.inner.has_volatile_any()
         }

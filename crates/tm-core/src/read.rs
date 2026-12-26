@@ -127,6 +127,36 @@ pub fn values(
         .collect())
 }
 
+/// The lease on `(s, key)` live at caller instant `at`: only in a now view, like a
+/// volatile value, since leases have no history.
+// @lat: [[storage#Leases]]
+// @tg: implements:: [[openspec:volatile-state#Leases are not statements]] {note: "now view only"}
+pub fn lease(
+    exec: &mut dyn Executor,
+    spec: &ViewSpec,
+    s: ObjectId,
+    key: ObjectId,
+    at: i64,
+) -> Result<Option<crate::lease::Lease>> {
+    if spec.tx != TxSel::Now {
+        return Ok(None);
+    }
+    crate::lease::live(&crate::sqlstore::SqlStore::new(exec), s, key, at)
+}
+
+/// Every lease live at caller instant `at` as `(subject, key, lease)`; empty outside a
+/// now view.
+pub fn leases(
+    exec: &mut dyn Executor,
+    spec: &ViewSpec,
+    at: i64,
+) -> Result<Vec<(ObjectId, ObjectId, crate::lease::Lease)>> {
+    if spec.tx != TxSel::Now {
+        return Ok(Vec::new());
+    }
+    crate::lease::live_all(&crate::sqlstore::SqlStore::new(exec), at)
+}
+
 /// Every event with `t > since`, ordered by time, asserts before retracts, then eid.
 // @lat: [[time-model#Event Log]]
 pub fn events_since(exec: &mut dyn Executor, since: u64) -> Result<Vec<Event>> {

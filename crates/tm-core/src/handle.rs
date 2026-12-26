@@ -164,6 +164,17 @@ pub trait TxOps {
     fn set_prefix(&mut self, name: &str, iri: &str) -> Result<()>;
     fn set_volatile(&mut self, s: Obj, key: Obj, value: Obj) -> Result<()>;
     fn clear_volatile(&mut self, s: Obj, key: Obj) -> Result<()>;
+    fn claim_lease(
+        &mut self,
+        s: Obj,
+        key: Obj,
+        holder: Obj,
+        at: i64,
+        until: i64,
+    ) -> Result<crate::lease::LeaseClaim>;
+    fn release_lease(&mut self, s: Obj, key: Obj, holder: Obj) -> Result<bool>;
+    fn lease(&mut self, s: Obj, key: Obj, at: i64) -> Result<Option<crate::lease::Lease>>;
+    fn prune_leases(&mut self, at: i64) -> Result<usize>;
     fn erase_subject(&mut self, subject: Obj) -> Result<bool>;
     fn seal_for(&mut self, s: Obj, p: Obj, value: &Value) -> Result<ObjectId>;
     fn merge(&mut self, cs: &crate::merge::ChangeSet, opts: &crate::merge::MergeOptions) -> Result<crate::merge::MergeReport>;
@@ -437,6 +448,35 @@ macro_rules! forward_tx_ops {
             key: $crate::handle::__Obj,
         ) -> $crate::handle::__Result<()> {
             Self::clear_volatile(self, s, key)
+        }
+        fn claim_lease(
+            &mut self,
+            s: $crate::handle::__Obj,
+            key: $crate::handle::__Obj,
+            holder: $crate::handle::__Obj,
+            at: i64,
+            until: i64,
+        ) -> $crate::handle::__Result<$crate::lease::LeaseClaim> {
+            Self::claim_lease(self, s, key, holder, at, until)
+        }
+        fn release_lease(
+            &mut self,
+            s: $crate::handle::__Obj,
+            key: $crate::handle::__Obj,
+            holder: $crate::handle::__Obj,
+        ) -> $crate::handle::__Result<bool> {
+            Self::release_lease(self, s, key, holder)
+        }
+        fn lease(
+            &mut self,
+            s: $crate::handle::__Obj,
+            key: $crate::handle::__Obj,
+            at: i64,
+        ) -> $crate::handle::__Result<Option<$crate::lease::Lease>> {
+            Self::lease(self, s, key, at)
+        }
+        fn prune_leases(&mut self, at: i64) -> $crate::handle::__Result<usize> {
+            Self::prune_leases(self, at)
         }
         fn import_bundle(
             &mut self,
@@ -820,6 +860,49 @@ impl<'a> TxHandle<'a> {
     /// Removes a volatile value.
     pub fn clear_volatile(&mut self, s: impl IntoObj, key: impl IntoObj) -> Result<()> {
         self.ops.clear_volatile(s.into_obj(), key.into_obj())
+    }
+
+    /// Claims the lease on `(s, key)` for `holder` at caller instant `at` until
+    /// `until` (exclusive): granted unless another holder's lease is live at `at`; a
+    /// claim by the current holder renews it. Instants are the caller's: tiramemsu
+    /// never reads a clock to judge a lease.
+    pub fn claim_lease(
+        &mut self,
+        s: impl IntoObj,
+        key: impl IntoObj,
+        holder: impl IntoObj,
+        at: i64,
+        until: i64,
+    ) -> Result<crate::lease::LeaseClaim> {
+        self.ops
+            .claim_lease(s.into_obj(), key.into_obj(), holder.into_obj(), at, until)
+    }
+
+    /// Releases `holder`'s lease on `(s, key)`, live or expired; false when there is
+    /// none or another holder has it.
+    pub fn release_lease(
+        &mut self,
+        s: impl IntoObj,
+        key: impl IntoObj,
+        holder: impl IntoObj,
+    ) -> Result<bool> {
+        self.ops
+            .release_lease(s.into_obj(), key.into_obj(), holder.into_obj())
+    }
+
+    /// The lease on `(s, key)` live at caller instant `at`, as this transaction sees it.
+    pub fn lease(
+        &mut self,
+        s: impl IntoObj,
+        key: impl IntoObj,
+        at: i64,
+    ) -> Result<Option<crate::lease::Lease>> {
+        self.ops.lease(s.into_obj(), key.into_obj(), at)
+    }
+
+    /// Deletes every lease not live at caller instant `at`; returns how many.
+    pub fn prune_leases(&mut self, at: i64) -> Result<usize> {
+        self.ops.prune_leases(at)
     }
 
     /// Imports a fact bundle.

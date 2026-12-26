@@ -35,3 +35,9 @@ The OpenSpec change of 2026-10-31 that made ELPI goals callable from SPARQL and 
 
 Goal calls of both languages share one path: `GoalLanguage` on the IR leaf and plan node, and `GoalProviders` in `tm-exec`. Archived in `openspec/changes/archive/2026-10-31-add-elpi-query-calls/`.
 
+## Add Volatile Leases
+
+The OpenSpec change of 2026-12-26 that added leases: exclusive, expiring claims on `(s, key)` judged at the caller's instant, in a `lease` table beside the volatile table.
+
+It was asked for by Credenza as prerequisite P11 (open-on-demand owner files and mailbox consumers). It moved SQLite to format 10 and redb to layout 5 together, because both share one logical format number. [[storage#Leases]] describes the result. The bindings, CLI and query languages do not expose leases yet.
+

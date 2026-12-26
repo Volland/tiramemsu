@@ -16,6 +16,7 @@ mod seal;
 mod ops;
 mod schema;
 mod supersede;
+mod lease;
 mod volatile;
 
 use std::collections::{HashMap, HashSet};

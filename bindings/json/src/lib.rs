@@ -130,6 +130,7 @@ pub fn error_code(e: &Error) -> &'static str {
         Error::SignatureRequired => "SignatureRequired",
         Error::InvalidTerm { .. } => "InvalidTerm",
         Error::InvalidInterval { .. } => "InvalidInterval",
+        Error::InvalidLease { .. } => "InvalidLease",
         Error::NotUniquePredicate(_) => "NotUniquePredicate",
         Error::IdSpaceExhausted { .. } => "IdSpaceExhausted",
         Error::Reentrant => "Reentrant",

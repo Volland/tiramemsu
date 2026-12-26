@@ -14,6 +14,7 @@ pub mod event;
 pub mod exec;
 pub mod handle;
 pub mod id;
+pub mod lease;
 pub mod lineage;
 pub mod mapping;
 pub mod merge_back;
@@ -49,6 +50,7 @@ pub use exec::{
 };
 pub use handle::{IntoObj, Obj, TxHandle, TxOps};
 pub use id::{Eid, ObjectId, Tag, TxId};
+pub use lease::{Lease, LeaseClaim};
 pub use lineage::{
     LineageRow, MapKind, MergeMapRow, MergeSourceOp, MergeSourceRow, RebaseMapRow, Role,
 };

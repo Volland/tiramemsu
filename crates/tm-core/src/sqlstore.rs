@@ -15,8 +15,8 @@ use crate::lineage::{
 };
 use crate::report::RetKind;
 use crate::store::{
-    EmbeddingRow, Pattern, ReadStore, RowIter, Scope, StmtRow, TermRow, TextDoc, VolatileRow,
-    WriteStore,
+    EmbeddingRow, LeaseRow, Pattern, ReadStore, RowIter, Scope, StmtRow, TermRow, TextDoc,
+    VolatileRow, WriteStore,
 };
 use crate::term::TermKey;
 
@@ -301,6 +301,42 @@ impl ReadStore for SqlStore<'_> {
                     VolatileRow {
                         value: i(2),
                         updated_at: i(3),
+                    },
+                )
+            })
+            .collect())
+    }
+
+    fn lease(&self, s: i64, key: i64) -> Result<Option<LeaseRow>> {
+        Ok(self
+            .rows(
+                "SELECT holder, claimed_at, expires_at FROM lease WHERE s = ?1 AND key = ?2",
+                &[SqlValue::Integer(s), SqlValue::Integer(key)],
+            )?
+            .first()
+            .map(|r| LeaseRow {
+                holder: r[0].as_i64().unwrap_or(0),
+                claimed_at: r[1].as_i64().unwrap_or(0),
+                expires_at: r[2].as_i64().unwrap_or(0),
+            }))
+    }
+
+    fn lease_all(&self) -> Result<Vec<(i64, i64, LeaseRow)>> {
+        Ok(self
+            .rows(
+                "SELECT s, key, holder, claimed_at, expires_at FROM lease ORDER BY s, key",
+                &[],
+            )?
+            .iter()
+            .map(|r| {
+                let i = |k: usize| r[k].as_i64().unwrap_or(0);
+                (
+                    i(0),
+                    i(1),
+                    LeaseRow {
+                        holder: i(2),
+                        claimed_at: i(3),
+                        expires_at: i(4),
                     },
                 )
             })
@@ -738,6 +774,29 @@ impl WriteStore for SqlStore<'_> {
     fn delete_volatile(&mut self, s: i64, key: i64) -> Result<bool> {
         Ok(self.execute(
             "DELETE FROM volatile WHERE s = ?1 AND key = ?2",
+            &[SqlValue::Integer(s), SqlValue::Integer(key)],
+        )? > 0)
+    }
+
+    fn put_lease(&mut self, s: i64, key: i64, row: LeaseRow) -> Result<()> {
+        self.execute(
+            "INSERT INTO lease(s, key, holder, claimed_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT(s, key) DO UPDATE SET holder = excluded.holder, \
+             claimed_at = excluded.claimed_at, expires_at = excluded.expires_at",
+            &[
+                SqlValue::Integer(s),
+                SqlValue::Integer(key),
+                SqlValue::Integer(row.holder),
+                SqlValue::Integer(row.claimed_at),
+                SqlValue::Integer(row.expires_at),
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn delete_lease(&mut self, s: i64, key: i64) -> Result<bool> {
+        Ok(self.execute(
+            "DELETE FROM lease WHERE s = ?1 AND key = ?2",
             &[SqlValue::Integer(s), SqlValue::Integer(key)],
         )? > 0)
     }

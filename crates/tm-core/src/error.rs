@@ -286,6 +286,14 @@ pub enum Error {
         /// Requested end.
         v_to: i64,
     },
+    /// A lease claimed with an expiry not after its claim instant (`until <= at`).
+    #[error("invalid lease: expires at {until}, not after its claim at {at}")]
+    InvalidLease {
+        /// The claim's instant.
+        at: i64,
+        /// The requested expiry.
+        until: i64,
+    },
     /// `upsert` on a predicate without `sys:unique true`.
     #[error("predicate {0} is not unique")]
     NotUniquePredicate(ObjectId),

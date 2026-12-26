@@ -78,6 +78,9 @@ pub fn copy(src: &dyn ReadStore, dst: &mut dyn WriteStore) -> Result<CopyReport>
     for (s, k, v) in src.volatile_all()? {
         dst.put_volatile(s, k, v)?;
     }
+    for (s, k, l) in src.lease_all()? {
+        dst.put_lease(s, k, l)?;
+    }
     for e in src.embeddings_all()? {
         dst.insert_embedding(&e)?;
     }

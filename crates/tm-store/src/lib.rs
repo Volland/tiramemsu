@@ -17,6 +17,6 @@ pub mod text;
 pub use engine::{Engine, EngineOptions, IntoObject, PredicateSchema, Tx};
 pub use read::View;
 pub use store::{
-    Backend, EmbeddingRow, Pattern, ReadStore, RowIter, Scope, StmtRow, TermRow, TextDoc,
+    Backend, EmbeddingRow, LeaseRow, Pattern, ReadStore, RowIter, Scope, StmtRow, TermRow, TextDoc,
     VolatileRow, WriteStore, WriteTxn,
 };
