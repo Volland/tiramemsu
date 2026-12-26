@@ -2009,8 +2009,14 @@ fn a_duplicate_in_the_child_is_one_statement_in_the_parent() {
     let (_, child) = forked(&parent, d.path(), "c.db", Some("dup"));
     // supersede (s1 p2 3) into a value the child's (s1 p2 0) already has
     apply_ops(&child, &[Op::Supersede(1, 0)]);
-    assert_eq!(live_user_content(&child).len(), 2, "the child holds the content twice");
-    parent.merge_back(&child, &MergeBackOptions::default()).unwrap();
+    assert_eq!(
+        live_user_content(&child).len(),
+        2,
+        "the child holds the content twice"
+    );
+    parent
+        .merge_back(&child, &MergeBackOptions::default())
+        .unwrap();
     assert_eq!(live_user_content(&parent).len(), 1);
 }
 

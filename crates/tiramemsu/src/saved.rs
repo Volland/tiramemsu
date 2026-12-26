@@ -25,8 +25,8 @@ use crate::budget::QueryBudget;
 use crate::cypher::CypherTrace;
 use crate::db::Db;
 use crate::view::View;
-use tm_core::mapping::{read_settings, Settings};
 use std::collections::HashMap;
+use tm_core::mapping::{read_settings, Settings};
 
 /// The layout version of a `saved_answer` row this build writes and reads.
 pub const SAVED_ANSWER_LAYOUT: i64 = 1;
@@ -697,9 +697,7 @@ impl Analysis {
             None => self.var_pred = true,
         }
         match &t.o {
-            TermOrVar::Const(_) | TermOrVar::Id(_) | TermOrVar::Param(_) => {
-                self.const_obj.push(p)
-            }
+            TermOrVar::Const(_) | TermOrVar::Id(_) | TermOrVar::Param(_) => self.const_obj.push(p),
             TermOrVar::Var(v) => self.obj_vars.push((p, v.clone())),
         }
     }
@@ -944,7 +942,11 @@ fn sealed_cells(view: &View<'_>, sol: &Solutions) -> Result<HashMap<(usize, usiz
 
 /// Replaces the `{"sealed": id}` cells of a SPARQL result with the term they name
 /// now: the value, or `sys:Erased` once its key is destroyed.
-fn resolve_sealed(e: &mut dyn Executor, keys: &tm_core::seal::SealKeys, a: &mut SavedAnswer) -> Result<()> {
+fn resolve_sealed(
+    e: &mut dyn Executor,
+    keys: &tm_core::seal::SealKeys,
+    a: &mut SavedAnswer,
+) -> Result<()> {
     let Some(rows) = a.result.get_mut("rows").and_then(J::as_array_mut) else {
         return Ok(());
     };
@@ -952,7 +954,10 @@ fn resolve_sealed(e: &mut dyn Executor, keys: &tm_core::seal::SealKeys, a: &mut 
         let Some(id) = cell.get("sealed").and_then(J::as_i64) else {
             continue;
         };
-        let lex = e.first_row("SELECT lex FROM term WHERE id = ?1", &[SqlValue::Integer(id >> 4)])?;
+        let lex = e.first_row(
+            "SELECT lex FROM term WHERE id = ?1",
+            &[SqlValue::Integer(id >> 4)],
+        )?;
         let v = match lex {
             Some(r) => keys.unseal(&mut tm_core::seal::SqlKeys(e), text_col(&r, 0)?)?,
             None => Value::Erased,
@@ -1594,25 +1599,28 @@ impl Db {
         let settings = (old.vocab.clone(), old.prefixes.clone());
         let now = self.now_ms();
         match self.eval_saved(&old.query, &settings, budget) {
-            Ok((ev, head)) => self.derived_write(|e| {
-                let cur = load(e, name)?.ok_or_else(|| not_found(name))?;
-                if cur.query != old.query || (cur.vocab.clone(), cur.prefixes.clone()) != settings {
-                    // saved anew while this refresh ran: the new record wins
-                    return Ok(cur);
-                }
-                store_evaluation(
-                    e,
-                    name,
-                    &cur.query,
-                    &settings,
-                    &ev,
-                    head,
-                    now,
-                    cur.revision + 1,
-                )?;
-                load(e, name)?.ok_or_else(|| not_found(name))
-            })
-            .and_then(|a| self.unsealed(a)),
+            Ok((ev, head)) => self
+                .derived_write(|e| {
+                    let cur = load(e, name)?.ok_or_else(|| not_found(name))?;
+                    if cur.query != old.query
+                        || (cur.vocab.clone(), cur.prefixes.clone()) != settings
+                    {
+                        // saved anew while this refresh ran: the new record wins
+                        return Ok(cur);
+                    }
+                    store_evaluation(
+                        e,
+                        name,
+                        &cur.query,
+                        &settings,
+                        &ev,
+                        head,
+                        now,
+                        cur.revision + 1,
+                    )?;
+                    load(e, name)?.ok_or_else(|| not_found(name))
+                })
+                .and_then(|a| self.unsealed(a)),
             Err(err) => {
                 let message = err.to_string();
                 self.derived_write(|e| {

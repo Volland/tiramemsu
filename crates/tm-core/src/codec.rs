@@ -233,7 +233,9 @@ fn parse_canonical_n(s: &str) -> Option<u64> {
 /// A canonical decimal origin number: 1 to 4095, no leading zero.
 fn parse_canonical_origin(s: &str) -> Option<u16> {
     let n = parse_canonical_n(s)?;
-    u16::try_from(n).ok().filter(|n| *n <= crate::sync::MAX_ORIGIN)
+    u16::try_from(n)
+        .ok()
+        .filter(|n| *n <= crate::sync::MAX_ORIGIN)
 }
 
 /// The payload of `<n>` or `<origin>.<n>`: the bare form is the payload as written;

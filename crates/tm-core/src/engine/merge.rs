@@ -9,8 +9,8 @@ use crate::exec::SqlValue;
 use crate::id::{Eid, ObjectId};
 use crate::merge::{ChangeSet, KnownRow, MergeHost, MergeOptions, MergeReport};
 use crate::report::{RetKind, Valid};
-use crate::store::{ReadStore, WriteStore};
 use crate::sqlstore::SqlStore;
+use crate::store::{ReadStore, WriteStore};
 use crate::sync::{OriginRange, OriginRow};
 use crate::value::Value;
 
@@ -112,13 +112,26 @@ impl MergeHost for Tx<'_> {
     /// Inserts a merged statement under its canonical eid: positions are checked
     /// (foreign origins must be registered), nothing else, because cardinality and
     /// uniqueness do not apply across origins.
-    fn insert_canonical(&mut self, eid: Eid, s: ObjectId, p: ObjectId, o: ObjectId, valid: Valid) -> Result<()> {
+    fn insert_canonical(
+        &mut self,
+        eid: Eid,
+        s: ObjectId,
+        p: ObjectId,
+        o: ObjectId,
+        valid: Valid,
+    ) -> Result<()> {
         self.check_positions(s, p, o)?;
         valid.check()?;
         self.insert_row(eid, s, p, o, valid)
     }
 
-    fn insert_merged_from(&mut self, eid: Eid, origin: u16, origin_t: i64, instant: i64) -> Result<()> {
+    fn insert_merged_from(
+        &mut self,
+        eid: Eid,
+        origin: u16,
+        origin_t: i64,
+        instant: i64,
+    ) -> Result<()> {
         SqlStore::new(self.exec).insert_merged_from(eid.oid().raw(), origin, origin_t, instant)
     }
 

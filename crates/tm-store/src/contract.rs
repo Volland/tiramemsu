@@ -181,9 +181,21 @@ pub fn peer_sync_rows_round_trip(b: &dyn Backend) {
     })
     .unwrap();
     let ranges = [
-        OriginRange { kind: IdKind::Node, hi: 4, origin: 1 },
-        OriginRange { kind: IdKind::Stmt, hi: 40, origin: 1 },
-        OriginRange { kind: IdKind::Stmt, hi: 10, origin: 3 },
+        OriginRange {
+            kind: IdKind::Node,
+            hi: 4,
+            origin: 1,
+        },
+        OriginRange {
+            kind: IdKind::Stmt,
+            hi: 40,
+            origin: 1,
+        },
+        OriginRange {
+            kind: IdKind::Stmt,
+            hi: 10,
+            origin: 3,
+        },
     ];
     for r in &ranges {
         w.insert_origin_range(r).unwrap();
@@ -202,7 +214,9 @@ pub fn peer_sync_rows_round_trip(b: &dyn Backend) {
     assert_eq!(origins[1].registered_t, 7);
     let got = r.origin_ranges().unwrap();
     assert_eq!(got.len(), 3);
-    assert!(got.iter().any(|x| x.kind == IdKind::Stmt && x.hi == 10 && x.origin == 3));
+    assert!(got
+        .iter()
+        .any(|x| x.kind == IdKind::Stmt && x.hi == 10 && x.origin == 3));
     assert_eq!(r.merged_from_all().unwrap(), vec![(5, 2, 41, 1_000)]);
     assert_eq!(r.merged_from_rows(5).unwrap(), vec![(2, 41, 1_000)]);
     assert!(r.merged_from_rows(6).unwrap().is_empty());
@@ -233,11 +247,23 @@ pub fn seal_keys_round_trip(b: &dyn Backend) {
     let k = r.seal_key_row(7, 1).unwrap().unwrap();
     assert!(k.destroyed && k.key.is_none(), "the bytes are gone");
     let k2 = r.seal_key_row(7, 2).unwrap().unwrap();
-    assert_eq!((k2.destroyed, k2.provider_ref.as_deref()), (false, Some("ref-2")));
-    assert_eq!(r.seal_key_row(8, 1).unwrap().unwrap().key, Some(vec![1u8; 64]));
+    assert_eq!(
+        (k2.destroyed, k2.provider_ref.as_deref()),
+        (false, Some("ref-2"))
+    );
+    assert_eq!(
+        r.seal_key_row(8, 1).unwrap().unwrap().key,
+        Some(vec![1u8; 64])
+    );
     assert_eq!(r.seal_key_latest(7).unwrap(), Some((2, false)));
-    assert_eq!(r.seal_key_live(7).unwrap(), Some((2, Some("ref-2".to_string()))));
-    assert_eq!(r.seal_key_generations(7).unwrap(), vec![(1, 3, Some(6)), (2, 5, None)]);
+    assert_eq!(
+        r.seal_key_live(7).unwrap(),
+        Some((2, Some("ref-2".to_string())))
+    );
+    assert_eq!(
+        r.seal_key_generations(7).unwrap(),
+        vec![(1, 3, Some(6)), (2, 5, None)]
+    );
     assert_eq!(r.seal_key_latest(9).unwrap(), None);
     // the key manager reads them through the read-only adapter
     let mut keys = tm_core::seal::ReadKeys(&*r);

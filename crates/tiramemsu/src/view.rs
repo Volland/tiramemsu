@@ -227,7 +227,9 @@ impl<'a> View<'a> {
     // @tg: implements:: [[openspec:memory-merge#Cross-origin cardinality as read policies]]
     pub fn with_origin_precedence(self, order: &[u16]) -> Result<View<'a>> {
         if order.len() > tm_core::sync::MAX_PRECEDENCE
-            || order.iter().any(|o| *o == 0 || *o > tm_core::sync::MAX_ORIGIN)
+            || order
+                .iter()
+                .any(|o| *o == 0 || *o > tm_core::sync::MAX_ORIGIN)
         {
             return Err(Error::InvalidArgument(
                 "origin precedence takes up to 8 origin numbers from 1 to 4095".to_string(),

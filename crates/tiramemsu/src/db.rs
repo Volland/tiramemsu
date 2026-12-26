@@ -38,6 +38,10 @@ impl Engine {
     fn install(&self, _: &mut dyn Executor) -> Result<()> {
         match *self {}
     }
+
+    fn seal_keys(&self) -> &Arc<tm_core::seal::SealKeys> {
+        match *self {}
+    }
 }
 
 /// What a database file holds ([`Db::summary`]).
@@ -979,10 +983,7 @@ impl Db {
 
     /// The context of this file, even when it is not a peer.
     pub(crate) fn origin_context_any(&self) -> Arc<tm_core::sync::OriginContext> {
-        self.sync_ctx
-            .read()
-            .map(|c| c.clone())
-            .unwrap_or_default()
+        self.sync_ctx.read().map(|c| c.clone()).unwrap_or_default()
     }
 
     /// Reloads the origin context after the registry changed.

@@ -105,7 +105,13 @@ pub fn copy(src: &dyn ReadStore, dst: &mut dyn WriteStore) -> Result<CopyReport>
     // crypto-shredding: the keys travel as stored, so sealed values stay readable
     // and an erased subject stays erased
     for k in src.seal_keys_all()? {
-        dst.insert_seal_key(k.subject, k.generation, k.key.as_deref(), k.provider_ref.as_deref(), k.created_t)?;
+        dst.insert_seal_key(
+            k.subject,
+            k.generation,
+            k.key.as_deref(),
+            k.provider_ref.as_deref(),
+            k.created_t,
+        )?;
         if let Some(t) = k.destroyed_t {
             dst.destroy_seal_key(k.subject, k.generation, t)?;
         }

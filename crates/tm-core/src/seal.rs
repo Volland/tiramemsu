@@ -202,7 +202,12 @@ impl KeyRows for SqlKeys<'_> {
              AND destroyed_t IS NULL",
             &[SqlValue::Integer(subject)],
         )?;
-        Ok(r.map(|r| (r[0].as_i64().unwrap_or(1), r[1].as_str().map(str::to_string))))
+        Ok(r.map(|r| {
+            (
+                r[0].as_i64().unwrap_or(1),
+                r[1].as_str().map(str::to_string),
+            )
+        }))
     }
 
     fn insert(
@@ -265,7 +270,8 @@ impl KeyRows for StoreKeys<'_> {
         provider_ref: Option<&str>,
         created_t: i64,
     ) -> Result<()> {
-        self.0.insert_seal_key(subject, generation, key, provider_ref, created_t)
+        self.0
+            .insert_seal_key(subject, generation, key, provider_ref, created_t)
     }
     fn destroy(&mut self, subject: i64, generation: i64, t: i64) -> Result<()> {
         self.0.destroy_seal_key(subject, generation, t)
@@ -289,19 +295,24 @@ impl KeyRows for ReadKeys<'_> {
         self.0.seal_key_live(subject)
     }
     fn insert(&mut self, _: i64, _: i64, _: Option<&[u8]>, _: Option<&str>, _: i64) -> Result<()> {
-        Err(Error::unsupported("creating a sealing key in a read-only snapshot"))
+        Err(Error::unsupported(
+            "creating a sealing key in a read-only snapshot",
+        ))
     }
     fn destroy(&mut self, _: i64, _: i64, _: i64) -> Result<()> {
-        Err(Error::unsupported("destroying a sealing key in a read-only snapshot"))
+        Err(Error::unsupported(
+            "destroying a sealing key in a read-only snapshot",
+        ))
     }
     fn random_key(&mut self) -> Result<Vec<u8>> {
-        Err(Error::unsupported("creating a sealing key in a read-only snapshot"))
+        Err(Error::unsupported(
+            "creating a sealing key in a read-only snapshot",
+        ))
     }
 }
 
 /// A key row of `seal_key` as the manager reads it.
 type Row = KeyRow;
-
 
 impl SealKeys {
     /// A key manager with no key-encryption key and no provider: keys live raw in
@@ -386,10 +397,12 @@ impl SealKeys {
                 return Ok(KeyState::Live(k.clone()));
             }
         }
-        let row = rows.row(subject, generation)?.ok_or_else(|| Error::InvalidTerm {
-            position: Position::Value,
-            reason: format!("no sealing key for subject {subject} generation {generation}"),
-        })?;
+        let row = rows
+            .row(subject, generation)?
+            .ok_or_else(|| Error::InvalidTerm {
+                position: Position::Value,
+                reason: format!("no sealing key for subject {subject} generation {generation}"),
+            })?;
         if row.destroyed {
             self.state().destroyed.insert((subject, generation));
             return Ok(KeyState::Destroyed);
@@ -405,10 +418,9 @@ impl SealKeys {
 
     fn load(&self, row: &Row) -> Result<Key> {
         if let Some(r) = &row.provider_ref {
-            let p = self
-                .provider
-                .as_ref()
-                .ok_or_else(|| unavailable("the key is held by a key provider and none was given"))?;
+            let p = self.provider.as_ref().ok_or_else(|| {
+                unavailable("the key is held by a key provider and none was given")
+            })?;
             return Key::new(p.fetch(r)?);
         }
         let stored = row
@@ -555,7 +567,11 @@ impl SealKeys {
         match self.key(rows, parsed.subject, parsed.generation)? {
             KeyState::Destroyed => Ok(Value::Erased),
             KeyState::Live(key) => {
-                let plain = decrypt(key.bytes(), ObjectId::from_raw(parsed.predicate), &parsed.ct)?;
+                let plain = decrypt(
+                    key.bytes(),
+                    ObjectId::from_raw(parsed.predicate),
+                    &parsed.ct,
+                )?;
                 value_from_bytes(&plain.0)
             }
         }
@@ -591,7 +607,11 @@ pub fn parse_lex(lex: &str) -> Result<SealedLex> {
     };
     let (head, body) = lex.split_once(':').ok_or_else(bad)?;
     let mut it = head.split('.');
-    let mut next = || it.next().and_then(|x| x.parse::<i64>().ok()).ok_or_else(bad);
+    let mut next = || {
+        it.next()
+            .and_then(|x| x.parse::<i64>().ok())
+            .ok_or_else(bad)
+    };
     let (subject, generation, predicate) = (next()?, next()?, next()?);
     Ok(SealedLex {
         subject,
@@ -605,7 +625,12 @@ pub fn parse_lex(lex: &str) -> Result<SealedLex> {
 pub fn is_sealable(v: &Value) -> bool {
     !matches!(
         v,
-        Value::Iri(_) | Value::Node(_) | Value::BNode(_) | Value::Stmt(_) | Value::Tx(_) | Value::Erased
+        Value::Iri(_)
+            | Value::Node(_)
+            | Value::BNode(_)
+            | Value::Stmt(_)
+            | Value::Tx(_)
+            | Value::Erased
     )
 }
 
@@ -704,7 +729,9 @@ impl<'a> Reader<'a> {
         Ok(a)
     }
     fn i64(&mut self) -> Result<i64> {
-        Ok(i64::from_le_bytes(self.take(8)?.try_into().map_err(|_| corrupt())?))
+        Ok(i64::from_le_bytes(
+            self.take(8)?.try_into().map_err(|_| corrupt())?,
+        ))
     }
     fn string(&mut self) -> Result<String> {
         let n = u32::from_le_bytes(self.take(4)?.try_into().map_err(|_| corrupt())?) as usize;
@@ -729,7 +756,9 @@ fn value_from_bytes(b: &[u8]) -> Result<Value> {
             let ms = r.i64()?;
             let tz = match r.take(1)?[0] {
                 0 => None,
-                _ => Some(i16::from_le_bytes(r.take(2)?.try_into().map_err(|_| corrupt())?)),
+                _ => Some(i16::from_le_bytes(
+                    r.take(2)?.try_into().map_err(|_| corrupt())?,
+                )),
             };
             Value::DateTime { ms, tz }
         }
@@ -846,8 +875,16 @@ fn base64_encode(b: &[u8]) -> String {
             | *c.get(2).unwrap_or(&0) as u32;
         out.push(B64[(n >> 18) as usize & 63] as char);
         out.push(B64[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 { B64[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if c.len() > 2 { B64[n as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 1 {
+            B64[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if c.len() > 2 {
+            B64[n as usize & 63] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -898,12 +935,21 @@ mod tests {
         for v in [
             Value::Int(-5),
             Value::Bool(true),
-            Value::DateTime { ms: 1_700_000_000_000, tz: Some(120) },
+            Value::DateTime {
+                ms: 1_700_000_000_000,
+                tz: Some(120),
+            },
             Value::DateTime { ms: 0, tz: None },
             Value::Date(-3),
             Value::str("a@x.org"),
-            Value::LangStr { lex: "hej".into(), lang: "sv".into() },
-            Value::Typed { lex: "9".repeat(30), datatype: "http://www.w3.org/2001/XMLSchema#integer".into() },
+            Value::LangStr {
+                lex: "hej".into(),
+                lang: "sv".into(),
+            },
+            Value::Typed {
+                lex: "9".repeat(30),
+                datatype: "http://www.w3.org/2001/XMLSchema#integer".into(),
+            },
             Value::Double(2.5),
             Value::Decimal("1.50".into()),
         ] {

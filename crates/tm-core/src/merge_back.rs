@@ -1116,7 +1116,15 @@ pub fn replay_into_target(
         // a child that only erased still has erasures to report or carry over
         let mut effects = Vec::new();
         erasure_step(
-            tx, child, ctx, opts, target, &node_map, &bnode_map, &mut report, &mut effects,
+            tx,
+            child,
+            ctx,
+            opts,
+            target,
+            &node_map,
+            &bnode_map,
+            &mut report,
+            &mut effects,
         )?;
         report.digest = compute_digest(&report, opts, &effects);
         if let Some(expected) = opts.expect.as_deref() {

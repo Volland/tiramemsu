@@ -247,9 +247,11 @@ pub fn inspect(
         let id = eid.oid();
         match id.origin() {
             Some(o) if o != 0 => o,
-            _ => origins
-                .canonical(crate::sync::IdKind::Stmt, id.counter().unwrap_or(0))
-                .0,
+            _ => {
+                origins
+                    .canonical(crate::sync::IdKind::Stmt, id.counter().unwrap_or(0))
+                    .0
+            }
         }
     };
     let source_layer = match q.source {

@@ -612,7 +612,13 @@ pub trait WriteStore: ReadStore {
     }
 
     /// Records where a merged statement came from.
-    fn insert_merged_from(&mut self, eid: i64, origin: u16, origin_t: i64, instant: i64) -> Result<()> {
+    fn insert_merged_from(
+        &mut self,
+        eid: i64,
+        origin: u16,
+        origin_t: i64,
+        instant: i64,
+    ) -> Result<()> {
         let _ = (eid, origin, origin_t, instant);
         Ok(())
     }

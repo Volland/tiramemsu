@@ -2303,7 +2303,7 @@ class Database:
         """Sign *bundle* with a 32-byte Ed25519 seed (*secret_key*, base64url) at *signed_at*
         (epoch ms). The key never enters the database."""
         args = {"bundle": bundle, "secretKey": secret_key, "signedAt": signed_at}
-        return json.loads(_call(self._native, "signBundle", json.dumps(args)))
+        return dict(json.loads(_call(self._native, "signBundle", json.dumps(args))))
 
     def verify_bundle(
         self,
@@ -2316,7 +2316,7 @@ class Database:
         args: Dict[str, Any] = {"signed": signed}
         if trusted_keys:
             args["trustedKeys"] = trusted_keys
-        return json.loads(_call(self._native, "verifyBundle", json.dumps(args)))
+        return dict(json.loads(_call(self._native, "verifyBundle", json.dumps(args))))
 
     def preview_signed_bundle(
         self,
@@ -2332,7 +2332,7 @@ class Database:
             args["trustedKeys"] = trusted_keys
         if require_signature:
             args["requireSignature"] = True
-        return json.loads(_call(self._native, "previewBundle", json.dumps(args)))
+        return dict(json.loads(_call(self._native, "previewBundle", json.dumps(args))))
 
     def reason(self, rules: Optional[str] = None, **kwargs: Any) -> Dict[str, Any]:
         """:meth:`View.reason` on the live database (:meth:`now`)."""

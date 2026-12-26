@@ -52,31 +52,20 @@ mod n3_materialize;
 mod pool;
 mod rebase;
 mod review;
+#[cfg(all(feature = "sparql", feature = "cypher"))]
+mod saved;
 mod sealing;
 #[cfg(feature = "signing")]
 mod signing;
-mod sync;
-#[cfg(all(feature = "sparql", feature = "cypher"))]
-mod saved;
 #[cfg(feature = "sparql")]
 mod sparql;
+mod sync;
 mod view;
 
 pub use backend::{Backend, Durability};
-pub use changeset::{ChangeSetFormat, CHANGESET_FORMAT};
-pub use sealing::SealKeyInfo;
-#[cfg(feature = "signing")]
-pub use signing::{SignedBundle, SignedImport, TrustPolicy, SIGNED_BUNDLE_FORMAT};
-#[cfg(feature = "signing")]
-pub use ed25519_dalek::{SigningKey, VerifyingKey};
-pub use sync::{MergePreview, PeerAssignment, SyncPeer};
-pub use tm_core::merge::{
-    CTerm, CanonId, ChangeRetraction, ChangeSet, ChangeStatement, ExportFilter, ExportOptions,
-    MergeOptions, MergeReport,
-};
-pub use tm_core::sync::{OriginRange, OriginRow};
 pub use budget::QueryBudget;
 pub use bundle::{BundleFormat, BUNDLE_FORMAT};
+pub use changeset::{ChangeSetFormat, CHANGESET_FORMAT};
 pub use checkpoint::{DiffEntry, DiffReport, RevertPreview, TagInfo};
 #[cfg(feature = "cypher")]
 pub use cypher::TxCypher;
@@ -88,6 +77,8 @@ pub use datalog_call::{watch_datalog_calls, watched_datalog_calls};
 #[cfg(feature = "datalog")]
 pub use datalog_materialize::{MaterializeProgramOptions, MaterializeProgramReport};
 pub use db::{Db, OpenOptions, Summary};
+#[cfg(feature = "signing")]
+pub use ed25519_dalek::{SigningKey, VerifyingKey};
 #[cfg(feature = "elpi")]
 pub use elpi::{ElpiProgram, TxElpi};
 #[cfg(feature = "elpi")]
@@ -109,8 +100,17 @@ pub use saved::{
     AnswerStatus, CoverageReason, Invalidation, InvalidationCause, QueryLanguage, SavedAnswer,
     SavedQuery, SAVED_ANSWER_LAYOUT,
 };
+pub use sealing::SealKeyInfo;
+#[cfg(feature = "signing")]
+pub use signing::{SignedBundle, SignedImport, TrustPolicy, SIGNED_BUNDLE_FORMAT};
 #[cfg(feature = "sparql")]
 pub use sparql::{SparqlOptions, SparqlResult};
+pub use sync::{MergePreview, PeerAssignment, SyncPeer};
+pub use tm_core::merge::{
+    CTerm, CanonId, ChangeRetraction, ChangeSet, ChangeStatement, ExportFilter, ExportOptions,
+    MergeOptions, MergeReport,
+};
+pub use tm_core::sync::{OriginRange, OriginRow};
 pub use tm_core::{
     DerivedMode, MapKind, MergeBackOptions, MergeBackReport, MergeConflict, MergeConflictKind,
     MergeFilter, MergeMapRow, MergePolicy, MergeRequest, MergeSourceOp, MergeSourceRow,
@@ -140,7 +140,9 @@ pub use tm_core::{
     TextQuery, TimeRef, Triple, TxId, TxOptions, TxReport, TxSel, Valid, ValidSel, Value, ViewSpec,
 };
 pub use tm_core::{recall, vector};
-pub use tm_core::{BTerm, Bundle, BundleExport, BundleStatement, IdUsage, ImportReport, ImportedStatement};
+pub use tm_core::{
+    BTerm, Bundle, BundleExport, BundleStatement, IdUsage, ImportReport, ImportedStatement,
+};
 pub use tm_core::{Conflict, ConflictEvidence, ConflictQuery, ConflictValue};
 pub use tm_core::{ConstraintBudget, ConstraintViolation};
 pub use tm_core::{

@@ -181,9 +181,7 @@ pub fn register(exec: &mut dyn Executor, row: &OriginRow) -> Result<()> {
         &[
             SqlValue::Integer(i64::from(row.n)),
             SqlValue::from(row.uuid.as_str()),
-            row.label
-                .as_deref()
-                .map_or(SqlValue::Null, SqlValue::from),
+            row.label.as_deref().map_or(SqlValue::Null, SqlValue::from),
             SqlValue::Integer(row.registered_t),
         ],
     )?;
@@ -310,11 +308,7 @@ impl OriginContext {
     pub fn new(own: u16, origins: &[OriginRow], ranges: &[OriginRange]) -> OriginContext {
         OriginContext {
             own,
-            accepted: origins
-                .iter()
-                .map(|o| o.n)
-                .filter(|n| *n != own)
-                .collect(),
+            accepted: origins.iter().map(|o| o.n).filter(|n| *n != own).collect(),
             ranges: ranges.to_vec(),
             precedence: [0; MAX_PRECEDENCE],
         }
@@ -373,7 +367,8 @@ impl OriginContext {
         if self.precedence[0] == 0 {
             return None;
         }
-        let iri = |lex: &str| format!("(SELECT (id << 4) FROM term WHERE tag = 0 AND lex = '{lex}')");
+        let iri =
+            |lex: &str| format!("(SELECT (id << 4) FROM term WHERE tag = 0 AND lex = '{lex}')");
         Some(format!(
             "NOT ({a}.p IN (SELECT pc.s FROM triple pc WHERE pc.p = {} AND pc.o = {} \
              AND pc.t_ret IS NULL) \

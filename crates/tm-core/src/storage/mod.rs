@@ -33,7 +33,8 @@ pub const DDL_SAVED_ANSWERS: &str = include_str!("ddl_saved_answers.sql");
 pub const DDL_DATE_GUARDS: &str = include_str!("ddl_date_guards.sql");
 
 /// The guard `erase_subject` lifts for its own transaction and puts back.
-pub const EMBEDDING_NO_DELETE: &str = "CREATE TRIGGER embedding_no_delete BEFORE DELETE ON embedding \
+pub const EMBEDDING_NO_DELETE: &str =
+    "CREATE TRIGGER embedding_no_delete BEFORE DELETE ON embedding \
 BEGIN SELECT RAISE(ABORT, 'tiramemsu: embeddings are never deleted'); END";
 
 /// The format-5 DDL: the `embedding` table and its never-forget triggers.

@@ -98,12 +98,7 @@ impl View {
         };
         Ok(store.scan(pat, self.scope())?.filter(move |r| match r {
             Err(_) => true,
-            Ok(r) => {
-                me.selects(r)
-                    && !policy
-                        .as_ref()
-                        .is_some_and(|p| p.hides(r).unwrap_or(false))
-            }
+            Ok(r) => me.selects(r) && !policy.as_ref().is_some_and(|p| p.hides(r).unwrap_or(false)),
         }))
     }
 

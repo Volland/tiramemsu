@@ -370,7 +370,10 @@ pub fn merge_back(parent: &Db, child: &Db, a: &MergeBackArgs) -> Result<()> {
             );
         }
         if rep.erased_skipped > 0 {
-            println!("{} erased value(s) of the fork were left out", rep.erased_skipped);
+            println!(
+                "{} erased value(s) of the fork were left out",
+                rep.erased_skipped
+            );
         }
     }
     Ok(())
@@ -543,7 +546,9 @@ pub struct EraseArgs {
 // @tg: implements:: [[openspec:memory-fork#Erasure reports forks holding a key]]
 pub fn erase(db: &Db, a: &EraseArgs) -> Result<()> {
     let subject = Value::iri(a.subject.clone());
-    let report = db.transact(TxOptions::default(), |tx| tx.erase_subject(subject.clone()).map(|_| ()))?;
+    let report = db.transact(TxOptions::default(), |tx| {
+        tx.erase_subject(subject.clone()).map(|_| ())
+    })?;
     println!(
         "{} in {}",
         if report.erased.is_empty() {
@@ -560,14 +565,20 @@ pub fn erase(db: &Db, a: &EraseArgs) -> Result<()> {
                 continue;
             }
             let done = Db::open(&f.path, OpenOptions::default()).and_then(|child| {
-                child.transact(TxOptions::default(), |tx| tx.erase_subject(subject.clone()).map(|_| ()))
+                child.transact(TxOptions::default(), |tx| {
+                    tx.erase_subject(subject.clone()).map(|_| ())
+                })
             });
             match done {
                 Ok(_) => {
                     println!("erased in fork {} ({})", f.uuid, f.path.display());
                     holding.retain(|u| u != &f.uuid);
                 }
-                Err(e) => println!("could not erase in fork {} ({}): {e}", f.uuid, f.path.display()),
+                Err(e) => println!(
+                    "could not erase in fork {} ({}): {e}",
+                    f.uuid,
+                    f.path.display()
+                ),
             }
         }
     }

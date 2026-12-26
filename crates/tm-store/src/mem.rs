@@ -18,8 +18,8 @@ use tm_core::{
 };
 
 use crate::store::{
-    duplicate, Backend, EmbeddingRow, Pattern, ReadStore, RowIter, Scope, StmtRow, TermRow,
-    LeaseRow, TextDoc, VolatileRow, WriteStore, WriteTxn,
+    duplicate, Backend, EmbeddingRow, LeaseRow, Pattern, ReadStore, RowIter, Scope, StmtRow,
+    TermRow, TextDoc, VolatileRow, WriteStore, WriteTxn,
 };
 
 type Key4 = (i64, i64, i64, i64);
@@ -713,7 +713,12 @@ impl WriteStore for MemWriter {
         }
         self.state.seal_keys.insert(
             (subject, generation),
-            (created_t, None, key.map(<[u8]>::to_vec), provider_ref.map(str::to_string)),
+            (
+                created_t,
+                None,
+                key.map(<[u8]>::to_vec),
+                provider_ref.map(str::to_string),
+            ),
         );
         Ok(())
     }
@@ -743,20 +748,33 @@ impl WriteStore for MemWriter {
     }
 
     fn insert_origin(&mut self, row: &tm_core::sync::OriginRow) -> Result<()> {
-        self.state.origins.entry(row.n).or_insert_with(|| row.clone());
+        self.state
+            .origins
+            .entry(row.n)
+            .or_insert_with(|| row.clone());
         Ok(())
     }
 
     fn insert_origin_range(&mut self, r: &tm_core::sync::OriginRange) -> Result<()> {
-        self.state.origin_ranges.insert((r.kind as u8, r.hi, r.origin));
+        self.state
+            .origin_ranges
+            .insert((r.kind as u8, r.hi, r.origin));
         Ok(())
     }
 
-    fn insert_merged_from(&mut self, eid: i64, origin: u16, origin_t: i64, instant: i64) -> Result<()> {
+    fn insert_merged_from(
+        &mut self,
+        eid: i64,
+        origin: u16,
+        origin_t: i64,
+        instant: i64,
+    ) -> Result<()> {
         if self.state.merged_from.contains_key(&eid) {
             return Err(duplicate("merged_from", eid.to_string()));
         }
-        self.state.merged_from.insert(eid, (origin, origin_t, instant));
+        self.state
+            .merged_from
+            .insert(eid, (origin, origin_t, instant));
         Ok(())
     }
 
@@ -766,7 +784,11 @@ impl WriteStore for MemWriter {
         received_to_t: Option<i64>,
         sent_to_t: Option<i64>,
     ) -> Result<()> {
-        let e = self.state.sync_peers.entry(uuid.to_string()).or_insert((0, 0));
+        let e = self
+            .state
+            .sync_peers
+            .entry(uuid.to_string())
+            .or_insert((0, 0));
         e.0 = e.0.max(received_to_t.unwrap_or(0));
         e.1 = e.1.max(sent_to_t.unwrap_or(0));
         Ok(())

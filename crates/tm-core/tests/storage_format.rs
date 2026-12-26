@@ -244,10 +244,7 @@ fn reserved_absent(db: &mut TestDb) {
     let rows = db.rows("SELECT name FROM sqlite_schema");
     for r in rows {
         let n = r[0].as_str().unwrap();
-        assert!(
-            n != "term_fts" && !n.starts_with("vec_"),
-            "{n}"
-        );
+        assert!(n != "term_fts" && !n.starts_with("vec_"), "{n}");
     }
 }
 

@@ -15,8 +15,8 @@ use crate::id::{Eid, ObjectId, Tag};
 use crate::lineage::Role;
 use crate::merge_back::decode_store_value;
 use crate::report::{RetKind, Valid};
-use crate::sync::{self, IdKind, OriginContext, OriginRow};
 use crate::store::{Pattern, ReadStore, Scope, StmtRow};
+use crate::sync::{self, IdKind, OriginContext, OriginRow};
 use crate::value::Value;
 use crate::vocab;
 
@@ -402,7 +402,8 @@ pub fn export_changes(
         let r = &rows[eid];
         let id = canon_of(&ctx, ObjectId::from_raw(r.eid)).ok_or_else(|| bad("a statement id"))?;
         // what the origin knows of the statement's own transaction
-        let (origin_t, origin_instant) = ids.origin_time(store, ObjectId::from_raw(r.eid), r.t_add)?;
+        let (origin_t, origin_instant) =
+            ids.origin_time(store, ObjectId::from_raw(r.eid), r.t_add)?;
         let skip_assertion = peer_origin == Some(id.origin);
         let s = cterm(store, &ctx, r.s, &mut mentioned)?;
         let o = cterm(store, &ctx, r.o, &mut mentioned)?;
@@ -506,8 +507,10 @@ fn order_rows(rows: &BTreeMap<i64, Row>) -> Vec<i64> {
             users[d].push(i);
         }
     }
-    let mut ready: std::collections::BinaryHeap<std::cmp::Reverse<usize>> =
-        (0..n).filter(|i| pending[*i] == 0).map(std::cmp::Reverse).collect();
+    let mut ready: std::collections::BinaryHeap<std::cmp::Reverse<usize>> = (0..n)
+        .filter(|i| pending[*i] == 0)
+        .map(std::cmp::Reverse)
+        .collect();
     let mut out = Vec::with_capacity(n);
     let mut placed = vec![false; n];
     while let Some(std::cmp::Reverse(i)) = ready.pop() {
@@ -632,9 +635,22 @@ pub trait MergeHost {
     /// The stored row of a statement, if any.
     fn known(&mut self, eid: Eid) -> Result<Option<KnownRow>>;
     /// Inserts a statement under `eid`, checking positions and nothing else.
-    fn insert_canonical(&mut self, eid: Eid, s: ObjectId, p: ObjectId, o: ObjectId, valid: Valid) -> Result<()>;
+    fn insert_canonical(
+        &mut self,
+        eid: Eid,
+        s: ObjectId,
+        p: ObjectId,
+        o: ObjectId,
+        valid: Valid,
+    ) -> Result<()>;
     /// Records where a merged statement came from.
-    fn insert_merged_from(&mut self, eid: Eid, origin: u16, origin_t: i64, instant: i64) -> Result<()>;
+    fn insert_merged_from(
+        &mut self,
+        eid: Eid,
+        origin: u16,
+        origin_t: i64,
+        instant: i64,
+    ) -> Result<()>;
     /// Retracts a statement with `kind` and its dependents with `cascade`; the
     /// statement first in the result, empty when it was not live.
     fn retract_cascade(&mut self, eid: Eid, kind: RetKind) -> Result<Vec<Eid>>;
@@ -649,7 +665,11 @@ pub trait MergeHost {
 /// `OriginUnset`, `SameIdentity`, `OriginConflict`, `MergeConflict`, `MergeRefused`,
 /// `Unsupported` for an unregistered origin, or a storage error.
 // @tg: implements:: [[openspec:memory-merge#Merge is union with earliest retraction]]
-pub fn merge_into(host: &mut dyn MergeHost, cs: &ChangeSet, opts: &MergeOptions) -> Result<MergeReport> {
+pub fn merge_into(
+    host: &mut dyn MergeHost,
+    cs: &ChangeSet,
+    opts: &MergeOptions,
+) -> Result<MergeReport> {
     use std::sync::Arc;
     let own = host.own_origin()?;
     if own == 0 {
@@ -662,7 +682,10 @@ pub fn merge_into(host: &mut dyn MergeHost, cs: &ChangeSet, opts: &MergeOptions)
     if cs.origin == 0 || cs.origin > sync::MAX_ORIGIN || cs.origin == own {
         return Err(Error::OriginConflict {
             origin: cs.origin,
-            reason: format!("the change set claims number {}, this file is {own}", cs.origin),
+            reason: format!(
+                "the change set claims number {}, this file is {own}",
+                cs.origin
+            ),
         });
     }
     let mut report = MergeReport {
@@ -671,7 +694,11 @@ pub fn merge_into(host: &mut dyn MergeHost, cs: &ChangeSet, opts: &MergeOptions)
         ..MergeReport::default()
     };
     // 1. the registry: the source and every origin the change set mentions
-    if !cs.origins.iter().any(|o| o.n == cs.origin && o.uuid == cs.source_uuid) {
+    if !cs
+        .origins
+        .iter()
+        .any(|o| o.n == cs.origin && o.uuid == cs.source_uuid)
+    {
         return Err(Error::OriginConflict {
             origin: cs.origin,
             reason: "the change set does not register its own source".to_string(),
@@ -683,7 +710,10 @@ pub fn merge_into(host: &mut dyn MergeHost, cs: &ChangeSet, opts: &MergeOptions)
             if row.uuid != my_uuid {
                 return Err(Error::OriginConflict {
                     origin: row.n,
-                    reason: format!("this file's number is held by {}, not {}", row.uuid, my_uuid),
+                    reason: format!(
+                        "this file's number is held by {}, not {}",
+                        row.uuid, my_uuid
+                    ),
                 });
             }
             continue;
@@ -722,7 +752,8 @@ pub fn merge_into(host: &mut dyn MergeHost, cs: &ChangeSet, opts: &MergeOptions)
     let retracted_in_cs: HashSet<CanonId> = cs.retractions.iter().map(|r| r.id).collect();
     // 2. statements: union by canonical id
     for st in &cs.statements {
-        let eid = Eid::from_oid(local(Some(IdKind::Stmt), Tag::Stmt, &st.id)?).expect("a statement id");
+        let eid =
+            Eid::from_oid(local(Some(IdKind::Stmt), Tag::Stmt, &st.id)?).expect("a statement id");
         let s = term(host, &st.s)?;
         let p = host.intern(&st.p)?;
         let o = term(host, &st.o)?;
@@ -756,7 +787,8 @@ pub fn merge_into(host: &mut dyn MergeHost, cs: &ChangeSet, opts: &MergeOptions)
     }
     // 3. retractions: the earliest one wins
     for r in &cs.retractions {
-        let eid = Eid::from_oid(local(Some(IdKind::Stmt), Tag::Stmt, &r.id)?).expect("a statement id");
+        let eid =
+            Eid::from_oid(local(Some(IdKind::Stmt), Tag::Stmt, &r.id)?).expect("a statement id");
         if !host.known(eid)?.is_some_and(|k| k.live) {
             continue;
         }

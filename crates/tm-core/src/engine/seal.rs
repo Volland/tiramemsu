@@ -41,10 +41,12 @@ impl Tx<'_> {
                         "SELECT s FROM triple WHERE eid = ?1",
                         &[SqlValue::Integer(cur.raw())],
                     )?;
-                    cur = next.map(ObjectId::from_raw).ok_or_else(|| Error::InvalidTerm {
-                        position: Position::Subject,
-                        reason: format!("unknown statement {cur}"),
-                    })?;
+                    cur = next
+                        .map(ObjectId::from_raw)
+                        .ok_or_else(|| Error::InvalidTerm {
+                            position: Position::Subject,
+                            reason: format!("unknown statement {cur}"),
+                        })?;
                 }
                 _ => break,
             }
@@ -162,7 +164,8 @@ impl Tx<'_> {
         if defined.is_none() {
             return Ok(());
         }
-        self.exec.execute("DROP TRIGGER IF EXISTS embedding_no_delete", &[])?;
+        self.exec
+            .execute("DROP TRIGGER IF EXISTS embedding_no_delete", &[])?;
         let deleted = self.exec.execute(
             "DELETE FROM embedding WHERE eid IN (SELECT eid FROM triple WHERE s = ?1)",
             &[SqlValue::Integer(subject.raw())],

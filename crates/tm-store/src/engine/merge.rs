@@ -81,13 +81,26 @@ impl MergeHost for Tx<'_> {
         }))
     }
 
-    fn insert_canonical(&mut self, eid: Eid, s: ObjectId, p: ObjectId, o: ObjectId, valid: Valid) -> Result<()> {
+    fn insert_canonical(
+        &mut self,
+        eid: Eid,
+        s: ObjectId,
+        p: ObjectId,
+        o: ObjectId,
+        valid: Valid,
+    ) -> Result<()> {
         self.check_positions(s, p, o)?;
         valid.check()?;
         self.insert_row(eid, s, p, o, valid)
     }
 
-    fn insert_merged_from(&mut self, eid: Eid, origin: u16, origin_t: i64, instant: i64) -> Result<()> {
+    fn insert_merged_from(
+        &mut self,
+        eid: Eid,
+        origin: u16,
+        origin_t: i64,
+        instant: i64,
+    ) -> Result<()> {
         self.store
             .insert_merged_from(eid.oid().raw(), origin, origin_t, instant)
     }
@@ -97,6 +110,7 @@ impl MergeHost for Tx<'_> {
     }
 
     fn advance_peer(&mut self, uuid: &str, received_to_t: i64) -> Result<()> {
-        self.store.advance_sync_peer(uuid, Some(received_to_t), None)
+        self.store
+            .advance_sync_peer(uuid, Some(received_to_t), None)
     }
 }

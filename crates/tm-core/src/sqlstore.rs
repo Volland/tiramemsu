@@ -510,7 +510,13 @@ impl ReadStore for SqlStore<'_> {
         };
         Ok(rows
             .iter()
-            .map(|r| (r[0].as_i64().unwrap_or(0), r[1].as_i64().unwrap_or(0), r[2].as_i64()))
+            .map(|r| {
+                (
+                    r[0].as_i64().unwrap_or(0),
+                    r[1].as_i64().unwrap_or(0),
+                    r[2].as_i64(),
+                )
+            })
             .collect())
     }
 
@@ -854,7 +860,12 @@ impl WriteStore for SqlStore<'_> {
 
     fn destroy_seal_key(&mut self, subject: i64, generation: i64, t: i64) -> Result<()> {
         let mut exec = self.exec.try_borrow_mut().map_err(|_| Error::Reentrant)?;
-        crate::seal::KeyRows::destroy(&mut crate::seal::SqlKeys(exec.get()?), subject, generation, t)
+        crate::seal::KeyRows::destroy(
+            &mut crate::seal::SqlKeys(exec.get()?),
+            subject,
+            generation,
+            t,
+        )
     }
 
     fn random_bytes(&mut self, n: usize) -> Result<Vec<u8>> {
@@ -891,7 +902,13 @@ impl WriteStore for SqlStore<'_> {
         Ok(())
     }
 
-    fn insert_merged_from(&mut self, eid: i64, origin: u16, origin_t: i64, instant: i64) -> Result<()> {
+    fn insert_merged_from(
+        &mut self,
+        eid: i64,
+        origin: u16,
+        origin_t: i64,
+        instant: i64,
+    ) -> Result<()> {
         self.execute(
             "INSERT INTO merged_from(eid, origin, origin_t, origin_instant) VALUES (?1, ?2, ?3, ?4)",
             &[

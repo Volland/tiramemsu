@@ -1,6 +1,8 @@
 //! Crypto-shredding through the facade (OpenSpec change `add-crypto-shredding`):
 //! open options, reads in every query language, erasure and its checkpoint.
 
+#![cfg(all(feature = "sparql", feature = "cypher"))]
+
 use tiramemsu::*;
 
 fn v(s: &str) -> Value {
@@ -22,7 +24,12 @@ fn seed(db: &Db) {
             Valid::ALWAYS,
         )?;
         tx.assert(v("alice"), v("email"), Value::str("a@x.org"), Valid::ALWAYS)?;
-        tx.assert(v("bob"), v("email"), Value::str("bob@example.com"), Valid::ALWAYS)?;
+        tx.assert(
+            v("bob"),
+            v("email"),
+            Value::str("bob@example.com"),
+            Valid::ALWAYS,
+        )?;
         tx.assert(v("alice"), v("name"), Value::str("Alice"), Valid::ALWAYS)?;
         Ok(())
     })
@@ -50,7 +57,10 @@ fn a_query_returns_the_decrypted_value() {
     // the same through the Rust read API
     let (alice, email) = {
         let view = db.now();
-        (view.encode(&v("alice")).unwrap().unwrap(), view.encode(&v("email")).unwrap().unwrap())
+        (
+            view.encode(&v("alice")).unwrap().unwrap(),
+            view.encode(&v("email")).unwrap().unwrap(),
+        )
     };
     let rows = db.now().triples(Some(alice), Some(email), None).unwrap();
     assert_eq!(db.now().decode(rows[0].o).unwrap(), Value::str("a@x.org"));
@@ -116,7 +126,9 @@ fn wrapped_keys_need_the_key_encryption_key() {
     drop(db);
     // without the key-encryption key only sealed values fail
     let db = Db::open(&path, OpenOptions::default()).unwrap();
-    let r = db.now().sparql(&format!("{P}SELECT ?e WHERE {{ v:alice v:email ?e }}"));
+    let r = db
+        .now()
+        .sparql(&format!("{P}SELECT ?e WHERE {{ v:alice v:email ?e }}"));
     assert!(matches!(r, Err(Error::KeyUnavailable { .. })), "{r:?}");
     assert_eq!(
         column(&db, &format!("{P}SELECT ?n WHERE {{ v:alice v:name ?n }}")),
@@ -132,7 +144,9 @@ fn wrapped_keys_need_the_key_encryption_key() {
         },
     )
     .unwrap();
-    let r = db.now().sparql(&format!("{P}SELECT ?e WHERE {{ v:alice v:email ?e }}"));
+    let r = db
+        .now()
+        .sparql(&format!("{P}SELECT ?e WHERE {{ v:alice v:email ?e }}"));
     assert!(matches!(r, Err(Error::KeyUnavailable { .. })), "{r:?}");
     // a key-encryption key of the wrong length does not open
     assert!(Db::open(
@@ -188,8 +202,10 @@ fn cypher_reads_the_value_then_null_after_erasure() {
     let q = "MATCH (n {name: 'Alice'}) RETURN n.email AS e";
     let r = db.now().cypher(q, &Default::default()).unwrap();
     assert_eq!(r.to_json()["rows"][0][0], "a@x.org");
-    db.transact(TxOptions::default(), |tx| tx.erase_subject(v("alice")).map(|_| ()))
-        .unwrap();
+    db.transact(TxOptions::default(), |tx| {
+        tx.erase_subject(v("alice")).map(|_| ())
+    })
+    .unwrap();
     let r = db.now().cypher(q, &Default::default()).unwrap();
     assert!(r.to_json()["rows"][0][0].is_null(), "{:?}", r.to_json());
 }
@@ -218,12 +234,23 @@ fn a_sealed_statement_cannot_be_embedded() {
     define_model(&db);
     let mut eid = None;
     db.transact(TxOptions::default(), |tx| {
-        eid = Some(tx.assert(v("alice"), v("email"), Value::str("second@x.org"), Valid::ALWAYS)?.eid());
+        eid = Some(
+            tx.assert(
+                v("alice"),
+                v("email"),
+                Value::str("second@x.org"),
+                Valid::ALWAYS,
+            )?
+            .eid(),
+        );
         Ok(())
     })
     .unwrap();
     let err = db
-        .transact(TxOptions::default(), |tx| tx.set_embedding(eid.unwrap(), v("m"), &[1.0, 0.0]).map(|_| ()))
+        .transact(TxOptions::default(), |tx| {
+            tx.set_embedding(eid.unwrap(), v("m"), &[1.0, 0.0])
+                .map(|_| ())
+        })
         .unwrap_err();
     assert!(matches!(err, Error::SealedValue { .. }), "{err}");
     // nothing stored
@@ -241,21 +268,30 @@ fn erasure_deletes_the_subjects_embeddings_and_no_others() {
     define_model(&db);
     let mut eids = (None, None);
     db.transact(TxOptions::default(), |tx| {
-        let a = tx.assert(v("alice"), v("worksAt"), v("acme"), Valid::ALWAYS)?.eid();
-        let b = tx.assert(v("bob"), v("worksAt"), v("acme"), Valid::ALWAYS)?.eid();
+        let a = tx
+            .assert(v("alice"), v("worksAt"), v("acme"), Valid::ALWAYS)?
+            .eid();
+        let b = tx
+            .assert(v("bob"), v("worksAt"), v("acme"), Valid::ALWAYS)?
+            .eid();
         tx.set_embedding(a, v("m"), &[1.0, 0.0])?;
         tx.set_embedding(b, v("m"), &[0.0, 1.0])?;
         eids = (Some(a), Some(b));
         Ok(())
     })
     .unwrap();
-    db.transact(TxOptions::default(), |tx| tx.erase_subject(v("alice")).map(|_| ()))
-        .unwrap();
+    db.transact(TxOptions::default(), |tx| {
+        tx.erase_subject(v("alice")).map(|_| ())
+    })
+    .unwrap();
     let c = raw(&path);
     let n = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
     assert_eq!(n("SELECT count(*) FROM embedding"), 1);
     assert_eq!(
-        n(&format!("SELECT count(*) FROM embedding WHERE eid = {}", eids.1.unwrap().oid().raw())),
+        n(&format!(
+            "SELECT count(*) FROM embedding WHERE eid = {}",
+            eids.1.unwrap().oid().raw()
+        )),
         1
     );
     // the guard is back
@@ -268,11 +304,19 @@ fn erasure_deletes_the_subjects_embeddings_and_no_others() {
 fn text_recall_cannot_find_a_sealed_value() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("m.db");
-    let opts = OpenOptions { text_index: true, ..OpenOptions::default() };
+    let opts = OpenOptions {
+        text_index: true,
+        ..OpenOptions::default()
+    };
     let db = Db::open(&path, opts).unwrap();
     seed(&db);
     db.transact(TxOptions::default(), |tx| {
-        tx.assert(v("alice"), v("bio"), Value::str("Liddell wonderland"), Valid::ALWAYS)?;
+        tx.assert(
+            v("alice"),
+            v("bio"),
+            Value::str("Liddell wonderland"),
+            Valid::ALWAYS,
+        )?;
         Ok(())
     })
     .unwrap();
@@ -280,12 +324,20 @@ fn text_recall_cannot_find_a_sealed_value() {
     assert_eq!(hits.len(), 1, "the unsealed bio is found");
     // sealed email text is never indexed
     for word in ["example", "bob"] {
-        assert!(db.now().text_search(&TextQuery::new(word)).unwrap().is_empty());
+        assert!(db
+            .now()
+            .text_search(&TextQuery::new(word))
+            .unwrap()
+            .is_empty());
     }
     drop(db);
     let c = raw(&path);
     let n: i64 = c
-        .query_row("SELECT count(*) FROM term_fts WHERE term_fts MATCH 'example OR bob'", [], |r| r.get(0))
+        .query_row(
+            "SELECT count(*) FROM term_fts WHERE term_fts MATCH 'example OR bob'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(n, 0);
 }
@@ -297,11 +349,16 @@ fn key_rows_cannot_be_deleted_or_destroyed_twice() {
     let path = dir.path().join("m.db");
     let db = Db::open(&path, OpenOptions::default()).unwrap();
     seed(&db);
-    db.transact(TxOptions::default(), |tx| tx.erase_subject(v("alice")).map(|_| ())).unwrap();
+    db.transact(TxOptions::default(), |tx| {
+        tx.erase_subject(v("alice")).map(|_| ())
+    })
+    .unwrap();
     drop(db);
     let c = raw(&path);
     assert!(c.execute("DELETE FROM seal_key", []).is_err());
-    assert!(c.execute("UPDATE seal_key SET destroyed_t = 99", []).is_err());
+    assert!(c
+        .execute("UPDATE seal_key SET destroyed_t = 99", [])
+        .is_err());
 }
 
 // @tg: verifies:: [[openspec:crypto-shredding#No plaintext in derived storage#Bundle withholds sealed statements]]
@@ -320,24 +377,37 @@ fn a_bundle_withholds_sealed_statements_and_their_referencers() {
     .unwrap();
     let mut ids = (None, None, None);
     db.transact(TxOptions::default(), |tx| {
-        let job = tx.assert(v("alice"), v("worksAt"), v("acme"), Valid::ALWAYS)?.eid();
+        let job = tx
+            .assert(v("alice"), v("worksAt"), v("acme"), Valid::ALWAYS)?
+            .eid();
         tx.assert(job, v("source"), Value::str("chat"), Valid::ALWAYS)?;
-        let note = tx.assert(job, v("note"), Value::str("secret"), Valid::ALWAYS)?.eid();
-        let on_note = tx.assert(note, v("seen"), Value::str("yes"), Valid::ALWAYS)?.eid();
+        let note = tx
+            .assert(job, v("note"), Value::str("secret"), Valid::ALWAYS)?
+            .eid();
+        let on_note = tx
+            .assert(note, v("seen"), Value::str("yes"), Valid::ALWAYS)?
+            .eid();
         ids = (Some(job), Some(note), Some(on_note));
         Ok(())
     })
     .unwrap();
     let (job, note, on_note) = (ids.0.unwrap(), ids.1.unwrap(), ids.2.unwrap());
     let x = db.now().bundle_with(job).unwrap();
-    assert_eq!(x.bundle.statements.len(), 2, "the fact and its source layer");
+    assert_eq!(
+        x.bundle.statements.len(),
+        2,
+        "the fact and its source layer"
+    );
     assert_eq!(x.withheld, vec![note, on_note]);
     let json = x.bundle.to_json().to_string();
     assert!(!json.contains("secret"));
     // the plain form agrees
     assert_eq!(db.now().bundle(job).unwrap(), x.bundle);
     // a sealed root cannot be bundled at all
-    assert!(matches!(db.now().bundle(note), Err(Error::Unsupported { .. })));
+    assert!(matches!(
+        db.now().bundle(note),
+        Err(Error::Unsupported { .. })
+    ));
 }
 
 // @tg: verifies:: [[openspec:crypto-shredding#No plaintext in derived storage#Saved answer shows erasure]]
@@ -349,14 +419,24 @@ fn a_saved_answer_stores_a_reference_and_shows_erasure() {
     seed(&db);
     let q = SavedQuery::sparql(format!("{P}SELECT ?e WHERE {{ v:alice v:email ?e }}"));
     let a = db.save_answer("mail", &q).unwrap();
-    assert_eq!(a.solutions().unwrap().unwrap().rows[0][0], Some(Value::str("a@x.org")));
+    assert_eq!(
+        a.solutions().unwrap().unwrap().rows[0][0],
+        Some(Value::str("a@x.org"))
+    );
     // the stored record never holds the plaintext
     let stored: String = raw(&path)
-        .query_row("SELECT result FROM saved_answer WHERE name = 'mail'", [], |r| r.get(0))
+        .query_row(
+            "SELECT result FROM saved_answer WHERE name = 'mail'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert!(!stored.contains("a@x.org"), "{stored}");
     assert!(stored.contains("sealed"));
-    db.transact(TxOptions::default(), |tx| tx.erase_subject(v("alice")).map(|_| ())).unwrap();
+    db.transact(TxOptions::default(), |tx| {
+        tx.erase_subject(v("alice")).map(|_| ())
+    })
+    .unwrap();
     let a = db.saved_answer("mail").unwrap().unwrap();
     let cell = a.solutions().unwrap().unwrap().rows[0][0].clone();
     assert_eq!(cell, Some(Value::iri("urn:tiramemsu:sys:Erased")));
@@ -371,18 +451,31 @@ fn a_saved_query_cannot_compare_a_sensitive_predicate_with_a_constant() {
         "SELECT ?s WHERE { ?s v:email \"a@x.org\" }",
         "SELECT ?s WHERE { ?s v:email ?e FILTER(?e = \"a@x.org\") }",
     ] {
-        let err = db.save_answer("q", &SavedQuery::sparql(format!("{P}{text}"))).unwrap_err();
-        assert!(matches!(err, Error::SensitiveConstant { .. }), "{text}: {err}");
+        let err = db
+            .save_answer("q", &SavedQuery::sparql(format!("{P}{text}")))
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::SensitiveConstant { .. }),
+            "{text}: {err}"
+        );
     }
     assert!(db.saved_answer("q").unwrap().is_none());
     // a non-sensitive predicate with a constant is fine
-    db.save_answer("ok", &SavedQuery::sparql(format!("{P}SELECT ?s WHERE {{ ?s v:name \"Alice\" }}")))
-        .unwrap();
+    db.save_answer(
+        "ok",
+        &SavedQuery::sparql(format!("{P}SELECT ?s WHERE {{ ?s v:name \"Alice\" }}")),
+    )
+    .unwrap();
 }
 
 fn subjects(db: &Db, q: &str) -> Result<Vec<Option<Value>>> {
     let r = db.now().sparql(&format!("{P}{q}"))?;
-    Ok(r.solutions().expect("solutions").rows.iter().map(|r| r[0].clone()).collect())
+    Ok(r.solutions()
+        .expect("solutions")
+        .rows
+        .iter()
+        .map(|r| r[0].clone())
+        .collect())
 }
 
 // @tg: verifies:: [[openspec:crypto-shredding#Reading sealed values#Query by value with unbound subject]]
@@ -397,16 +490,39 @@ fn a_constant_matches_a_sealed_value_with_bound_and_unbound_subject() {
     );
     // bound subject, matching and not matching
     assert_eq!(
-        subjects(&db, "SELECT ?e WHERE { v:alice v:email \"a@x.org\" . v:alice v:email ?e }").unwrap(),
+        subjects(
+            &db,
+            "SELECT ?e WHERE { v:alice v:email \"a@x.org\" . v:alice v:email ?e }"
+        )
+        .unwrap(),
         vec![Some(Value::str("a@x.org"))]
     );
-    assert!(subjects(&db, "SELECT ?s WHERE { v:bob v:email \"a@x.org\" . ?s v:name ?n }").unwrap().is_empty());
+    assert!(subjects(
+        &db,
+        "SELECT ?s WHERE { v:bob v:email \"a@x.org\" . ?s v:name ?n }"
+    )
+    .unwrap()
+    .is_empty());
     // a value nobody has, and a subject nobody knows
-    assert!(subjects(&db, "SELECT ?s WHERE { ?s v:email \"nobody@x.org\" }").unwrap().is_empty());
-    assert!(subjects(&db, "SELECT ?e WHERE { v:carol v:email \"a@x.org\" . v:carol v:email ?e }").unwrap().is_empty());
+    assert!(
+        subjects(&db, "SELECT ?s WHERE { ?s v:email \"nobody@x.org\" }")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(subjects(
+        &db,
+        "SELECT ?e WHERE { v:carol v:email \"a@x.org\" . v:carol v:email ?e }"
+    )
+    .unwrap()
+    .is_empty());
     // after erasure the value matches nothing
-    db.transact(TxOptions::default(), |tx| tx.erase_subject(v("alice")).map(|_| ())).unwrap();
-    assert!(subjects(&db, "SELECT ?s WHERE { ?s v:email \"a@x.org\" }").unwrap().is_empty());
+    db.transact(TxOptions::default(), |tx| {
+        tx.erase_subject(v("alice")).map(|_| ())
+    })
+    .unwrap();
+    assert!(subjects(&db, "SELECT ?s WHERE { ?s v:email \"a@x.org\" }")
+        .unwrap()
+        .is_empty());
 }
 
 #[test]
@@ -418,7 +534,10 @@ fn cypher_property_equality_matches_a_sealed_value() {
     assert_eq!(r.to_json()["rows"][0][0], "Alice", "{:?}", r.to_json());
     let r = db
         .now()
-        .cypher("MATCH (n {email: 'nobody@x.org'}) RETURN n.name AS name", &Default::default())
+        .cypher(
+            "MATCH (n {email: 'nobody@x.org'}) RETURN n.name AS name",
+            &Default::default(),
+        )
         .unwrap();
     assert!(r.to_json()["rows"].as_array().unwrap().is_empty());
 }
@@ -430,7 +549,11 @@ fn comparing_or_computing_on_a_sealed_value_is_refused_not_empty() {
     seed(&db);
     // equality with a constant is a sealed match, in a filter as in a pattern
     assert_eq!(
-        subjects(&db, "SELECT ?s WHERE { ?s v:email ?e FILTER(?e = \"a@x.org\") }").unwrap(),
+        subjects(
+            &db,
+            "SELECT ?s WHERE { ?s v:email ?e FILTER(?e = \"a@x.org\") }"
+        )
+        .unwrap(),
         vec![Some(v("alice"))]
     );
     for q in [
@@ -442,7 +565,12 @@ fn comparing_or_computing_on_a_sealed_value_is_refused_not_empty() {
         assert!(matches!(err, Error::Unsupported { .. }), "{q}: {err}");
     }
     // projecting the value is fine
-    assert_eq!(subjects(&db, "SELECT ?e WHERE { v:bob v:email ?e }").unwrap().len(), 1);
+    assert_eq!(
+        subjects(&db, "SELECT ?e WHERE { v:bob v:email ?e }")
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 // @tg: verifies:: [[openspec:memory-fork#Erasure reports forks holding a key#Fork made before erasure]]
@@ -451,17 +579,35 @@ fn the_erase_report_lists_forks_made_before_it() {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(dir.path().join("m.db"), OpenOptions::default()).unwrap();
     seed(&db);
-    let kept = db.fork(dir.path().join("kept.db"), &ForkOptions::default()).unwrap();
-    let gone = db.fork(dir.path().join("gone.db"), &ForkOptions::default()).unwrap();
-    db.discard_fork(&gone.uuid, &DiscardOptions::default()).unwrap();
-    let r = db.transact(TxOptions::default(), |tx| tx.erase_subject(v("alice")).map(|_| ())).unwrap();
+    let kept = db
+        .fork(dir.path().join("kept.db"), &ForkOptions::default())
+        .unwrap();
+    let gone = db
+        .fork(dir.path().join("gone.db"), &ForkOptions::default())
+        .unwrap();
+    db.discard_fork(&gone.uuid, &DiscardOptions::default())
+        .unwrap();
+    let r = db
+        .transact(TxOptions::default(), |tx| {
+            tx.erase_subject(v("alice")).map(|_| ())
+        })
+        .unwrap();
     assert_eq!(r.forks_holding_key, vec![kept.uuid.clone()]);
     // a fork made after the erasure holds no key
-    db.fork(dir.path().join("late.db"), &ForkOptions::default()).unwrap();
-    let r = db.transact(TxOptions::default(), |tx| tx.erase_subject(v("bob")).map(|_| ())).unwrap();
+    db.fork(dir.path().join("late.db"), &ForkOptions::default())
+        .unwrap();
+    let r = db
+        .transact(TxOptions::default(), |tx| {
+            tx.erase_subject(v("bob")).map(|_| ())
+        })
+        .unwrap();
     assert!(r.forks_holding_key.contains(&kept.uuid));
     // a transaction that erased nothing reports no forks
-    let r = db.transact(TxOptions::default(), |tx| tx.assert(v("x"), v("y"), v("z"), Valid::ALWAYS).map(|_| ())).unwrap();
+    let r = db
+        .transact(TxOptions::default(), |tx| {
+            tx.assert(v("x"), v("y"), v("z"), Valid::ALWAYS).map(|_| ())
+        })
+        .unwrap();
     assert!(r.forks_holding_key.is_empty());
 }
 
@@ -488,7 +634,12 @@ fn merge_back_reseals_child_new_values_under_the_parents_key() {
     let (db, child) = forked(dir.path());
     child
         .transact(TxOptions::default(), |tx| {
-            tx.assert(v("carol"), v("email"), Value::str("carol-secret@x.org"), Valid::ALWAYS)?;
+            tx.assert(
+                v("carol"),
+                v("email"),
+                Value::str("carol-secret@x.org"),
+                Valid::ALWAYS,
+            )?;
             Ok(())
         })
         .unwrap();
@@ -508,10 +659,22 @@ fn merge_back_reseals_child_new_values_under_the_parents_key() {
     assert!(!bytes.windows(18).any(|w| w == b"carol-secret@x.org"));
     // the parent's key for carol is its own: erasing there leaves the child readable
     let db = Db::open(dir.path().join("p.db"), OpenOptions::default()).unwrap();
-    db.transact(TxOptions::default(), |tx| tx.erase_subject(v("carol")).map(|_| ())).unwrap();
-    assert_eq!(subjects(&db, "SELECT ?e WHERE { v:carol v:email ?e }").unwrap(), vec![Some(Value::Erased)]);
+    db.transact(TxOptions::default(), |tx| {
+        tx.erase_subject(v("carol")).map(|_| ())
+    })
+    .unwrap();
     assert_eq!(
-        child.now().sparql(&format!("{P}SELECT ?e WHERE {{ v:carol v:email ?e }}")).unwrap().solutions().unwrap().rows[0][0],
+        subjects(&db, "SELECT ?e WHERE { v:carol v:email ?e }").unwrap(),
+        vec![Some(Value::Erased)]
+    );
+    assert_eq!(
+        child
+            .now()
+            .sparql(&format!("{P}SELECT ?e WHERE {{ v:carol v:email ?e }}"))
+            .unwrap()
+            .solutions()
+            .unwrap()
+            .rows[0][0],
         Some(Value::str("carol-secret@x.org"))
     );
 }
@@ -527,7 +690,11 @@ fn a_child_new_value_erased_in_the_child_is_skipped() {
             Ok(())
         })
         .unwrap();
-    child.transact(TxOptions::default(), |tx| tx.erase_subject(v("carol")).map(|_| ())).unwrap();
+    child
+        .transact(TxOptions::default(), |tx| {
+            tx.erase_subject(v("carol")).map(|_| ())
+        })
+        .unwrap();
     let r = db.merge_back(&child, &MergeBackOptions::default()).unwrap();
     assert_eq!((r.inserted.len(), r.erased_skipped), (0, 1));
 }
@@ -537,13 +704,25 @@ fn a_child_new_value_erased_in_the_child_is_skipped() {
 fn a_childs_erasure_is_reported_and_propagated_only_on_request() {
     let dir = tempfile::tempdir().unwrap();
     let (db, child) = forked(dir.path());
-    child.transact(TxOptions::default(), |tx| tx.erase_subject(v("alice")).map(|_| ())).unwrap();
-    let p = db.preview_merge_back(&child, &MergeBackOptions::default()).unwrap();
+    child
+        .transact(TxOptions::default(), |tx| {
+            tx.erase_subject(v("alice")).map(|_| ())
+        })
+        .unwrap();
+    let p = db
+        .preview_merge_back(&child, &MergeBackOptions::default())
+        .unwrap();
     assert_eq!(p.erased_in_child, vec![v("alice")]);
     assert!(p.erasures_propagated.is_empty());
     // propagating changes what is reviewed
     let q = db
-        .preview_merge_back(&child, &MergeBackOptions { propagate_erasure: true, ..Default::default() })
+        .preview_merge_back(
+            &child,
+            &MergeBackOptions {
+                propagate_erasure: true,
+                ..Default::default()
+            },
+        )
         .unwrap();
     assert_ne!(p.digest, q.digest);
     // without the option the parent keeps its copy
@@ -557,9 +736,19 @@ fn a_childs_erasure_is_reported_and_propagated_only_on_request() {
 fn propagate_erasure_destroys_the_key_in_the_parent() {
     let dir = tempfile::tempdir().unwrap();
     let (db, child) = forked(dir.path());
-    child.transact(TxOptions::default(), |tx| tx.erase_subject(v("alice")).map(|_| ())).unwrap();
+    child
+        .transact(TxOptions::default(), |tx| {
+            tx.erase_subject(v("alice")).map(|_| ())
+        })
+        .unwrap();
     let r = db
-        .merge_back(&child, &MergeBackOptions { propagate_erasure: true, ..Default::default() })
+        .merge_back(
+            &child,
+            &MergeBackOptions {
+                propagate_erasure: true,
+                ..Default::default()
+            },
+        )
         .unwrap();
     assert_eq!(r.erasures_propagated, vec![v("alice")]);
     assert_eq!(emails(&db), vec![Some(Value::Erased)]);
@@ -581,25 +770,43 @@ fn no_write_path_leaves_plaintext_in_the_dictionary_or_the_file() {
     let path = dir.path().join("m.db");
     let db = Db::open(&path, OpenOptions::default()).unwrap();
     db.transact(TxOptions::default(), |tx| {
-        tx.assert(v("email"), Value::iri("urn:tiramemsu:sys:sensitive"), Value::Bool(true), Valid::ALWAYS)?;
-        tx.assert(v("phone"), Value::iri("urn:tiramemsu:sys:sensitive"), Value::Bool(true), Valid::ALWAYS)
-            .map(|_| ())
+        tx.assert(
+            v("email"),
+            Value::iri("urn:tiramemsu:sys:sensitive"),
+            Value::Bool(true),
+            Valid::ALWAYS,
+        )?;
+        tx.assert(
+            v("phone"),
+            Value::iri("urn:tiramemsu:sys:sensitive"),
+            Value::Bool(true),
+            Valid::ALWAYS,
+        )
+        .map(|_| ())
     })
     .unwrap();
     // the Rust API, SPARQL and Cypher each write a distinct secret
     db.transact(TxOptions::default(), |tx| {
-        tx.assert(v("a"), v("email"), Value::str("secret-rust@x.org"), Valid::ALWAYS).map(|_| ())
+        tx.assert(
+            v("a"),
+            v("email"),
+            Value::str("secret-rust@x.org"),
+            Valid::ALWAYS,
+        )
+        .map(|_| ())
     })
     .unwrap();
     db.now()
-        .sparql("INSERT DATA { <urn:tiramemsu:v:b> <urn:tiramemsu:v:email> \"secret-sparql@x.org\" }")
+        .sparql(
+            "INSERT DATA { <urn:tiramemsu:v:b> <urn:tiramemsu:v:email> \"secret-sparql@x.org\" }",
+        )
         .unwrap();
     db.cypher_write(
         TxOptions::default(),
         "CREATE (n:Person {`urn:tiramemsu:v:email`: 'secret-cypher@x.org'})",
         &Default::default(),
     )
-        .unwrap();
+    .unwrap();
     db.cypher_write(
         TxOptions::default(),
         "MATCH (n:Person) SET n.`urn:tiramemsu:v:phone` = 'secret-set@x.org'",
@@ -607,21 +814,44 @@ fn no_write_path_leaves_plaintext_in_the_dictionary_or_the_file() {
     )
     .unwrap();
     let in_term = |needle: &str| {
-        db.read_sql(&format!("SELECT count(*) FROM term WHERE lex LIKE '%{needle}%'"))
-            .unwrap()[0][0]
+        db.read_sql(&format!(
+            "SELECT count(*) FROM term WHERE lex LIKE '%{needle}%'"
+        ))
+        .unwrap()[0][0]
             .clone()
     };
-    for needle in ["secret-rust", "secret-sparql", "secret-cypher", "secret-set"] {
-        assert_eq!(in_term(needle), tm_core::SqlValue::Integer(0), "{needle} is in the dictionary");
+    for needle in [
+        "secret-rust",
+        "secret-sparql",
+        "secret-cypher",
+        "secret-set",
+    ] {
+        assert_eq!(
+            in_term(needle),
+            tm_core::SqlValue::Integer(0),
+            "{needle} is in the dictionary"
+        );
     }
     // sealed values still read back
     assert_eq!(
-        subjects(&db, "SELECT ?s WHERE { ?s v:email \"secret-sparql@x.org\" }").unwrap(),
+        subjects(
+            &db,
+            "SELECT ?s WHERE { ?s v:email \"secret-sparql@x.org\" }"
+        )
+        .unwrap(),
         vec![Some(v("b"))]
     );
     drop(db);
-    for needle in ["secret-rust", "secret-sparql", "secret-cypher", "secret-set"] {
-        assert!(!plaintext_in_file(&path, needle.as_bytes()), "{needle} is in the file");
+    for needle in [
+        "secret-rust",
+        "secret-sparql",
+        "secret-cypher",
+        "secret-set",
+    ] {
+        assert!(
+            !plaintext_in_file(&path, needle.as_bytes()),
+            "{needle} is in the file"
+        );
     }
 }
 
@@ -643,14 +873,18 @@ impl tm_core::seal::KeyProvider for Vault {
     }
     fn fetch(&self, reference: &str) -> Result<Vec<u8>> {
         if self.down.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(Error::KeyUnavailable { reason: "the vault is down".into() });
+            return Err(Error::KeyUnavailable {
+                reason: "the vault is down".into(),
+            });
         }
         self.keys
             .lock()
             .unwrap()
             .get(reference)
             .cloned()
-            .ok_or_else(|| Error::KeyUnavailable { reason: "no such key".into() })
+            .ok_or_else(|| Error::KeyUnavailable {
+                reason: "no such key".into(),
+            })
     }
     fn destroy(&self, reference: &str) -> Result<()> {
         self.keys.lock().unwrap().remove(reference);
@@ -671,14 +905,22 @@ fn an_external_provider_holds_the_key_and_destroys_it_on_erasure() {
     let db = Db::open(&path, opts(&vault)).unwrap();
     seed(&db);
     // the file holds a reference, never the key
-    let rows = db.read_sql("SELECT key IS NULL, provider_ref IS NOT NULL FROM seal_key").unwrap();
-    assert!(rows.iter().all(|r| r[0] == SqlValue::Integer(1) && r[1] == SqlValue::Integer(1)), "{rows:?}");
+    let rows = db
+        .read_sql("SELECT key IS NULL, provider_ref IS NOT NULL FROM seal_key")
+        .unwrap();
+    assert!(
+        rows.iter()
+            .all(|r| r[0] == SqlValue::Integer(1) && r[1] == SqlValue::Integer(1)),
+        "{rows:?}"
+    );
     assert_eq!(emails(&db), vec![Some(Value::str("a@x.org"))]);
     // an outage makes sealed values unavailable, and only them
     vault.down.store(true, std::sync::atomic::Ordering::SeqCst);
     drop(db);
     let db = Db::open(&path, opts(&vault)).unwrap();
-    let r = db.now().sparql(&format!("{P}SELECT ?e WHERE {{ v:alice v:email ?e }}"));
+    let r = db
+        .now()
+        .sparql(&format!("{P}SELECT ?e WHERE {{ v:alice v:email ?e }}"));
     assert!(matches!(r, Err(Error::KeyUnavailable { .. })), "{r:?}");
     assert_eq!(
         column(&db, &format!("{P}SELECT ?n WHERE {{ v:alice v:name ?n }}")),
@@ -687,7 +929,10 @@ fn an_external_provider_holds_the_key_and_destroys_it_on_erasure() {
     // back up, erasure destroys the provider's key
     vault.down.store(false, std::sync::atomic::Ordering::SeqCst);
     let before = vault.keys.lock().unwrap().len();
-    db.transact(TxOptions::default(), |tx| tx.erase_subject(v("alice")).map(|_| ())).unwrap();
+    db.transact(TxOptions::default(), |tx| {
+        tx.erase_subject(v("alice")).map(|_| ())
+    })
+    .unwrap();
     assert_eq!(vault.keys.lock().unwrap().len(), before - 1);
     assert_eq!(emails(&db), vec![Some(Value::Erased)]);
     // bob's key is untouched
@@ -702,7 +947,14 @@ mod redb {
     use super::*;
 
     fn open_redb(path: &std::path::Path) -> Db {
-        Db::open(path, OpenOptions { backend: Backend::Redb, ..OpenOptions::default() }).unwrap()
+        Db::open(
+            path,
+            OpenOptions {
+                backend: Backend::Redb,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap()
     }
 
     // @tg: verifies:: [[openspec:crypto-shredding#Reading sealed values]]
@@ -718,12 +970,19 @@ mod redb {
             vec![Some(Value::str("bob@example.com"))]
         );
         db.sync().unwrap();
-        assert!(!plaintext_in_file(&path, b"a@x.org"), "a sealed value is not plaintext");
+        assert!(
+            !plaintext_in_file(&path, b"a@x.org"),
+            "a sealed value is not plaintext"
+        );
         assert!(!plaintext_in_file(&path, b"bob@example.com"));
         // plaintext under a sensitive predicate has no way in
         drop(db);
         let db = open_redb(&path);
-        assert_eq!(emails(&db), vec![Some(Value::str("a@x.org"))], "keys survive a reopen");
+        assert_eq!(
+            emails(&db),
+            vec![Some(Value::str("a@x.org"))],
+            "keys survive a reopen"
+        );
     }
 
     // @tg: verifies:: [[openspec:crypto-shredding#Erase transaction#Erased value]]
@@ -736,7 +995,10 @@ mod redb {
         let report = db
             .transact(TxOptions::default(), |tx| {
                 assert!(tx.erase_subject(v("alice"))?);
-                assert!(!tx.erase_subject(v("alice"))?, "a second erase finds no live key");
+                assert!(
+                    !tx.erase_subject(v("alice"))?,
+                    "a second erase finds no live key"
+                );
                 Ok(())
             })
             .unwrap();
@@ -755,7 +1017,11 @@ mod redb {
         assert!(bob_key[0].is_live());
         drop(db);
         let db = open_redb(&path);
-        assert_eq!(emails(&db), vec![Some(Value::Erased)], "erasure survives a reopen");
+        assert_eq!(
+            emails(&db),
+            vec![Some(Value::Erased)],
+            "erasure survives a reopen"
+        );
     }
 
     // @tg: verifies:: [[openspec:crypto-shredding#Reading sealed values#Query by value with unbound subject]]
@@ -769,10 +1035,18 @@ mod redb {
             vec![Some(v("alice"))]
         );
         assert_eq!(
-            subjects(&db, "SELECT ?s WHERE { ?s v:email ?e FILTER(?e = \"a@x.org\") }").unwrap(),
+            subjects(
+                &db,
+                "SELECT ?s WHERE { ?s v:email ?e FILTER(?e = \"a@x.org\") }"
+            )
+            .unwrap(),
             vec![Some(v("alice"))]
         );
-        assert!(subjects(&db, "SELECT ?s WHERE { ?s v:email \"nobody@x.org\" }").unwrap().is_empty());
+        assert!(
+            subjects(&db, "SELECT ?s WHERE { ?s v:email \"nobody@x.org\" }")
+                .unwrap()
+                .is_empty()
+        );
         for q in [
             "SELECT ?s WHERE { ?s v:email ?e FILTER(?e > \"b\") }",
             "SELECT ?s WHERE { ?s v:email ?e } ORDER BY ?e",
@@ -782,11 +1056,19 @@ mod redb {
         }
         let r = db
             .now()
-            .cypher("MATCH (n {email: 'a@x.org'}) RETURN n.name AS name", &Default::default())
+            .cypher(
+                "MATCH (n {email: 'a@x.org'}) RETURN n.name AS name",
+                &Default::default(),
+            )
             .unwrap();
         assert_eq!(r.to_json()["rows"][0][0], "Alice", "{:?}", r.to_json());
-        db.transact(TxOptions::default(), |tx| tx.erase_subject(v("alice")).map(|_| ())).unwrap();
-        assert!(subjects(&db, "SELECT ?s WHERE { ?s v:email \"a@x.org\" }").unwrap().is_empty());
+        db.transact(TxOptions::default(), |tx| {
+            tx.erase_subject(v("alice")).map(|_| ())
+        })
+        .unwrap();
+        assert!(subjects(&db, "SELECT ?s WHERE { ?s v:email \"a@x.org\" }")
+            .unwrap()
+            .is_empty());
     }
 
     // @tg: verifies:: [[openspec:crypto-shredding#Erase transaction#No key or plaintext left in the file]]
@@ -798,15 +1080,30 @@ mod redb {
         seed(&db);
         let key = {
             let r = db.redb_store().unwrap().open_read().unwrap();
-            let alice = tm_core::term::lookup_value(&r, &v("alice")).unwrap().unwrap();
-            tm_core::store::ReadStore::seal_key_row(&r, alice.raw(), 1).unwrap().unwrap().key.unwrap()
+            let alice = tm_core::term::lookup_value(&r, &v("alice"))
+                .unwrap()
+                .unwrap();
+            tm_core::store::ReadStore::seal_key_row(&r, alice.raw(), 1)
+                .unwrap()
+                .unwrap()
+                .key
+                .unwrap()
         };
         assert!(key.len() >= 32);
         db.sync().unwrap();
-        assert!(plaintext_in_file(&path, &key), "the raw key is in the file before the erase");
-        db.transact(TxOptions::default(), |tx| tx.erase_subject(v("alice")).map(|_| ())).unwrap();
+        assert!(
+            plaintext_in_file(&path, &key),
+            "the raw key is in the file before the erase"
+        );
+        db.transact(TxOptions::default(), |tx| {
+            tx.erase_subject(v("alice")).map(|_| ())
+        })
+        .unwrap();
         db.sync().unwrap();
-        assert!(!plaintext_in_file(&path, &key), "an old page still holds the key");
+        assert!(
+            !plaintext_in_file(&path, &key),
+            "an old page still holds the key"
+        );
         assert!(!plaintext_in_file(&path, b"a@x.org"));
         // bob's key is untouched
         assert_eq!(
@@ -832,7 +1129,9 @@ mod redb {
         assert_eq!(emails(&db), vec![Some(Value::str("a@x.org"))]);
         drop(db);
         let db = open_redb(&path);
-        let r = db.now().sparql(&format!("{P}SELECT ?e WHERE {{ v:alice v:email ?e }}"));
+        let r = db
+            .now()
+            .sparql(&format!("{P}SELECT ?e WHERE {{ v:alice v:email ?e }}"));
         assert!(matches!(r, Err(Error::KeyUnavailable { .. })), "{r:?}");
         assert_eq!(
             column(&db, &format!("{P}SELECT ?n WHERE {{ v:alice v:name ?n }}")),
@@ -857,7 +1156,10 @@ mod redb {
         drop(db);
         let db = Db::open(&path, opts(&vault)).unwrap();
         let before = vault.keys.lock().unwrap().len();
-        db.transact(TxOptions::default(), |tx| tx.erase_subject(v("alice")).map(|_| ())).unwrap();
+        db.transact(TxOptions::default(), |tx| {
+            tx.erase_subject(v("alice")).map(|_| ())
+        })
+        .unwrap();
         assert_eq!(vault.keys.lock().unwrap().len(), before - 1);
         assert_eq!(emails(&db), vec![Some(Value::Erased)]);
         assert_eq!(
@@ -873,7 +1175,10 @@ mod redb {
         let a = dir.path().join("a.redb");
         let db = open_redb(&a);
         seed(&db);
-        db.transact(TxOptions::default(), |tx| tx.erase_subject(v("bob")).map(|_| ())).unwrap();
+        db.transact(TxOptions::default(), |tx| {
+            tx.erase_subject(v("bob")).map(|_| ())
+        })
+        .unwrap();
         drop(db);
         let b = dir.path().join("b.db");
         tiramemsu::convert(&a, &b, Backend::Sqlite).unwrap();
@@ -903,12 +1208,23 @@ mod redb {
         define_model(&db);
         let mut eid = None;
         db.transact(TxOptions::default(), |tx| {
-            eid = Some(tx.assert(v("alice"), v("email"), Value::str("second@x.org"), Valid::ALWAYS)?.eid());
+            eid = Some(
+                tx.assert(
+                    v("alice"),
+                    v("email"),
+                    Value::str("second@x.org"),
+                    Valid::ALWAYS,
+                )?
+                .eid(),
+            );
             Ok(())
         })
         .unwrap();
         let err = db
-            .transact(TxOptions::default(), |tx| tx.set_embedding(eid.unwrap(), v("m"), &[1.0, 0.0]).map(|_| ()))
+            .transact(TxOptions::default(), |tx| {
+                tx.set_embedding(eid.unwrap(), v("m"), &[1.0, 0.0])
+                    .map(|_| ())
+            })
             .unwrap_err();
         assert!(matches!(err, Error::SealedValue { .. }), "{err}");
     }
@@ -922,26 +1238,45 @@ mod redb {
         define_model(&db);
         let mut eids = (None, None);
         db.transact(TxOptions::default(), |tx| {
-            let a = tx.assert(v("alice"), v("worksAt"), v("acme"), Valid::ALWAYS)?.eid();
-            let b = tx.assert(v("bob"), v("worksAt"), v("acme"), Valid::ALWAYS)?.eid();
+            let a = tx
+                .assert(v("alice"), v("worksAt"), v("acme"), Valid::ALWAYS)?
+                .eid();
+            let b = tx
+                .assert(v("bob"), v("worksAt"), v("acme"), Valid::ALWAYS)?
+                .eid();
             tx.set_embedding(a, v("m"), &[1.0, 0.0])?;
             tx.set_embedding(b, v("m"), &[0.0, 1.0])?;
             eids = (Some(a), Some(b));
             Ok(())
         })
         .unwrap();
-        db.transact(TxOptions::default(), |tx| tx.erase_subject(v("alice")).map(|_| ())).unwrap();
+        db.transact(TxOptions::default(), |tx| {
+            tx.erase_subject(v("alice")).map(|_| ())
+        })
+        .unwrap();
         let r = db.redb_store().unwrap().open_read().unwrap();
         let m = tm_core::term::lookup_value(&r, &v("m")).unwrap().unwrap();
-        let rows: Vec<_> = tm_core::store::ReadStore::embeddings(&r, m.raw()).unwrap().map(|e| e.unwrap().eid).collect();
+        let rows: Vec<_> = tm_core::store::ReadStore::embeddings(&r, m.raw())
+            .unwrap()
+            .map(|e| e.unwrap().eid)
+            .collect();
         assert_eq!(rows, vec![eids.1.unwrap().oid().raw()]);
     }
 
     fn forked_redb(dir: &std::path::Path) -> (Db, Db) {
         let db = open_redb(&dir.join("p.redb"));
         seed(&db);
-        let info = db.fork(dir.join("c.redb"), &ForkOptions::default()).unwrap();
-        let child = Db::open(&info.path, OpenOptions { backend: Backend::Redb, ..OpenOptions::default() }).unwrap();
+        let info = db
+            .fork(dir.join("c.redb"), &ForkOptions::default())
+            .unwrap();
+        let child = Db::open(
+            &info.path,
+            OpenOptions {
+                backend: Backend::Redb,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
         (db, child)
     }
 
@@ -952,7 +1287,12 @@ mod redb {
         let (db, child) = forked_redb(dir.path());
         child
             .transact(TxOptions::default(), |tx| {
-                tx.assert(v("carol"), v("email"), Value::str("carol-secret@x.org"), Valid::ALWAYS)?;
+                tx.assert(
+                    v("carol"),
+                    v("email"),
+                    Value::str("carol-secret@x.org"),
+                    Valid::ALWAYS,
+                )?;
                 Ok(())
             })
             .unwrap();
@@ -963,9 +1303,18 @@ mod redb {
             vec![Some(v("carol"))]
         );
         db.sync().unwrap();
-        assert!(!plaintext_in_file(&dir.path().join("p.redb"), b"carol-secret@x.org"));
-        db.transact(TxOptions::default(), |tx| tx.erase_subject(v("carol")).map(|_| ())).unwrap();
-        assert_eq!(subjects(&db, "SELECT ?e WHERE { v:carol v:email ?e }").unwrap(), vec![Some(Value::Erased)]);
+        assert!(!plaintext_in_file(
+            &dir.path().join("p.redb"),
+            b"carol-secret@x.org"
+        ));
+        db.transact(TxOptions::default(), |tx| {
+            tx.erase_subject(v("carol")).map(|_| ())
+        })
+        .unwrap();
+        assert_eq!(
+            subjects(&db, "SELECT ?e WHERE { v:carol v:email ?e }").unwrap(),
+            vec![Some(Value::Erased)]
+        );
         assert_eq!(
             subjects(&child, "SELECT ?e WHERE { v:carol v:email ?e }").unwrap(),
             vec![Some(Value::str("carol-secret@x.org"))]
@@ -977,12 +1326,22 @@ mod redb {
     fn a_childs_erasure_is_propagated_only_on_request_on_redb() {
         let dir = tempfile::tempdir().unwrap();
         let (db, child) = forked_redb(dir.path());
-        child.transact(TxOptions::default(), |tx| tx.erase_subject(v("alice")).map(|_| ())).unwrap();
+        child
+            .transact(TxOptions::default(), |tx| {
+                tx.erase_subject(v("alice")).map(|_| ())
+            })
+            .unwrap();
         let r = db.merge_back(&child, &MergeBackOptions::default()).unwrap();
         assert_eq!(r.erased_in_child, vec![v("alice")]);
         assert_eq!(emails(&db), vec![Some(Value::str("a@x.org"))]);
         let r = db
-            .merge_back(&child, &MergeBackOptions { propagate_erasure: true, ..Default::default() })
+            .merge_back(
+                &child,
+                &MergeBackOptions {
+                    propagate_erasure: true,
+                    ..Default::default()
+                },
+            )
             .unwrap();
         assert_eq!(r.erasures_propagated, vec![v("alice")]);
         assert_eq!(emails(&db), vec![Some(Value::Erased)]);
@@ -994,7 +1353,9 @@ mod redb {
         let dir = tempfile::tempdir().unwrap();
         let (db, _child) = forked_redb(dir.path());
         let report = db
-            .transact(TxOptions::default(), |tx| tx.erase_subject(v("alice")).map(|_| ()))
+            .transact(TxOptions::default(), |tx| {
+                tx.erase_subject(v("alice")).map(|_| ())
+            })
             .unwrap();
         assert_eq!(report.forks_holding_key.len(), 1);
     }
@@ -1010,9 +1371,17 @@ mod redb {
         })
         .unwrap();
         let used = db.transact(TxOptions::default(), |tx| {
-            tx.assert(v("phone"), Value::iri("urn:tiramemsu:sys:sensitive"), Value::Bool(true), Valid::ALWAYS)?;
+            tx.assert(
+                v("phone"),
+                Value::iri("urn:tiramemsu:sys:sensitive"),
+                Value::Bool(true),
+                Valid::ALWAYS,
+            )?;
             Ok(())
         });
-        assert!(matches!(used, Err(Error::SchemaConflict { .. })), "{used:?}");
+        assert!(
+            matches!(used, Err(Error::SchemaConflict { .. })),
+            "{used:?}"
+        );
     }
 }

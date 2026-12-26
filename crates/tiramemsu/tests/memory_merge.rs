@@ -1,6 +1,8 @@
 //! Peer sync (OpenSpec change `add-memory-merge`): origin registry, peers, change
 //! sets and merge.
 
+#![cfg(all(feature = "sparql", feature = "cypher"))]
+
 use tiramemsu::*;
 use tm_core::SqlValue;
 
@@ -41,7 +43,13 @@ fn a_fork_becomes_a_peer_with_the_registry_and_inherited_ranges() {
     assert_eq!((a.origin, a.new), (2, true));
     // the root took 1, the fork 2, and both files know both
     assert_eq!((p.origin().unwrap(), c.origin().unwrap()), (1, 2));
-    let reg = |db: &Db| db.origins().unwrap().into_iter().map(|o| (o.n, o.uuid)).collect::<Vec<_>>();
+    let reg = |db: &Db| {
+        db.origins()
+            .unwrap()
+            .into_iter()
+            .map(|o| (o.n, o.uuid))
+            .collect::<Vec<_>>()
+    };
     assert_eq!(reg(&p), reg(&c));
     assert_eq!(reg(&p).len(), 2);
     // calling it again changes nothing
@@ -59,7 +67,10 @@ fn set_origin_numbers_a_file_once() {
     assert_eq!(p.origin().unwrap(), 7);
     p.set_origin(7).unwrap();
     assert!(matches!(p.set_origin(8), Err(Error::OriginConflict { .. })));
-    assert!(matches!(open(dir.path(), "q.db").set_origin(0), Err(Error::OriginConflict { .. })));
+    assert!(matches!(
+        open(dir.path(), "q.db").set_origin(0),
+        Err(Error::OriginConflict { .. })
+    ));
     // a fork takes its number from its parent
     let c = fork(&p, dir.path(), "c.db");
     assert!(matches!(c.set_origin(9), Err(Error::OriginConflict { .. })));
@@ -74,11 +85,17 @@ fn a_merged_back_fork_cannot_become_a_peer_and_a_peer_cannot_merge_back() {
     let merged = fork(&p, dir.path(), "m.db");
     assert_one(&merged, "x", "p", "o");
     p.merge_back(&merged, &MergeBackOptions::default()).unwrap();
-    assert!(matches!(p.make_peer(&merged), Err(Error::Unsupported { .. })));
+    assert!(matches!(
+        p.make_peer(&merged),
+        Err(Error::Unsupported { .. })
+    ));
     let peer = fork(&p, dir.path(), "peer.db");
     p.make_peer(&peer).unwrap();
     assert_one(&peer, "y", "p", "o");
-    assert!(matches!(p.merge_back(&peer, &MergeBackOptions::default()), Err(Error::Unsupported { .. })));
+    assert!(matches!(
+        p.merge_back(&peer, &MergeBackOptions::default()),
+        Err(Error::Unsupported { .. })
+    ));
 }
 
 // @tg: verifies:: [[openspec:memory-merge#Peer assignment refusals#Fork made at a checkpoint cannot become a peer]]
@@ -87,10 +104,19 @@ fn a_fork_made_at_a_checkpoint_and_a_fork_of_a_fork_without_a_number() {
     let dir = tempfile::tempdir().unwrap();
     let p = open(dir.path(), "p.db");
     assert_one(&p, "a", "p", "o");
-    p.transact(TxOptions::default(), |tx| tx.tag("early", &TxRef::Now).map(|_| ())).unwrap();
+    p.transact(TxOptions::default(), |tx| {
+        tx.tag("early", &TxRef::Now).map(|_| ())
+    })
+    .unwrap();
     assert_one(&p, "b", "p", "o");
     let info = p
-        .fork(dir.path().join("at.db"), &ForkOptions { at: Some(TxRef::Tag("early".into())), ..Default::default() })
+        .fork(
+            dir.path().join("at.db"),
+            &ForkOptions {
+                at: Some(TxRef::Tag("early".into())),
+                ..Default::default()
+            },
+        )
         .unwrap();
     let at = Db::open(&info.path, OpenOptions::default()).unwrap();
     assert!(matches!(p.make_peer(&at), Err(Error::Unsupported { .. })));
@@ -101,12 +127,17 @@ fn a_fork_made_at_a_checkpoint_and_a_fork_of_a_fork_without_a_number() {
     assert!(matches!(c.make_peer(&g), Err(Error::OriginUnset)));
     // and an unrelated file is not its fork
     let other = open(dir.path(), "other.db");
-    assert!(matches!(p.make_peer(&other), Err(Error::UnknownFork { .. })));
+    assert!(matches!(
+        p.make_peer(&other),
+        Err(Error::UnknownFork { .. })
+    ));
 }
 
 fn notes(db: &Db, subject_iri: &str) -> Vec<Option<Value>> {
     db.now()
-        .sparql(&format!("SELECT ?n WHERE {{ <{subject_iri}> <urn:tiramemsu:v:note> ?n }}"))
+        .sparql(&format!(
+            "SELECT ?n WHERE {{ <{subject_iri}> <urn:tiramemsu:v:note> ?n }}"
+        ))
         .unwrap()
         .solutions()
         .unwrap()
@@ -124,7 +155,9 @@ fn cited_iris_keep_working_after_joining_a_fleet_and_dotted_forms_resolve() {
     let e = assert_one(&p, "a", "p", "o");
     let plain = format!("urn:tiramemsu:stmt:{}", e.n());
     p.now()
-        .sparql(&format!("INSERT DATA {{ <{plain}> <urn:tiramemsu:v:note> \"before\" }}"))
+        .sparql(&format!(
+            "INSERT DATA {{ <{plain}> <urn:tiramemsu:v:note> \"before\" }}"
+        ))
         .unwrap();
     let c = fork(&p, dir.path(), "c.db");
     p.make_peer(&c).unwrap();
@@ -137,7 +170,9 @@ fn cited_iris_keep_working_after_joining_a_fleet_and_dotted_forms_resolve() {
     assert_eq!(notes(&c, &plain), vec![Some(Value::str("before"))]);
     // and a write through the dotted form lands on the same statement
     p.now()
-        .sparql(&format!("INSERT DATA {{ <{dotted}> <urn:tiramemsu:v:note> \"after\" }}"))
+        .sparql(&format!(
+            "INSERT DATA {{ <{dotted}> <urn:tiramemsu:v:note> \"after\" }}"
+        ))
         .unwrap();
     assert_eq!(notes(&p, &plain).len(), 2);
 }
@@ -149,9 +184,9 @@ fn an_unregistered_foreign_origin_is_rejected() {
     let p = open(dir.path(), "p.db");
     let e = assert_one(&p, "a", "p", "o");
     let foreign = format!("urn:tiramemsu:stmt:2.{}", e.n());
-    let r = p
-        .now()
-        .sparql(&format!("INSERT DATA {{ <{foreign}> <urn:tiramemsu:v:note> \"x\" }}"));
+    let r = p.now().sparql(&format!(
+        "INSERT DATA {{ <{foreign}> <urn:tiramemsu:v:note> \"x\" }}"
+    ));
     assert!(matches!(r, Err(Error::Unsupported { .. })), "{r:?}");
 }
 
@@ -207,21 +242,33 @@ fn a_statement_keeps_one_canonical_id_across_files() {
     let e = assert_one(&f.a, "x", "p", "o");
     let cs = export(&f.a, 0);
     assert_eq!(cs.origin, 2);
-    let st = cs.statements.iter().find(|s| s.id.counter == e.n()).unwrap();
+    let st = cs
+        .statements
+        .iter()
+        .find(|s| s.id.counter == e.n())
+        .unwrap();
     assert_eq!(st.id.origin, 2);
     let r = f.p.merge(&cs, &MergeOptions::default()).unwrap();
     assert_eq!(r.inserted.len(), 1);
     // P holds it as origin 2, rendered with the dotted form
     assert_eq!(r.inserted[0].oid().origin(), Some(2));
-    assert_eq!(Value::Stmt(r.inserted[0]).lexical(), format!("urn:tiramemsu:stmt:2.{}", e.n()));
+    assert_eq!(
+        Value::Stmt(r.inserted[0]).lexical(),
+        format!("urn:tiramemsu:stmt:2.{}", e.n())
+    );
     // B merges P's relay and holds the same canonical statement
     let relay = export(&f.p, 0);
     let rb = f.b.merge(&relay, &MergeOptions::default()).unwrap();
-    assert!(rb.inserted.iter().any(|x| Value::Stmt(*x).lexical().ends_with(&format!("2.{}", e.n()))));
+    assert!(rb
+        .inserted
+        .iter()
+        .any(|x| Value::Stmt(*x).lexical().ends_with(&format!("2.{}", e.n()))));
     // A still holds it as local
     assert_eq!(e.oid().origin(), Some(0));
     // and merging A's own change set at A inserts nothing (own statements come home)
-    let back = f.a.merge(&export(&f.p, 0), &MergeOptions::default()).unwrap();
+    let back =
+        f.a.merge(&export(&f.p, 0), &MergeOptions::default())
+            .unwrap();
     assert!(back.inserted.is_empty(), "{back:?}");
 }
 
@@ -233,7 +280,11 @@ fn a_known_id_with_other_content_is_a_merge_conflict() {
     let mut cs = export(&f.a, 0);
     f.p.merge(&cs, &MergeOptions::default()).unwrap();
     let before = all_of(&f.p);
-    let st = cs.statements.iter_mut().find(|s| matches!(&s.o, CTerm::Value(Value::Iri(i)) if i.ends_with(":o"))).unwrap();
+    let st = cs
+        .statements
+        .iter_mut()
+        .find(|s| matches!(&s.o, CTerm::Value(Value::Iri(i)) if i.ends_with(":o")))
+        .unwrap();
     st.o = CTerm::Value(v("different"));
     let err = f.p.merge(&cs, &MergeOptions::default()).unwrap_err();
     assert!(matches!(err, Error::MergeConflict { .. }), "{err}");
@@ -245,14 +296,22 @@ fn a_known_id_with_other_content_is_a_merge_conflict() {
 fn a_remote_retraction_cascades_local_layers() {
     let f = fleet();
     let e = assert_one(&f.a, "x", "p", "o");
-    f.p.merge(&export(&f.a, 0), &MergeOptions::default()).unwrap();
+    f.p.merge(&export(&f.a, 0), &MergeOptions::default())
+        .unwrap();
     // P layers a note on A's statement, through the dotted form
     let iri = format!("urn:tiramemsu:stmt:2.{}", e.n());
-    f.p.now().sparql(&format!("INSERT DATA {{ <{iri}> <urn:tiramemsu:v:note> \"x\" }}")).unwrap();
+    f.p.now()
+        .sparql(&format!(
+            "INSERT DATA {{ <{iri}> <urn:tiramemsu:v:note> \"x\" }}"
+        ))
+        .unwrap();
     // A retracts and P merges the retraction
     let since = f.a.last_t().unwrap();
-    f.a.transact(TxOptions::default(), |tx| tx.retract(e).map(|_| ())).unwrap();
-    let r = f.p.merge(&export(&f.a, since), &MergeOptions::default()).unwrap();
+    f.a.transact(TxOptions::default(), |tx| tx.retract(e).map(|_| ()))
+        .unwrap();
+    let r =
+        f.p.merge(&export(&f.a, since), &MergeOptions::default())
+            .unwrap();
     assert_eq!(r.retracted.len(), 1);
     assert_eq!(r.retracted[0].1, RetKind::Explicit);
     assert_eq!(r.cascaded.len(), 1, "the local note");
@@ -279,12 +338,29 @@ fn origin_time_is_kept_and_t_add_is_the_merge_transaction() {
     let f = fleet();
     let e = assert_one(&f.a, "x", "p", "o");
     let cs = export(&f.a, 0);
-    let st = cs.statements.iter().find(|s| s.id.counter == e.n()).unwrap().clone();
+    let st = cs
+        .statements
+        .iter()
+        .find(|s| s.id.counter == e.n())
+        .unwrap()
+        .clone();
     let r = f.p.merge(&cs, &MergeOptions::default()).unwrap();
     let merged = r.inserted[0];
-    let t_add = f.p.history().triples(None, None, None).unwrap().into_iter().find(|t| t.eid == merged).unwrap().t_add;
+    let t_add =
+        f.p.history()
+            .triples(None, None, None)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.eid == merged)
+            .unwrap()
+            .t_add;
     assert_eq!(t_add.0, f.p.last_t().unwrap());
-    let rows = f.p.read_sql(&format!("SELECT origin, origin_t, origin_instant FROM merged_from WHERE eid = {}", merged.oid().raw())).unwrap();
+    let rows =
+        f.p.read_sql(&format!(
+            "SELECT origin, origin_t, origin_instant FROM merged_from WHERE eid = {}",
+            merged.oid().raw()
+        ))
+        .unwrap();
     assert_eq!(rows[0][0], SqlValue::Integer(2));
     assert_eq!(rows[0][1], SqlValue::Integer(st.origin_t));
     assert_eq!(rows[0][2], SqlValue::Integer(st.origin_instant));
@@ -301,10 +377,15 @@ fn a_late_arrival_on_a_retracted_base_converges_in_either_order() {
     f.b.merge(&first, &MergeOptions::default()).unwrap();
     // A retracts the base, B layers a note on it
     let a_mark = f.a.last_t().unwrap();
-    f.a.transact(TxOptions::default(), |tx| tx.retract(base).map(|_| ())).unwrap();
+    f.a.transact(TxOptions::default(), |tx| tx.retract(base).map(|_| ()))
+        .unwrap();
     let iri = format!("urn:tiramemsu:stmt:2.{}", base.n());
     let b_mark = f.b.last_t().unwrap();
-    f.b.now().sparql(&format!("INSERT DATA {{ <{iri}> <urn:tiramemsu:v:note> \"late\" }}")).unwrap();
+    f.b.now()
+        .sparql(&format!(
+            "INSERT DATA {{ <{iri}> <urn:tiramemsu:v:note> \"late\" }}"
+        ))
+        .unwrap();
     let retraction = export(&f.a, a_mark);
     let layer = export(&f.b, b_mark);
     // P merges the retraction first, then the layer
@@ -313,7 +394,11 @@ fn a_late_arrival_on_a_retracted_base_converges_in_either_order() {
     assert_eq!(r1.late_arrivals.len(), 1);
     // a fourth file would take them the other way round: use A itself
     let r2 = f.a.merge(&layer, &MergeOptions::default()).unwrap();
-    assert_eq!(r2.late_arrivals.len(), 1, "the layer arrives over the retracted base in A too");
+    assert_eq!(
+        r2.late_arrivals.len(),
+        1,
+        "the layer arrives over the retracted base in A too"
+    );
     let note_state = |db: &Db| {
         let v = db.history();
         v.triples(None, None, None)
@@ -328,7 +413,8 @@ fn a_late_arrival_on_a_retracted_base_converges_in_either_order() {
 }
 
 fn exchange(from: &Db, to: &Db, since: u64) -> MergeReport {
-    to.merge(&export(from, since), &MergeOptions::default()).unwrap()
+    to.merge(&export(from, since), &MergeOptions::default())
+        .unwrap()
 }
 
 type Content = Vec<(String, Value, Value, bool)>;
@@ -346,26 +432,46 @@ fn files_converge_whatever_the_order_and_repetition_of_merges() {
         let e1 = assert_one(&f.a, "x", "p", "one");
         assert_one(&f.b, "y", "p", "two");
         assert_one(&f.p, "z", "p", "three");
-        f.a.transact(TxOptions::default(), |tx| tx.retract(e1).map(|_| ())).unwrap();
+        f.a.transact(TxOptions::default(), |tx| tx.retract(e1).map(|_| ()))
+            .unwrap();
         f
     };
     let order1 = build();
-    for (from, to) in [(&order1.a, &order1.p), (&order1.b, &order1.p), (&order1.p, &order1.a), (&order1.p, &order1.b)] {
+    for (from, to) in [
+        (&order1.a, &order1.p),
+        (&order1.b, &order1.p),
+        (&order1.p, &order1.a),
+        (&order1.p, &order1.b),
+    ] {
         exchange(from, to, 0);
     }
     exchange(&order1.a, &order1.b, 0);
     exchange(&order1.b, &order1.a, 0);
     let order2 = build();
-    for (from, to) in [(&order2.b, &order2.a), (&order2.a, &order2.b), (&order2.p, &order2.b), (&order2.b, &order2.p), (&order2.a, &order2.p), (&order2.p, &order2.a)] {
+    for (from, to) in [
+        (&order2.b, &order2.a),
+        (&order2.a, &order2.b),
+        (&order2.p, &order2.b),
+        (&order2.b, &order2.p),
+        (&order2.a, &order2.p),
+        (&order2.p, &order2.a),
+    ] {
         exchange(from, to, 0);
     }
     // repeating changes nothing
-    for (from, to) in [(&order2.a, &order2.p), (&order2.b, &order2.p), (&order2.p, &order2.a)] {
+    for (from, to) in [
+        (&order2.a, &order2.p),
+        (&order2.b, &order2.p),
+        (&order2.p, &order2.a),
+    ] {
         exchange(from, to, 0);
     }
     // compare by predicate/object/retracted (ids are rendered per file, so compare canonical text)
     let norm = |db: &Db| -> Vec<(String, Value, bool)> {
-        let mut v: Vec<_> = content(db).into_iter().map(|(id, _p, o, r)| (id, o, r)).collect();
+        let mut v: Vec<_> = content(db)
+            .into_iter()
+            .map(|(id, _p, o, r)| (id, o, r))
+            .collect();
         v.sort_by(|a, b| a.0.cmp(&b.0));
         v
     };
@@ -373,15 +479,27 @@ fn files_converge_whatever_the_order_and_repetition_of_merges() {
     let want = norm(&order1.p);
     assert_eq!(want.len(), 3);
     for db in [&order1.a, &order1.b] {
-        assert_eq!(norm(db).iter().map(|x| (&x.1, x.2)).collect::<Vec<_>>().len(), 3);
+        assert_eq!(
+            norm(db)
+                .iter()
+                .map(|x| (&x.1, x.2))
+                .collect::<Vec<_>>()
+                .len(),
+            3
+        );
     }
     // canonical ids differ in rendering only for own statements: compare objects and retraction
     let objs = |db: &Db| {
-        let mut v: Vec<(String, bool)> = content(db).into_iter().map(|(_, _, o, r)| (o.lexical(), r)).collect();
+        let mut v: Vec<(String, bool)> = content(db)
+            .into_iter()
+            .map(|(_, _, o, r)| (o.lexical(), r))
+            .collect();
         v.sort();
         v
     };
-    for db in [&order1.a, &order1.b, &order1.p, &order2.a, &order2.b, &order2.p] {
+    for db in [
+        &order1.a, &order1.b, &order1.p, &order2.a, &order2.b, &order2.p,
+    ] {
         assert_eq!(objs(db), objs(&order1.p));
     }
     assert!(objs(&order1.p).contains(&("urn:tiramemsu:v:one".to_string(), true)));
@@ -405,7 +523,13 @@ fn only_new_changes_are_sent() {
             _ => None,
         })
         .collect();
-    assert_eq!(user, vec!["urn:tiramemsu:v:new1".to_string(), "urn:tiramemsu:v:new2".to_string()]);
+    assert_eq!(
+        user,
+        vec![
+            "urn:tiramemsu:v:new1".to_string(),
+            "urn:tiramemsu:v:new2".to_string()
+        ]
+    );
     assert_eq!((next.since_t, next.to_t), (mark, mark + 2));
 }
 
@@ -414,18 +538,33 @@ fn only_new_changes_are_sent() {
 fn a_peer_is_not_sent_its_own_assertions_but_its_retractions() {
     let f = fleet();
     let e = assert_one(&f.b, "x", "p", "o");
-    let merged = f.p.merge(&export(&f.b, 0), &MergeOptions::default()).unwrap().inserted[0];
+    let merged =
+        f.p.merge(&export(&f.b, 0), &MergeOptions::default())
+            .unwrap()
+            .inserted[0];
     let mark = f.p.last_t().unwrap();
     // P retracts B's merged statement and exports for B
-    f.p.transact(TxOptions::default(), |tx| tx.retract(merged).map(|_| ())).unwrap();
+    f.p.transact(TxOptions::default(), |tx| tx.retract(merged).map(|_| ()))
+        .unwrap();
     let uuid = f.b.identity().unwrap().uuid;
-    let cs = f.p.export_changes_for(&uuid, &ExportOptions::default()).unwrap();
+    let cs =
+        f.p.export_changes_for(&uuid, &ExportOptions::default())
+            .unwrap();
     let _ = mark;
-    assert!(cs.statements.iter().all(|s| s.id.origin != 3), "no assertion of B's own statements");
-    assert!(cs.retractions.iter().any(|r| r.id.origin == 3 && r.id.counter == e.n()));
+    assert!(
+        cs.statements.iter().all(|s| s.id.origin != 3),
+        "no assertion of B's own statements"
+    );
+    assert!(cs
+        .retractions
+        .iter()
+        .any(|r| r.id.origin == 3 && r.id.counter == e.n()));
     // the cursor recorded what was sent
     let peers = f.p.sync_peers().unwrap();
-    assert_eq!(peers.iter().find(|p| p.uuid == uuid).unwrap().sent_to_t, cs.to_t);
+    assert_eq!(
+        peers.iter().find(|p| p.uuid == uuid).unwrap().sent_to_t,
+        cs.to_t
+    );
 }
 
 // @tg: verifies:: [[openspec:memory-merge#Merge preview#Preview matches apply]]
@@ -434,12 +573,17 @@ fn a_preview_reports_what_the_merge_does_and_commits_nothing() {
     let f = fleet();
     let e = assert_one(&f.a, "x", "p", "o");
     assert_one(&f.a, "y", "p", "o2");
-    f.a.transact(TxOptions::default(), |tx| tx.retract(e).map(|_| ())).unwrap();
+    f.a.transact(TxOptions::default(), |tx| tx.retract(e).map(|_| ()))
+        .unwrap();
     let cs = export(&f.a, 0);
     let before = (content(&f.p), f.p.last_t().unwrap());
     let pv = f.p.preview_merge(&cs, &MergeOptions::default()).unwrap();
     assert!(pv.would_commit());
-    assert_eq!((content(&f.p), f.p.last_t().unwrap()), before, "nothing committed");
+    assert_eq!(
+        (content(&f.p), f.p.last_t().unwrap()),
+        before,
+        "nothing committed"
+    );
     assert_eq!(f.p.sync_peers().unwrap().len(), 0, "no cursor moved");
     let m = pv.merge.unwrap();
     let applied = f.p.merge(&cs, &MergeOptions::default()).unwrap();
@@ -453,25 +597,56 @@ fn a_preview_reports_what_the_merge_does_and_commits_nothing() {
 #[test]
 fn retractions_of_local_statements_are_listed_and_can_be_refused() {
     let f = fleet();
-    let mine: Vec<Eid> = (0..3).map(|i| assert_one(&f.p, "x", "p", &format!("m{i}"))).collect();
+    let mine: Vec<Eid> = (0..3)
+        .map(|i| assert_one(&f.p, "x", "p", &format!("m{i}")))
+        .collect();
     // A and B must hold P's statements to retract them: fork after the writes
     let dir = tempfile::tempdir().unwrap();
     let c = fork(&f.p, dir.path(), "c.db");
     f.p.make_peer(&c).unwrap();
     let mark = c.last_t().unwrap();
     for e in &mine {
-        c.transact(TxOptions::default(), |tx| tx.retract(*e).map(|_| ())).unwrap();
+        c.transact(TxOptions::default(), |tx| tx.retract(*e).map(|_| ()))
+            .unwrap();
     }
     let cs = export(&c, mark);
-    let pv = f.p.preview_merge(&cs, &MergeOptions { max_retracts_local: Some(0) }).unwrap();
-    assert!(matches!(pv.failure, Some(Error::MergeRefused { retracts_local: 3, max: 0 })), "{:?}", pv.failure);
+    let pv =
+        f.p.preview_merge(
+            &cs,
+            &MergeOptions {
+                max_retracts_local: Some(0),
+            },
+        )
+        .unwrap();
+    assert!(
+        matches!(
+            pv.failure,
+            Some(Error::MergeRefused {
+                retracts_local: 3,
+                max: 0
+            })
+        ),
+        "{:?}",
+        pv.failure
+    );
     let before = content(&f.p);
-    let err = f.p.merge(&cs, &MergeOptions { max_retracts_local: Some(0) }).unwrap_err();
+    let err =
+        f.p.merge(
+            &cs,
+            &MergeOptions {
+                max_retracts_local: Some(0),
+            },
+        )
+        .unwrap_err();
     assert!(matches!(err, Error::MergeRefused { .. }));
     assert_eq!(content(&f.p), before);
     assert!(f.p.sync_peers().unwrap().is_empty(), "the cursor stays");
     // unlimited merges, and reports them apart
-    let ok = f.p.preview_merge(&cs, &MergeOptions::default()).unwrap().merge.unwrap();
+    let ok =
+        f.p.preview_merge(&cs, &MergeOptions::default())
+            .unwrap()
+            .merge
+            .unwrap();
     assert_eq!(ok.retracts_local.len(), 3);
 }
 
@@ -490,15 +665,23 @@ fn a_number_held_by_another_uuid_fails_the_merge_and_leaves_no_trace() {
     let before = a.origins().unwrap();
     // A is origin 2 itself, and the change set claims 2: refused as a conflict
     let err = a.merge(&cs, &MergeOptions::default()).unwrap_err();
-    assert!(matches!(err, Error::OriginConflict { origin: 2, .. }), "{err}");
+    assert!(
+        matches!(err, Error::OriginConflict { origin: 2, .. }),
+        "{err}"
+    );
     assert_eq!(a.origins().unwrap(), before);
     // C registers B as 2, then refuses another file's number 2
     c.merge(&cs, &MergeOptions::default()).unwrap();
     let d = open(dir.path(), "d.db");
     d.set_origin(2).unwrap();
     assert_one(&d, "q", "p", "o");
-    let err = c.merge(&export(&d, 0), &MergeOptions::default()).unwrap_err();
-    assert!(matches!(err, Error::OriginConflict { origin: 2, .. }), "{err}");
+    let err = c
+        .merge(&export(&d, 0), &MergeOptions::default())
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::OriginConflict { origin: 2, .. }),
+        "{err}"
+    );
 }
 
 // @tg: verifies:: [[openspec:memory-merge#Bookkeeping and derivations in sync#Tags stay local]]
@@ -506,13 +689,20 @@ fn a_number_held_by_another_uuid_fails_the_merge_and_leaves_no_trace() {
 fn tags_stay_local() {
     let f = fleet();
     for db in [&f.a, &f.p] {
-        db.transact(TxOptions::default(), |tx| tx.tag("baseline", &TxRef::Now).map(|_| ())).unwrap();
+        db.transact(TxOptions::default(), |tx| {
+            tx.tag("baseline", &TxRef::Now).map(|_| ())
+        })
+        .unwrap();
     }
     assert_one(&f.a, "x", "p", "o");
     let cs = export(&f.a, 0);
-    assert!(cs.statements.iter().all(|s| s.p.lexical() != "urn:tiramemsu:sys:tag"));
+    assert!(cs
+        .statements
+        .iter()
+        .all(|s| s.p.lexical() != "urn:tiramemsu:sys:tag"));
     f.p.merge(&cs, &MergeOptions::default()).unwrap();
-    f.a.merge(&export(&f.p, 0), &MergeOptions::default()).unwrap();
+    f.a.merge(&export(&f.p, 0), &MergeOptions::default())
+        .unwrap();
     for db in [&f.a, &f.p] {
         assert_eq!(db.tags().unwrap().len(), 1);
     }
@@ -535,14 +725,27 @@ fn authorship_survives_a_sync() {
     let f = fleet();
     let e = tx_with_author(&f.a, "x", "agent7");
     let cs = export(&f.a, 0);
-    assert!(cs.statements.iter().any(|s| matches!(&s.s, CTerm::Tx(_))), "the metadata travels");
+    assert!(
+        cs.statements.iter().any(|s| matches!(&s.s, CTerm::Tx(_))),
+        "the metadata travels"
+    );
     let merged = f.p.merge(&cs, &MergeOptions::default()).unwrap().inserted;
-    let stmt = merged.iter().find(|m| m.oid().counter() == Some(e.n())).unwrap();
+    let stmt = merged
+        .iter()
+        .find(|m| m.oid().counter() == Some(e.n()))
+        .unwrap();
     let q = format!(
         "SELECT ?t ?a WHERE {{ <{}> <urn:tiramemsu:tm:mergedFrom> ?t . ?t <urn:tiramemsu:sys:author> ?a }}",
         Value::Stmt(*stmt).lexical()
     );
-    let rows = f.p.now().sparql(&q).unwrap().solutions().unwrap().rows.clone();
+    let rows =
+        f.p.now()
+            .sparql(&q)
+            .unwrap()
+            .solutions()
+            .unwrap()
+            .rows
+            .clone();
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0][1], Some(v("agent7")));
     let t = rows[0][0].clone().unwrap().lexical();
@@ -557,17 +760,25 @@ fn authorship_survives_a_sync() {
 fn metadata_can_be_withheld() {
     let f = fleet();
     tx_with_author(&f.a, "x", "agent7");
-    let cs = f.a.export_changes(0, &ExportOptions { metadata: false, ..Default::default() }).unwrap();
+    let cs =
+        f.a.export_changes(
+            0,
+            &ExportOptions {
+                metadata: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
     assert!(cs.statements.iter().all(|s| !matches!(&s.s, CTerm::Tx(_))));
     f.p.merge(&cs, &MergeOptions::default()).unwrap();
-    let rows = f.p
-        .now()
-        .sparql("SELECT ?x WHERE { ?t <urn:tiramemsu:sys:author> ?x }")
-        .unwrap()
-        .solutions()
-        .unwrap()
-        .rows
-        .clone();
+    let rows =
+        f.p.now()
+            .sparql("SELECT ?x WHERE { ?t <urn:tiramemsu:sys:author> ?x }")
+            .unwrap()
+            .solutions()
+            .unwrap()
+            .rows
+            .clone();
     assert!(rows.is_empty());
 }
 
@@ -591,7 +802,8 @@ impl Rng {
 /// The (canonical id, predicate, object, retracted) set of a file, read from a full export.
 fn canonical_set(db: &Db) -> Vec<(String, String, String, bool)> {
     let cs = export(db, 0);
-    let retracted: std::collections::HashSet<CanonId> = cs.retractions.iter().map(|r| r.id).collect();
+    let retracted: std::collections::HashSet<CanonId> =
+        cs.retractions.iter().map(|r| r.id).collect();
     let show = |t: &CTerm| match t {
         CTerm::Value(v) => v.lexical(),
         CTerm::Stmt(c) => format!("stmt:{c}"),
@@ -603,7 +815,14 @@ fn canonical_set(db: &Db) -> Vec<(String, String, String, bool)> {
         .statements
         .iter()
         .filter(|s| !matches!(s.s, CTerm::Tx(_)))
-        .map(|s| (s.id.to_string(), format!("{}|{}", show(&s.s), s.p.lexical()), show(&s.o), retracted.contains(&s.id)))
+        .map(|s| {
+            (
+                s.id.to_string(),
+                format!("{}|{}", show(&s.s), s.p.lexical()),
+                show(&s.o),
+                retracted.contains(&s.id),
+            )
+        })
         .collect();
     out.sort();
     out
@@ -614,7 +833,12 @@ fn live_statements(db: &Db) -> Vec<Eid> {
     view.triples(None, None, None)
         .unwrap()
         .into_iter()
-        .filter(|t| view.decode(t.p).unwrap().lexical().starts_with("urn:tiramemsu:v:"))
+        .filter(|t| {
+            view.decode(t.p)
+                .unwrap()
+                .lexical()
+                .starts_with("urn:tiramemsu:v:")
+        })
         .map(|t| t.eid)
         .collect()
 }
@@ -642,7 +866,8 @@ fn four_files_converge_over_random_writes_retractions_layers_and_merges() {
                     let live = live_statements(db);
                     if !live.is_empty() {
                         let e = live[rng.below(live.len())];
-                        db.transact(TxOptions::default(), |tx| tx.retract(e).map(|_| ())).unwrap();
+                        db.transact(TxOptions::default(), |tx| tx.retract(e).map(|_| ()))
+                            .unwrap();
                     }
                 }
                 5 => {
@@ -653,7 +878,8 @@ fn four_files_converge_over_random_writes_retractions_layers_and_merges() {
                         let e = live[rng.below(live.len())];
                         fresh += 1;
                         db.transact(TxOptions::default(), |tx| {
-                            tx.assert(e, v("note"), Value::str(format!("n{fresh}")), Valid::ALWAYS).map(|_| ())
+                            tx.assert(e, v("note"), Value::str(format!("n{fresh}")), Valid::ALWAYS)
+                                .map(|_| ())
                         })
                         .unwrap();
                     }
@@ -676,7 +902,9 @@ fn four_files_converge_over_random_writes_retractions_layers_and_merges() {
             for i in 0..4 {
                 for j in 0..4 {
                     if i != j {
-                        files[j].merge(&export(files[i], 0), &MergeOptions::default()).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+                        files[j]
+                            .merge(&export(files[i], 0), &MergeOptions::default())
+                            .unwrap_or_else(|e| panic!("seed {seed}: {e}"));
                     }
                 }
             }
@@ -686,8 +914,13 @@ fn four_files_converge_over_random_writes_retractions_layers_and_merges() {
             assert_eq!(canonical_set(db), want, "seed {seed}, file {k}");
         }
         // merging again changes nothing
-        let again = f.a.merge(&export(&f.p, 0), &MergeOptions::default()).unwrap();
-        assert!(again.inserted.is_empty() && again.retracted.is_empty(), "seed {seed}");
+        let again =
+            f.a.merge(&export(&f.p, 0), &MergeOptions::default())
+                .unwrap();
+        assert!(
+            again.inserted.is_empty() && again.retracted.is_empty(),
+            "seed {seed}"
+        );
     }
 }
 
@@ -698,12 +931,22 @@ fn a_locally_retracted_statement_stays_retracted_when_the_change_set_has_it_live
     let e = assert_one(&f.a, "x", "p", "o");
     let cs = export(&f.a, 0);
     let merged = f.p.merge(&cs, &MergeOptions::default()).unwrap().inserted;
-    let mine = *merged.iter().find(|m| m.oid().counter() == Some(e.n())).unwrap();
-    f.p.transact(TxOptions::default(), |tx| tx.retract(mine).map(|_| ())).unwrap();
+    let mine = *merged
+        .iter()
+        .find(|m| m.oid().counter() == Some(e.n()))
+        .unwrap();
+    f.p.transact(TxOptions::default(), |tx| tx.retract(mine).map(|_| ()))
+        .unwrap();
     // merging the same (live) change set again leaves the retraction in place
     let r = f.p.merge(&cs, &MergeOptions::default()).unwrap();
     assert!(r.inserted.is_empty() && r.retracted.is_empty());
-    assert!(f.p.now().triples(None, None, None).unwrap().iter().all(|t| t.eid != mine));
+    assert!(f
+        .p
+        .now()
+        .triples(None, None, None)
+        .unwrap()
+        .iter()
+        .all(|t| t.eid != mine));
 }
 
 // @tg: verifies:: [[openspec:memory-merge#Origin registry#Duplicate number]]
@@ -713,16 +956,28 @@ fn merge_refuses_a_copy_a_numberless_file_and_a_claim_on_its_own_number() {
     assert_one(&f.a, "x", "p", "o");
     let cs = export(&f.a, 0);
     // a file cannot merge its own change set (same identity)
-    assert!(matches!(f.a.merge(&cs, &MergeOptions::default()), Err(Error::SameIdentity { .. })));
+    assert!(matches!(
+        f.a.merge(&cs, &MergeOptions::default()),
+        Err(Error::SameIdentity { .. })
+    ));
     // a numberless file can neither merge nor export
     let dir = tempfile::tempdir().unwrap();
     let plain = open(dir.path(), "plain.db");
-    assert!(matches!(plain.merge(&cs, &MergeOptions::default()), Err(Error::OriginUnset)));
-    assert!(matches!(plain.export_changes(0, &ExportOptions::default()), Err(Error::OriginUnset)));
+    assert!(matches!(
+        plain.merge(&cs, &MergeOptions::default()),
+        Err(Error::OriginUnset)
+    ));
+    assert!(matches!(
+        plain.export_changes(0, &ExportOptions::default()),
+        Err(Error::OriginUnset)
+    ));
     // the change set of an unregistered source must register itself
     let mut forged = cs.clone();
     forged.origins.retain(|o| o.n != forged.origin);
-    assert!(matches!(f.p.merge(&forged, &MergeOptions::default()), Err(Error::OriginConflict { .. })));
+    assert!(matches!(
+        f.p.merge(&forged, &MergeOptions::default()),
+        Err(Error::OriginConflict { .. })
+    ));
 }
 
 fn one_schema_fleet() -> Fleet {
@@ -748,7 +1003,10 @@ fn one_schema_fleet() -> Fleet {
 fn age(db: &Db, n: i64) -> Eid {
     let mut eid = None;
     db.transact(TxOptions::default(), |tx| {
-        eid = Some(tx.assert(v("alice"), v("age"), Value::Int(n), Valid::ALWAYS)?.eid());
+        eid = Some(
+            tx.assert(v("alice"), v("age"), Value::Int(n), Valid::ALWAYS)?
+                .eid(),
+        );
         Ok(())
     })
     .unwrap();
@@ -761,7 +1019,8 @@ fn a_cross_origin_sys_one_violation_is_listed_as_a_conflict_with_origins() {
     let f = one_schema_fleet();
     age(&f.a, 30);
     age(&f.b, 31);
-    f.a.merge(&export(&f.b, 0), &MergeOptions::default()).unwrap();
+    f.a.merge(&export(&f.b, 0), &MergeOptions::default())
+        .unwrap();
     let live = |db: &Db| {
         let view = db.now();
         view.triples(None, None, None)
@@ -770,7 +1029,11 @@ fn a_cross_origin_sys_one_violation_is_listed_as_a_conflict_with_origins() {
             .filter(|t| view.decode(t.p).unwrap() == v("age"))
             .count()
     };
-    assert_eq!(live(&f.a), 2, "a merge applies no cardinality across origins");
+    assert_eq!(
+        live(&f.a),
+        2,
+        "a merge applies no cardinality across origins"
+    );
     let all = f.a.now().conflicts(&ConflictQuery::default()).unwrap();
     assert_eq!(all.len(), 1);
     let origins: std::collections::BTreeSet<u16> = all[0]
@@ -779,12 +1042,24 @@ fn a_cross_origin_sys_one_violation_is_listed_as_a_conflict_with_origins() {
         .flat_map(|x| x.statements.iter().map(|s| s.origin))
         .collect();
     assert_eq!(origins, [2u16, 3].into_iter().collect());
-    let only_cross = f.a.now().conflicts(&ConflictQuery { cross_origin: true, ..Default::default() }).unwrap();
+    let only_cross =
+        f.a.now()
+            .conflicts(&ConflictQuery {
+                cross_origin: true,
+                ..Default::default()
+            })
+            .unwrap();
     assert_eq!(only_cross.len(), 1);
     // a conflict within one file is not cross-origin
     age(&f.p, 1);
     age(&f.p, 2);
-    let none = f.p.now().conflicts(&ConflictQuery { cross_origin: true, ..Default::default() }).unwrap();
+    let none =
+        f.p.now()
+            .conflicts(&ConflictQuery {
+                cross_origin: true,
+                ..Default::default()
+            })
+            .unwrap();
     assert!(none.is_empty(), "{none:?}");
 }
 
@@ -794,7 +1069,8 @@ fn a_local_sys_one_write_retracts_foreign_values_and_the_retraction_syncs() {
     let f = one_schema_fleet();
     age(&f.a, 30);
     age(&f.b, 31);
-    f.a.merge(&export(&f.b, 0), &MergeOptions::default()).unwrap();
+    f.a.merge(&export(&f.b, 0), &MergeOptions::default())
+        .unwrap();
     let mark = f.a.last_t().unwrap();
     age(&f.a, 32);
     let live = |db: &Db| -> Vec<Value> {
@@ -807,7 +1083,8 @@ fn a_local_sys_one_write_retracts_foreign_values_and_the_retraction_syncs() {
             .collect()
     };
     assert_eq!(live(&f.a), vec![Value::Int(32)]);
-    f.b.merge(&export(&f.a, mark), &MergeOptions::default()).unwrap();
+    f.b.merge(&export(&f.a, mark), &MergeOptions::default())
+        .unwrap();
     let mut b = live(&f.b);
     b.sort_by_key(|x| x.lexical());
     assert_eq!(b, vec![Value::Int(32)]);
@@ -820,8 +1097,14 @@ fn reference_cycles_merge() {
     let me = f.p.origin().unwrap();
     let _ = me;
     // two statements that annotate each other: only a hand-made change set can say so
-    let a = CanonId { origin: 2, counter: 900 };
-    let b = CanonId { origin: 2, counter: 901 };
+    let a = CanonId {
+        origin: 2,
+        counter: 900,
+    };
+    let b = CanonId {
+        origin: 2,
+        counter: 901,
+    };
     let mut cs = export(&f.a, 0);
     cs.statements.push(ChangeStatement {
         id: a,
@@ -844,7 +1127,12 @@ fn reference_cycles_merge() {
     let r = f.p.merge(&cs, &MergeOptions::default()).unwrap();
     assert_eq!(r.inserted.len(), 2);
     // and the same change set again changes nothing
-    assert!(f.p.merge(&cs, &MergeOptions::default()).unwrap().inserted.is_empty());
+    assert!(f
+        .p
+        .merge(&cs, &MergeOptions::default())
+        .unwrap()
+        .inserted
+        .is_empty());
 }
 
 // @tg: verifies:: [[openspec:memory-merge#Bookkeeping and derivations in sync#Independent derivations]]
@@ -859,7 +1147,14 @@ fn independent_derivations_both_stay_and_fall_with_their_support() {
     p.make_peer(&b).unwrap();
     for db in [&a, &b] {
         db.transact(TxOptions::default(), |tx| {
-            tx.derive(v("alice"), v("risk"), Value::str("high"), Valid::ALWAYS, &[support]).map(|_| ())
+            tx.derive(
+                v("alice"),
+                v("risk"),
+                Value::str("high"),
+                Valid::ALWAYS,
+                &[support],
+            )
+            .map(|_| ())
         })
         .unwrap();
     }
@@ -873,12 +1168,18 @@ fn independent_derivations_both_stay_and_fall_with_their_support() {
             .filter(|t| view.decode(t.p).unwrap() == v("risk"))
             .count()
     };
-    assert_eq!((risks(&a), risks(&b)), (2, 2), "both derivations stay in both files");
+    assert_eq!(
+        (risks(&a), risks(&b)),
+        (2, 2),
+        "both derivations stay in both files"
+    );
     // retracting the support retracts both
     let since = a.last_t().unwrap();
-    a.transact(TxOptions::default(), |tx| tx.retract(support).map(|_| ())).unwrap();
+    a.transact(TxOptions::default(), |tx| tx.retract(support).map(|_| ()))
+        .unwrap();
     assert_eq!(risks(&a), 0);
-    b.merge(&export(&a, since), &MergeOptions::default()).unwrap();
+    b.merge(&export(&a, since), &MergeOptions::default())
+        .unwrap();
     assert_eq!(risks(&b), 0);
 }
 
@@ -890,20 +1191,26 @@ fn a_filtered_export_still_carries_what_a_selected_statement_references() {
     // a layer on the base in another predicate: the filter selects only the layer
     let mark = f.a.last_t().unwrap();
     f.a.transact(TxOptions::default(), |tx| {
-        tx.assert(base, v("note"), Value::str("n"), Valid::ALWAYS).map(|_| ())
+        tx.assert(base, v("note"), Value::str("n"), Valid::ALWAYS)
+            .map(|_| ())
     })
     .unwrap();
-    let cs = f
-        .a
-        .export_changes(
+    let cs =
+        f.a.export_changes(
             mark,
             &ExportOptions {
-                filter: Some(ExportFilter { predicates: vec!["urn:tiramemsu:v:note".into()], graphs: vec![] }),
+                filter: Some(ExportFilter {
+                    predicates: vec!["urn:tiramemsu:v:note".into()],
+                    graphs: vec![],
+                }),
                 ..Default::default()
             },
         )
         .unwrap();
-    assert!(cs.statements.iter().any(|s| s.id.counter == base.n()), "the referenced base travels");
+    assert!(
+        cs.statements.iter().any(|s| s.id.counter == base.n()),
+        "the referenced base travels"
+    );
     // so the receiver can merge it, even though it never saw the base
     let r = f.p.merge(&cs, &MergeOptions::default()).unwrap();
     assert!(r.inserted.len() >= 2);
@@ -916,7 +1223,10 @@ fn a_constraint_refuses_a_merge_and_the_cursor_stays() {
     let dir = tempfile::tempdir().unwrap();
     let p = open(dir.path(), "p.db");
     p.transact(TxOptions::default(), |tx| {
-        tx.store_program(v("policies"), "constraint one_ceo error :- v:role(X, v:CEO), v:role(Y, v:CEO), X != Y.\n")?;
+        tx.store_program(
+            v("policies"),
+            "constraint one_ceo error :- v:role(X, v:CEO), v:role(Y, v:CEO), X != Y.\n",
+        )?;
         tx.enforce(v("policies"), true)?;
         Ok(())
     })
@@ -934,7 +1244,10 @@ fn a_constraint_refuses_a_merge_and_the_cursor_stays() {
     let err = a.merge(&cs, &MergeOptions::default()).unwrap_err();
     assert!(matches!(err, Error::ConstraintViolated { .. }), "{err}");
     assert_eq!(content(&a), before);
-    assert!(a.sync_peers().unwrap().is_empty(), "the cursor did not move");
+    assert!(
+        a.sync_peers().unwrap().is_empty(),
+        "the cursor did not move"
+    );
 }
 
 // @tg: verifies:: [[openspec:memory-merge#Cross-origin cardinality as read policies#Read-time precedence]]
@@ -943,7 +1256,8 @@ fn origin_precedence_hides_lower_ranked_sys_one_values_on_every_surface() {
     let f = one_schema_fleet();
     age(&f.a, 30);
     age(&f.b, 31);
-    f.a.merge(&export(&f.b, 0), &MergeOptions::default()).unwrap();
+    f.a.merge(&export(&f.b, 0), &MergeOptions::default())
+        .unwrap();
     let sparql = |view: &View<'_>| -> Vec<Value> {
         view.sparql("SELECT ?a WHERE { <urn:tiramemsu:v:alice> <urn:tiramemsu:v:age> ?a }")
             .unwrap()
@@ -956,10 +1270,18 @@ fn origin_precedence_hides_lower_ranked_sys_one_values_on_every_surface() {
     };
     let cypher = |view: &View<'_>| -> Vec<String> {
         let r = view
-            .cypher("MATCH (n) WHERE n.age IS NOT NULL RETURN n.age AS age", &Default::default())
+            .cypher(
+                "MATCH (n) WHERE n.age IS NOT NULL RETURN n.age AS age",
+                &Default::default(),
+            )
             .unwrap()
             .to_json();
-        let mut v: Vec<String> = r["rows"].as_array().unwrap().iter().map(|x| x[0].to_string()).collect();
+        let mut v: Vec<String> = r["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x[0].to_string())
+            .collect();
         v.sort();
         v
     };
@@ -981,7 +1303,11 @@ fn origin_precedence_hides_lower_ranked_sys_one_values_on_every_surface() {
     assert_eq!(sparql(&b_first), vec![Value::Int(31)]);
     assert_eq!(rust(&b_first), vec![Value::Int(31)]);
     assert_eq!(cypher(&b_first), vec!["31".to_string()]);
-    assert_eq!(cypher(&f.a.now()), vec!["[30,31]".to_string()], "both values, as a list");
+    assert_eq!(
+        cypher(&f.a.now()),
+        vec!["[30,31]".to_string()],
+        "both values, as a list"
+    );
     // A outranks B: only 30; an unlisted origin ranks last
     let a_first = f.a.now().with_origin_precedence(&[2]).unwrap();
     assert_eq!(sparql(&a_first), vec![Value::Int(30)]);
@@ -1008,7 +1334,12 @@ fn a_merged_store_costs_a_few_bytes_more_per_foreign_statement() {
     let write = |db: &Db| {
         db.transact(TxOptions::default(), |tx| {
             for i in 0..N {
-                tx.assert(v(&format!("s{}", i % 50)), v("p"), Value::Int(i as i64), Valid::ALWAYS)?;
+                tx.assert(
+                    v(&format!("s{}", i % 50)),
+                    v("p"),
+                    Value::Int(i as i64),
+                    Valid::ALWAYS,
+                )?;
             }
             Ok(())
         })
@@ -1031,7 +1362,6 @@ fn a_merged_store_costs_a_few_bytes_more_per_foreign_statement() {
     assert!(per_row < 128.0, "{per_row} bytes more per merged statement");
 }
 
-
 // ---------------------------------------------------------------------------
 // Both backends
 
@@ -1040,7 +1370,14 @@ mod backends {
     use super::*;
 
     fn open_on(dir: &std::path::Path, name: &str, b: Backend) -> Db {
-        Db::open(dir.join(name), OpenOptions { backend: b, ..OpenOptions::default() }).unwrap()
+        Db::open(
+            dir.join(name),
+            OpenOptions {
+                backend: b,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap()
     }
 
     /// A fork of `db` on backend `b`: forked in place, then converted when it differs.
@@ -1069,9 +1406,19 @@ mod backends {
 
     const COMBOS: [[Backend; 4]; 4] = [
         [Backend::Sqlite, Backend::Redb, Backend::Redb, Backend::Redb],
-        [Backend::Redb, Backend::Sqlite, Backend::Redb, Backend::Sqlite],
+        [
+            Backend::Redb,
+            Backend::Sqlite,
+            Backend::Redb,
+            Backend::Sqlite,
+        ],
         [Backend::Redb, Backend::Redb, Backend::Redb, Backend::Redb],
-        [Backend::Sqlite, Backend::Redb, Backend::Sqlite, Backend::Redb],
+        [
+            Backend::Sqlite,
+            Backend::Redb,
+            Backend::Sqlite,
+            Backend::Redb,
+        ],
     ];
 
     // @tg: verifies:: [[openspec:memory-merge#Peer sync on both backends#A fleet mixes backends]]
@@ -1080,17 +1427,30 @@ mod backends {
         for bs in COMBOS {
             let (_dir, files) = fleet_on(bs);
             let [p, a, b, d] = &files;
-            assert_eq!((p.origin().unwrap(), a.origin().unwrap(), b.origin().unwrap()), (1, 2, 3));
+            assert_eq!(
+                (
+                    p.origin().unwrap(),
+                    a.origin().unwrap(),
+                    b.origin().unwrap()
+                ),
+                (1, 2, 3)
+            );
             assert_eq!(p.origins().unwrap().len(), 3);
             let ea = assert_one(a, "x", "p", "from-a");
             let eb = assert_one(b, "y", "p", "from-b");
             assert_one(p, "z", "p", "from-p");
             assert_one(d, "w", "p", "from-d");
-            a.transact(TxOptions::default(), |tx| tx.retract(ea).map(|_| ())).unwrap();
+            a.transact(TxOptions::default(), |tx| tx.retract(ea).map(|_| ()))
+                .unwrap();
             let _ = eb;
             for _ in 0..2 {
-                for (i, j) in (0..4).flat_map(|i| (0..4).map(move |j| (i, j))).filter(|(i, j)| i != j) {
-                    files[j].merge(&export(&files[i], 0), &MergeOptions::default()).unwrap_or_else(|e| panic!("{bs:?} {i}->{j}: {e}"));
+                for (i, j) in (0..4)
+                    .flat_map(|i| (0..4).map(move |j| (i, j)))
+                    .filter(|(i, j)| i != j)
+                {
+                    files[j]
+                        .merge(&export(&files[i], 0), &MergeOptions::default())
+                        .unwrap_or_else(|e| panic!("{bs:?} {i}->{j}: {e}"));
                 }
             }
             let want = canonical_set(p);
@@ -1099,7 +1459,10 @@ mod backends {
                 assert_eq!(canonical_set(f), want, "{bs:?} file {k}");
             }
             let again = a.merge(&export(p, 0), &MergeOptions::default()).unwrap();
-            assert!(again.inserted.is_empty() && again.retracted.is_empty(), "{bs:?}");
+            assert!(
+                again.inserted.is_empty() && again.retracted.is_empty(),
+                "{bs:?}"
+            );
             // authorship and cursors work on every backend
             assert!(!a.sync_peers().unwrap().is_empty());
         }
@@ -1111,20 +1474,27 @@ mod backends {
         for (round, bs) in COMBOS.iter().enumerate() {
             for seed in 1..=6u64 {
                 let (_dir, files) = fleet_on(*bs);
-                let mut rng = Rng((seed + 100 * round as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+                let mut rng =
+                    Rng((seed + 100 * round as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
                 let mut fresh = 0;
                 for _ in 0..30 {
                     match rng.below(10) {
                         0..=3 => {
                             fresh += 1;
-                            assert_one(&files[rng.below(4)], &format!("s{}", rng.below(4)), "p", &format!("o{fresh}"));
+                            assert_one(
+                                &files[rng.below(4)],
+                                &format!("s{}", rng.below(4)),
+                                "p",
+                                &format!("o{fresh}"),
+                            );
                         }
                         4 => {
                             let db = &files[rng.below(4)];
                             let live = live_statements(db);
                             if !live.is_empty() {
                                 let e = live[rng.below(live.len())];
-                                db.transact(TxOptions::default(), |tx| tx.retract(e).map(|_| ())).unwrap();
+                                db.transact(TxOptions::default(), |tx| tx.retract(e).map(|_| ()))
+                                    .unwrap();
                             }
                         }
                         5 => {
@@ -1134,7 +1504,13 @@ mod backends {
                                 let e = live[rng.below(live.len())];
                                 fresh += 1;
                                 db.transact(TxOptions::default(), |tx| {
-                                    tx.assert(e, v("note"), Value::str(format!("n{fresh}")), Valid::ALWAYS).map(|_| ())
+                                    tx.assert(
+                                        e,
+                                        v("note"),
+                                        Value::str(format!("n{fresh}")),
+                                        Valid::ALWAYS,
+                                    )
+                                    .map(|_| ())
                                 })
                                 .unwrap();
                             }
@@ -1142,7 +1518,8 @@ mod backends {
                         _ => {
                             let (i, j) = (rng.below(4), rng.below(4));
                             if i != j {
-                                let _ = files[j].merge(&export(&files[i], 0), &MergeOptions::default());
+                                let _ =
+                                    files[j].merge(&export(&files[i], 0), &MergeOptions::default());
                             }
                         }
                     }
@@ -1151,7 +1528,9 @@ mod backends {
                     for i in 0..4 {
                         for j in 0..4 {
                             if i != j {
-                                files[j].merge(&export(&files[i], 0), &MergeOptions::default()).unwrap_or_else(|e| panic!("{bs:?} seed {seed}: {e}"));
+                                files[j]
+                                    .merge(&export(&files[i], 0), &MergeOptions::default())
+                                    .unwrap_or_else(|e| panic!("{bs:?} seed {seed}: {e}"));
                             }
                         }
                     }
@@ -1178,10 +1557,25 @@ mod backends {
         assert_one(&a, "y", "p", "two");
         a.merge(&export(&p, 0), &MergeOptions::default()).unwrap();
         p.merge(&export(&a, 0), &MergeOptions::default()).unwrap();
-        let (origin, origins, peers, set) = (a.origin().unwrap(), a.origins().unwrap(), a.sync_peers().unwrap(), canonical_set(&a));
+        let (origin, origins, peers, set) = (
+            a.origin().unwrap(),
+            a.origins().unwrap(),
+            a.sync_peers().unwrap(),
+            canonical_set(&a),
+        );
         drop(a);
-        tiramemsu::convert(&dir.path().join("a.db"), &dir.path().join("a.redb"), Backend::Redb).unwrap();
-        tiramemsu::convert(&dir.path().join("a.redb"), &dir.path().join("a2.db"), Backend::Sqlite).unwrap();
+        tiramemsu::convert(
+            &dir.path().join("a.db"),
+            &dir.path().join("a.redb"),
+            Backend::Redb,
+        )
+        .unwrap();
+        tiramemsu::convert(
+            &dir.path().join("a.redb"),
+            &dir.path().join("a2.db"),
+            Backend::Sqlite,
+        )
+        .unwrap();
         for (name, b) in [("a.redb", Backend::Redb), ("a2.db", Backend::Sqlite)] {
             let c = open_on(dir.path(), name, b);
             assert_eq!(c.origin().unwrap(), origin, "{name}");
@@ -1229,7 +1623,10 @@ mod backends {
             };
             let cypher = |view: &View<'_>| -> String {
                 let r = view
-                    .cypher("MATCH (n) WHERE n.age IS NOT NULL RETURN n.age AS age", &Default::default())
+                    .cypher(
+                        "MATCH (n) WHERE n.age IS NOT NULL RETURN n.age AS age",
+                        &Default::default(),
+                    )
                     .unwrap()
                     .to_json();
                 r["rows"][0][0].to_string()

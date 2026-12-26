@@ -206,7 +206,8 @@ impl Db {
             .into_iter()
             .find(|f| f.uuid == theirs.uuid)
             .ok_or_else(unknown)?;
-        let refuse = |reason: &str| Error::unsupported(format!("make_peer for a fork that {reason}"));
+        let refuse =
+            |reason: &str| Error::unsupported(format!("make_peer for a fork that {reason}"));
         match entry.state {
             ForkState::Rebased => {
                 return Err(Error::ForkRebased {
@@ -218,10 +219,14 @@ impl Db {
             _ => {}
         }
         if entry.merged_back.is_some() {
-            return Err(refuse("was merged back (its merged statements carry ids this file minted)"));
+            return Err(refuse(
+                "was merged back (its merged statements carry ids this file minted)",
+            ));
         }
         if entry.at.is_some() {
-            return Err(refuse("was made at a checkpoint (it begins with a revert it would export)"));
+            return Err(refuse(
+                "was made at a checkpoint (it begins with a revert it would export)",
+            ));
         }
         let child_uuid = theirs.uuid.clone();
         let label = entry.label.clone();
@@ -365,14 +370,11 @@ impl Db {
     // @tg: implements:: [[openspec:memory-merge#Merge preview]]
     pub fn preview_merge(&self, cs: &ChangeSet, opts: &MergeOptions) -> Result<MergePreview> {
         let mut outcome: Option<(Result<MergeReport>, TxId, i64)> = None;
-        let report = self.transact(
-            tiramemsu_dry_run(),
-            |tx| {
-                let (t, instant) = (tx.t(), tx.instant());
-                outcome = Some((tx.merge(cs, opts), t, instant));
-                Ok(())
-            },
-        )?;
+        let report = self.transact(tiramemsu_dry_run(), |tx| {
+            let (t, instant) = (tx.t(), tx.instant());
+            outcome = Some((tx.merge(cs, opts), t, instant));
+            Ok(())
+        })?;
         let (r, t, instant) = outcome.expect("the dry run ran its body");
         let scope = PreviewScope {
             basis: TxId(t.0 - 1),

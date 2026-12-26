@@ -17,18 +17,18 @@ pub mod id;
 pub mod lease;
 pub mod lineage;
 pub mod mapping;
+pub mod merge;
 pub mod merge_back;
 pub mod rdf;
 pub mod read;
 pub mod recall;
 pub mod report;
 pub mod seal;
-pub mod merge;
-pub mod sync;
 pub mod sha256;
 pub mod sqlstore;
 pub mod storage;
 pub mod store;
+pub mod sync;
 pub mod term;
 pub mod text;
 pub mod value;
@@ -37,7 +37,9 @@ pub mod view;
 pub mod vocab;
 
 pub use budget::{CancelToken, Interrupt, ResultLimit};
-pub use bundle::{BTerm, Bundle, BundleExport, BundleSource, BundleStatement, ImportReport, ImportedStatement};
+pub use bundle::{
+    BTerm, Bundle, BundleExport, BundleSource, BundleStatement, ImportReport, ImportedStatement,
+};
 pub use checkpoint::{Diff, DiffOptions, RevertOptions, RevertReport, TxRef};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use conflict::{Conflict, ConflictEvidence, ConflictQuery, ConflictValue};

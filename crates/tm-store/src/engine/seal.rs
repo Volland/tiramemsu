@@ -31,10 +31,12 @@ impl Tx<'_> {
                 }
                 Tag::Stmt => {
                     let next = self.store.statement(cur.raw())?.map(|r| r.s);
-                    cur = next.map(ObjectId::from_raw).ok_or_else(|| Error::InvalidTerm {
-                        position: Position::Subject,
-                        reason: format!("unknown statement {cur}"),
-                    })?;
+                    cur = next
+                        .map(ObjectId::from_raw)
+                        .ok_or_else(|| Error::InvalidTerm {
+                            position: Position::Subject,
+                            reason: format!("unknown statement {cur}"),
+                        })?;
                 }
                 _ => break,
             }
@@ -55,7 +57,13 @@ impl Tx<'_> {
         }
         let subject = self.data_subject(s)?;
         let keys = self.keys.clone();
-        let lex = keys.seal(&mut seal::StoreKeys(self.store), subject, p, v, self.t as i64)?;
+        let lex = keys.seal(
+            &mut seal::StoreKeys(self.store),
+            subject,
+            p,
+            v,
+            self.t as i64,
+        )?;
         let id = self
             .dict
             .lookup_or_insert(self.store, Tag::Sealed, &lex, None, None, None)?;

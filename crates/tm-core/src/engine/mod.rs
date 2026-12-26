@@ -9,14 +9,14 @@ mod config;
 mod derive;
 mod embedding;
 mod graph;
+mod lease;
 mod merge;
 mod ops;
-mod seal;
 #[doc(hidden)]
 pub mod reserved;
 pub mod schema;
+mod seal;
 mod supersede;
-mod lease;
 mod volatile;
 
 use std::collections::{HashMap, HashSet};
@@ -251,7 +251,6 @@ impl Store {
     pub fn set_seal_keys(&mut self, keys: Arc<crate::seal::SealKeys>) {
         self.dict.set_keys(keys);
     }
-
 
     /// Drops and rebuilds the derived text index from every statement, live and
     /// retracted, in one write transaction. Graph rows (`triple`, `term`, `tx`)

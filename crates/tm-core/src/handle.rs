@@ -177,8 +177,17 @@ pub trait TxOps {
     fn prune_leases(&mut self, at: i64) -> Result<usize>;
     fn erase_subject(&mut self, subject: Obj) -> Result<bool>;
     fn seal_for(&mut self, s: Obj, p: Obj, value: &Value) -> Result<ObjectId>;
-    fn merge(&mut self, cs: &crate::merge::ChangeSet, opts: &crate::merge::MergeOptions) -> Result<crate::merge::MergeReport>;
-    fn assign_peer(&mut self, child_uuid: &str, label: Option<String>, parent_is_fork: bool) -> Result<crate::merge::PeerAssigned>;
+    fn merge(
+        &mut self,
+        cs: &crate::merge::ChangeSet,
+        opts: &crate::merge::MergeOptions,
+    ) -> Result<crate::merge::MergeReport>;
+    fn assign_peer(
+        &mut self,
+        child_uuid: &str,
+        label: Option<String>,
+        parent_is_fork: bool,
+    ) -> Result<crate::merge::PeerAssigned>;
     fn import_bundle(&mut self, bundle: &Bundle) -> Result<ImportReport>;
     fn embedding_model(&mut self, model: Obj) -> Result<Option<EmbeddingModel>>;
     fn define_embedding_model(&mut self, model: Obj, def: &EmbeddingModel) -> Result<bool>;
@@ -814,7 +823,12 @@ impl<'a> TxHandle<'a> {
     /// `Unsupported` on a backend that cannot seal, `InvalidTerm` when `value` is not
     /// a literal.
     #[doc(hidden)]
-    pub fn seal_for(&mut self, s: impl IntoObj, p: impl IntoObj, value: &Value) -> Result<ObjectId> {
+    pub fn seal_for(
+        &mut self,
+        s: impl IntoObj,
+        p: impl IntoObj,
+        value: &Value,
+    ) -> Result<ObjectId> {
         self.ops.seal_for(s.into_obj(), p.into_obj(), value)
     }
 
