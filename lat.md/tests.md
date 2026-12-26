@@ -1010,6 +1010,22 @@ A query past `--max-rows` fails with `ResultLimitExceeded` as a tool error and t
 
 The binary started with `--db` and `--text-index` answers a full session line by line over stdio (handshake, list, assert, a parse error, a query with provenance, text search) and exits cleanly when stdin closes.
 
+### Resources And Prompts Are Advertised
+
+Every negotiated revision's `initialize` advertises resources with subscriptions and list changes and prompts, and resource templates and prompts carry `title` only from `2025-06-18`.
+
+### Notifications Follow The Response
+
+Over `serve`, a notification caused by a request is written after that request's response, and a request before `notifications/initialized` queues no notification.
+
+### Subscriptions Are Capped And Follow Branches
+
+A session holds at most 256 subscriptions, a repeated subscription is not a new one, and a subscribed fork answer is notified by a write on that fork but not by one on the main memory.
+
+### Prompts Name Only Listed Tools
+
+Under the default, read-only, `--allow-merge` and `--allow-revert` configurations, every tool name a prompt's text puts in backticks is in that configuration's `tools/list`.
+
 ## Saved Answers
 
 Saved answers and conservative invalidation (`add-saved-answer-invalidation`): identity, recheck and stale marks, replayable checkpoints, refreshes and the format-3 migration ([[query#Saved Answers]]).

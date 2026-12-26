@@ -1052,6 +1052,8 @@ A saved answer stores a query with its parameters, view and last result, and tur
 
 A SPARQL cell holding a sealed value is stored as a reference and read back as the value or `sys:Erased`. Saving refuses a sensitive predicate compared with a constant (`SensitiveConstant`) and a Cypher query that can read one. See [[time-model#Erasure]].
 
+Over MCP each answer is also a resource, `tiramemsu://answers/<name>`, whose `pending` flag says a check could mark it and whose subscribers hear when it may have changed ([[mcp-surfaces#Notifications Come From Reading Not Checking]]).
+
 The facade API is in [[crates/tiramemsu/src/saved.rs]]: `Db::save_answer(name, &SavedQuery)`, `saved_answer`, `saved_answers`, `check_saved_answers`, `refresh_answer`, `delete_saved_answer`, with `_with` variants that take a `QueryBudget`. Records live in [[storage#Saved Answers]].
 
 - **Identity:** the query text, the language (SPARQL `SELECT`/`ASK` or read-only Cypher), the Cypher parameters (stored losslessly) and the `ViewSpec`, exactly as given, plus the `@vocab` and prefix table read at save time. A refresh reuses all of them, never the current defaults. Updates, `CONSTRUCT` and SPARQL with parameters are `Unsupported`.

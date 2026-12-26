@@ -56,6 +56,10 @@ pub struct Config {
     /// The longest lease `claim_lease` grants, in milliseconds (`--max-lease-ttl`,
     /// default 24 hours). A claim asking for more is cut to it, and the result says so.
     pub max_lease_ttl_ms: u64,
+    /// Look for writes by other processes every this many milliseconds and
+    /// notify resource subscribers (`--watch-ms`, default 0: off). In-process
+    /// writes notify without it.
+    pub watch_ms: u64,
 }
 
 /// The default fork limit.
@@ -87,6 +91,7 @@ impl Config {
             trusted_keys: Vec::new(),
             require_signed_bundles: false,
             max_lease_ttl_ms: DEFAULT_MAX_LEASE_TTL_MS,
+            watch_ms: 0,
         }
     }
 }
@@ -176,6 +181,8 @@ OPTIONS:
     --trusted-key <key>       Accept signed bundles only from this base64url Ed25519 public key (repeatable).
     --require-signed-bundles  Refuse a bundle that is not signed (import_bundle, preview_bundle).
     --max-lease-ttl <ms>      Longest lease claim_lease grants (default 86400000).
+    --watch-ms <n>            Check for other processes' writes every n ms and notify
+                              resource subscribers (default 0: off).
     -h, --help                Print this text.
     -V, --version             Print the version.
 
@@ -198,6 +205,7 @@ REGISTER:
 /// };
 /// assert!(c.read_only);
 /// assert_eq!(c.budget.max_rows, None); // 0 is unbounded
+/// assert_eq!(c.watch_ms, 0); // no watch timer unless asked for
 /// assert!(parse_args(["--read-only"]).is_err()); // --db is required
 /// # Ok::<(), String>(())
 /// ```
@@ -272,6 +280,7 @@ where
             "--trusted-key" => config.trusted_keys.push(value(flag)?),
             "--require-signed-bundles" => config.require_signed_bundles = true,
             "--max-lease-ttl" => config.max_lease_ttl_ms = count(flag, value(flag)?)?,
+            "--watch-ms" => config.watch_ms = count(flag, value(flag)?)?,
             other => return Err(format!("unknown argument {other:?}")),
         }
         if inline.is_some()
@@ -311,12 +320,15 @@ mod tests {
             "--max-bytes",
             "0",
             "--text-index",
+            "--watch-ms",
+            "500",
         ])
         .unwrap() else {
             panic!("not serve")
         };
         assert_eq!(c.db, PathBuf::from("/tmp/m.db"));
         assert!(c.read_only && c.text_index);
+        assert_eq!(c.watch_ms, 500);
         assert_eq!(
             c.budget,
             Budget {
@@ -335,6 +347,7 @@ mod tests {
             panic!("not serve")
         };
         assert!(!d.read_only && !d.text_index);
+        assert_eq!(d.watch_ms, 0, "watching is off by default");
         assert_eq!(d.budget, Budget::default());
         let none = Budget {
             timeout_ms: None,
@@ -352,6 +365,7 @@ mod tests {
             &["--db", "a", "--max-rows", "-1"],
             &["--db", "a", "--frobnicate"],
             &["--db", "a", "--read-only=yes"],
+            &["--db", "a", "--watch-ms", "soon"],
         ] {
             assert!(parse_args(bad.iter().copied()).is_err(), "{bad:?}");
         }

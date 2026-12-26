@@ -2,7 +2,7 @@
 
 **A local MCP server that gives an agent a tiramemsu memory file as typed tools.**
 
-[Tiramemsu](https://github.com/Volland/tiramemsu) is a bitemporal, never-forget triple store on one SQLite file: every fact is a statement with its own id, layers (sources, confidence, beliefs) are statements about statements, and corrections keep the old version visible in time. `tiramemsu-mcp` serves one such file to an MCP client (Claude Code, Claude Desktop, or any client that speaks MCP over stdio) as twenty-six tools. It is a separate, opt-in package: the database crates carry no protocol code.
+[Tiramemsu](https://github.com/Volland/tiramemsu) is a bitemporal, never-forget triple store on one SQLite file: every fact is a statement with its own id, layers (sources, confidence, beliefs) are statements about statements, and corrections keep the old version visible in time. `tiramemsu-mcp` serves one such file to an MCP client (Claude Code, Claude Desktop, or any client that speaks MCP over stdio) as typed tools, with saved answers as resources and four prompts. It is a separate, opt-in package: the database crates carry no protocol code.
 
 ## Install
 
@@ -47,6 +47,7 @@ Claude Desktop (`claude_desktop_config.json`; use an absolute path, since the wo
 | `--max-bytes <n>` | Decoded bytes one call may produce (`ResultLimitExceeded`). | 8388608 |
 | `--text-index` | Build the derived text index at open, for `text_search`. | off |
 | `--allow-revert` | List and allow the `revert` tool (refused in read-only mode even then). | off |
+| `--watch-ms <n>` | Check every `n` ms for writes by another process (a second session, `tm`) and notify resource subscribers. In-process writes notify without it. | 0 (off) |
 
 `0` turns a bound off. The bounds apply to every tool call as one `QueryBudget`; a call past one fails with a structured error, commits nothing, and the server goes on serving.
 
@@ -92,17 +93,48 @@ Arguments use the JSON forms of the tiramemsu bindings. A term is a string (a pl
 - **Datalog.** `datalog_query`, `check_constraints`, `store_program`, `enforce_program` and `materialize_program` come with the cargo feature `datalog`, on by default. The two reads are offered in read-only mode; `store_program`, `enforce_program` and `materialize_program` write and are left out. `enforce_program` first checks the program's `error` constraints over all of memory (`ConstraintViolated` when memory already violates one, `ConstraintNotEnforceable` when one cannot be checked from a write's changes); after it, every write tool refuses a write that would introduce a violation. A program is given as text (`program`) or as a node stored with `store_program` (`stored`), exactly one; errors carry the engine's codes (`DatalogParse`, `DatalogUnsafe`, `DatalogUnstratifiable`, `UnknownProgram`, `RuleLanguageConflict`, `DatalogIncomplete`, ...).
 - **No other file.** An argument such as `path`, `db` or `database` is refused with `PathNotAllowed`, and any argument a tool does not declare with `InvalidArgument`.
 
+## Resources
+
+Every saved answer is also an MCP resource of type `application/json`, so a client can watch it instead of asking the agent to call `check_answers`:
+
+- `tiramemsu://answers/<name>`: an answer of the configured database. `resources/list` lists these.
+- `tiramemsu://branches/<branch>/answers/<name>`: an answer of a live fork, named by its label or UUID exactly like the `branch` argument of a tool. `resources/templates/list` gives both templates.
+
+`resources/read` returns the record `saved_answers` returns, plus `pending`: `true` when a check could mark the answer, that is, an answer on a moving view whose cursor is behind the head, or one that reads the clock. `pending` only reads; only `check_answers` says whether the answer is `recheck` or `stale`. Segments are percent-encoded; another scheme, a dot segment or a slash inside a segment is `PathNotAllowed`, an unknown fork `UnknownFork`, an answer larger than `--max-bytes` `ResultLimitExceeded` (each a `-32602` error with the code in `data.code`), and an unknown answer `-32002` (resource not found).
+
+## Notifications
+
+The server advertises `"resources": {"subscribe": true, "listChanged": true}`. After the client's `notifications/initialized`:
+
+- `notifications/resources/list_changed` when the set of answer names of the configured database changes;
+- `notifications/resources/updated` for a subscribed answer when it turns pending, when its status changes and when it is saved again or refreshed.
+
+Notifications are written after the response to the request that caused them. Detection only reads (the head with `resolve`, the answers with `savedAnswers`) and never runs the check, so it works in read-only mode and leaves every invalidation for the agent's own `check_answers`. One session holds at most 256 subscriptions. Writes by other processes are seen only with `--watch-ms`.
+
+## Prompts
+
+`prompts/list` and `prompts/get` offer four prompts that teach the memory verbs. Each is built from the tools the server lists under its flags, so a prompt never names a tool the agent cannot call:
+
+| Prompt | Arguments | Teaches | Read-only |
+|---|---|---|---|
+| `record-what-you-learned` | `topic`, `source`, `branch` | `assert` with a source layer, `onExisting: "confirm"` for repeats, `supersede`, `derive` with `support`, `checkpoint` | left out |
+| `check-before-you-answer` | `question` (required), `branch` | `saved_answers` and `check_answers`, `recall` (or `text_search`), `conflicts`, `query` with provenance, citing eids | offered, without the writing steps |
+| `work-on-a-branch` | `label` (required) | `forks` and `fork`, `branch` on every call, `preview_merge_back`, then `merge_back` with `--allow-merge`, else `request_merge_back` | left out |
+| `review-a-merge` | `branch` (required) | `preview_merge_back` with its review reasons and digest, `merge_requests`, `conflicts` on the fork | offered |
+
+With `branch`, every memory-tool step passes it. The reading prompts' `branch` must be a live fork (`UnknownFork` otherwise); a label that looks like a path is `PathNotAllowed`. A missing required argument or an unknown prompt is a `-32602` error.
+
 ## Errors
 
 A failed call is a tool result with `isError: true` whose content is `{"code", "message"}`; a `ConstraintViolated` refusal adds `program`, `constraint` and `violations` (each `{program, constraint, severity, bindings, eids, valid}`). Codes are the JSON bridge's (`InvalidArgument`, `Parse`, `Unsupported`, `NotLive`, `InvalidPatch`, `DeadlineExceeded`, `ResultLimitExceeded`, `TextIndexUnavailable`, `ConstraintViolated`, ...) plus `ReadOnly` and `PathNotAllowed`. Protocol errors (malformed JSON-RPC, an unknown method or tool) are JSON-RPC errors.
 
 ## Protocol
 
-JSON-RPC 2.0, one message per line on stdin and stdout; diagnostics go to stderr. Methods: `initialize`, `ping`, `tools/list`, `tools/call`; notifications are accepted and need no answer. The server speaks revision `2025-06-18` and accepts `2025-03-26` and `2024-11-05`; tool results carry `structuredContent` from `2025-06-18` on.
+JSON-RPC 2.0, one message per line on stdin and stdout; diagnostics go to stderr. Methods: `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`, `resources/subscribe`, `resources/unsubscribe`, `prompts/list`, `prompts/get`; notifications from the client are accepted and need no answer, and the server sends `notifications/resources/list_changed` and `notifications/resources/updated`. The server speaks revision `2025-06-18` and accepts `2025-03-26` and `2024-11-05`; tool results carry `structuredContent`, and resources and prompts a `title`, from `2025-06-18` on.
 
 ## As a library
 
-`Server` handles one message at a time with no transport of its own, so it can be embedded or tested without a process:
+`Server` handles one message at a time with no transport of its own, so it can be embedded or tested without a process. Write the notifications `Server::take_notifications` returns after each response, and call `Server::tick` on a timer to see other processes' writes (`Server::serve_watching` does both over a reader and a writer):
 
 ```rust
 use serde_json::{json, Value};

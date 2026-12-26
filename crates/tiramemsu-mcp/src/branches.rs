@@ -70,7 +70,7 @@ impl Branches {
 
     /// Finds the live fork named by `branch`, a label or UUID. Discarded and
     /// expired forks are not live.
-    fn resolve(db: &Database, branch: &str) -> Result<J, ToolError> {
+    pub(crate) fn resolve(db: &Database, branch: &str) -> Result<J, ToolError> {
         let unknown = || {
             ToolError::new(
                 "UnknownFork",

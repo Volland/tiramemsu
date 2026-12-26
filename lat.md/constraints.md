@@ -46,6 +46,7 @@ Nothing is deleted or rewritten: corrections are supersedes and forgetting is a 
 - constrains:: [[reasoning#Read-Only And Materialized]] {strength: must, source: "lat.md/time-model.md#Never Forget"}
 - constrains:: [[reasoning#Stored Rule Sets]] {strength: must, source: "lat.md/time-model.md#Never Forget"}
 - constrains:: [[reasoning#Widening]] {strength: must, source: "lat.md/time-model.md#Never Forget"}
+- constrains:: [[mcp-surfaces#Notifications Come From Reading Not Checking]] {strength: must, note: "detection reads; no resource or prompt adds, retracts or marks"}
 
 ## Single Writer
 
@@ -54,6 +55,7 @@ One writer commits at a time ([[architecture#Connections and Concurrency]]), so 
 - constrains:: [[reasoning#Explicit Materialization]] {strength: must, source: "lat.md/architecture.md#Connections and Concurrency"}
 - constrains:: [[reasoning#Snapshot Then Commit]] {strength: must, source: "lat.md/architecture.md#Connections and Concurrency"}
 - constrains:: [[datalog#Warn And Error Constraints]] {strength: must, source: "lat.md/architecture.md#Connections and Concurrency", note: "checks are seeded by the change and budgeted"}
+- constrains:: [[mcp-surfaces#Notifications Follow The Response]] {strength: must, note: "a watch tick takes a reader, never the writer"}
 
 ## Publishable Crates
 

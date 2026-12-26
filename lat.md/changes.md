@@ -41,6 +41,12 @@ The OpenSpec change of 2026-12-26 that added leases: exclusive, expiring claims 
 
 It was asked for by Credenza as prerequisite P11 (open-on-demand owner files and mailbox consumers). It moved SQLite to format 10 and redb to layout 5 together, because both share one logical format number. [[storage#Leases]] describes the result. [[changes#Add Volatile Surfaces]] exposed leases beyond Rust; the query languages still do not.
 
+## Add MCP Prompts And Resources
+
+The OpenSpec change of 2026-12-26 that gave `tiramemsu-mcp` saved answers as resources, change notifications, a `--watch-ms` timer and four prompts; until then the server offered tools only.
+
+No format change and no change below the MCP crate. The decisions are in [[mcp-surfaces]]; the behaviour is in [[api#MCP Tools]].
+
 ## Add Volatile Surfaces
 
 The OpenSpec change of 2026-12-26 that put volatile values and leases on the JSON bridge, Node, Python, MCP and the `tm` CLI, which until then were Rust-only.

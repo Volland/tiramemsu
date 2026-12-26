@@ -9,6 +9,10 @@ OpenSpec changes in `openspec/changes/archive/`.
 
 ## [Unreleased]
 
+### Added
+
+- **MCP resources, notifications and prompts** (`tiramemsu-mcp`, OpenSpec change `add-mcp-prompts-resources`). Every saved answer is a resource, `tiramemsu://answers/<name>` or `tiramemsu://branches/<fork>/answers/<name>`, whose read is the `saved_answers` record plus `pending` (a check could mark it). The server advertises resource subscriptions and list changes and sends `notifications/resources/updated` and `notifications/resources/list_changed` after the response that caused them; detection only reads and never runs `check_answers`. `--watch-ms <n>` (off by default) also notices writes by other processes. Four prompts (`record-what-you-learned`, `check-before-you-answer`, `work-on-a-branch`, `review-a-merge`) are built from the tools the server lists, so read-only and no-merge servers never name a hidden tool. The library adds `Server::take_notifications`, `Server::tick` and `Server::serve_watching`.
+
 ## [0.15.1] - 2026-12-26
 
 ### Fixed
