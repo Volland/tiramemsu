@@ -44,7 +44,7 @@ Applied on 2026-12-26 with the proposed answers (the owner chose them when start
 
 ## 7. Checks
 
-- [ ] 7.1 `claude plugin validate plugins/claude-code --strict` passes, `tests/run.sh` passes, and the CI job is green. (2026-12-26: validate and `tests/run.sh` pass locally under sh and dash, 26/26; the CI job has not run yet, the branch is not pushed.)
+- [x] 7.1 `claude plugin validate plugins/claude-code --strict` passes, `tests/run.sh` passes, and the CI job is green. (2026-12-26: validate and `tests/run.sh` pass locally under sh and dash, 26/26; the CI job has not run yet, the branch is not pushed.) CI job green in run 52131020156 (2026-12-27).
 - [x] 7.2 Run `tg check`, `tg ontology check` and `tg trace claude-code-plugin --gaps`; close every gap they report. Run `openspec validate add-claude-code-plugin --strict`.
 
 ## Workflow follow-up

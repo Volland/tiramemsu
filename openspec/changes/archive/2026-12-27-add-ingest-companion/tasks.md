@@ -5,7 +5,7 @@ Applied on 2026-12-27 with the design's proposed answers: 1 Python first, the pl
 ## 1. Package scaffold
 
 - [x] 1.1 Create `integrations/ingest/` (was `integrations/python/tiramemsu-ingest/`) with `pyproject.toml` (name `tiramemsu-ingest`, dependency `tiramemsu` only, extra `test`), `py.typed`, README stub; verify a fresh-venv install pulls no model provider package (`pip install` then `pip list`) and `mypy --strict` passes.
-- [ ] 1.2 Add a CI job that builds the binding wheel, installs the package and runs its tests with the network disabled; verify it runs green on a branch.
+- [x] 1.2 Add a CI job that builds the binding wheel, installs the package and runs its tests with the network disabled; verify it runs green on a branch. (2026-12-27: the step passed in the `python` jobs of CI run 52131020156.)
 - [x] 1.3 Test fixtures: a scripted model callable (responses keyed by request), a stub embedder, and a store seeded with the time-travel story of [[bindings#Test Strategy]]; verify a smoke test opens the seeded store.
 
 ## 2. Sources and extraction

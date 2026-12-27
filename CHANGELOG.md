@@ -11,7 +11,7 @@ OpenSpec changes in `openspec/changes/archive/`.
 
 ## [0.16.0] - 2026-12-27
 
-Agent frameworks and getting started: MCP resources and prompts (`add-mcp-prompts-resources`), the Claude Code plugin (`add-claude-code-plugin`), memory for the Vercel AI SDK (`add-vercel-ai-memory-provider`), LangGraph (`add-langgraph-store`), CrewAI and LlamaIndex (`add-python-framework-memory`), the ingest companion (`add-ingest-companion`), and quick-start templates and demos (`add-quickstart-templates`). No storage format change: SQLite stays at format 10 and redb at layout 5. The Python companions `tiramemsu-langgraph`, `tiramemsu-memory` and `tiramemsu-ingest` pin `tiramemsu>=0.16.0,<0.17`.
+Agent frameworks and getting started: MCP resources and prompts (`add-mcp-prompts-resources`), the Claude Code plugin (`add-claude-code-plugin`), memory for the Vercel AI SDK (`add-vercel-ai-memory-provider`), LangGraph (`add-langgraph-store`), CrewAI and LlamaIndex (`add-python-framework-memory`), the ingest companion (`add-ingest-companion`), and quick-start templates and demos (`add-quickstart-templates`). The changes are archived in `openspec/changes/archive/`. No storage format change: SQLite stays at format 10 and redb at layout 5. The Python companions `tiramemsu-langgraph`, `tiramemsu-memory` and `tiramemsu-ingest` pin `tiramemsu>=0.16.0,<0.17`.
 
 ### Added
 
