@@ -137,9 +137,11 @@ jobs:
     needs: [publish, langgraph]
     if: startsWith(github.ref, 'refs/tags/v') || inputs.publish
     runs-on: ubuntu-latest
-    # The PyPI project tiramemsu-langgraph trusts this repository, this workflow file and this environment.
+    # The PyPI project tiramemsu-langgraph trusts this repository, this workflow file and this
+    # environment. It has its own environment: with `pypi`, the token exchange matches the
+    # tiramemsu publisher first, and a tiramemsu token may not create another project.
     environment:
-      name: pypi
+      name: pypi-langgraph
       url: https://pypi.org/project/tiramemsu-langgraph/
     permissions:
       id-token: write

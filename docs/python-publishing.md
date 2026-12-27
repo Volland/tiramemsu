@@ -140,7 +140,10 @@ and no API token is stored anywhere.
    ```
 
 Add a second pending publisher the same way for the LangGraph package: PyPI Project Name
-`tiramemsu-langgraph`, the same owner, repository, workflow `python-wheels.yml` and environment `pypi`.
+`tiramemsu-langgraph`, the same owner, repository and workflow `python-wheels.yml`, and environment
+`pypi-langgraph`. It needs its own environment: both packages are uploaded by `python-wheels.yml`, and with
+the same environment PyPI matches the `tiramemsu` publisher and refuses to create the second project
+("Non-user identities cannot create new projects"). GitHub creates the environment on its first use.
 
 Add a third for the CrewAI and LlamaIndex package, which has its own workflow and its own tags: PyPI
 Project Name `tiramemsu-memory`, the same owner and repository, workflow `tiramemsu-memory.yml` and
