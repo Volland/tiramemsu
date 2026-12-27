@@ -174,7 +174,8 @@ Pushing the tag starts `python-wheels.yml`:
    and Windows x64. It installs the Linux x86_64, macOS arm64 and Windows wheels and runs a smoke test
    with each.
 2. **`sdist`** builds the source distribution.
-3. **`publish`** downloads every artifact and uploads it to PyPI through trusted publishing. If you added
+3. **`publish`** downloads the wheels and the sdist (not the `langgraph` artifact, which belongs to another
+   PyPI project) and uploads them through trusted publishing, skipping files PyPI already has. If you added
    a required reviewer, approve the deployment in the Actions tab.
 4. **`langgraph`** builds `tiramemsu-langgraph` (one pure-Python wheel and an sdist), checks that its version
    is the workspace version and runs `twine check`; **`publish-langgraph`** uploads it after `publish`.
