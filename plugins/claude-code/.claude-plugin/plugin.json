@@ -1,7 +1,7 @@
 {
   "name": "tiramemsu",
   "displayName": "Tiramemsu memory",
-  "version": "0.15.1",
+  "version": "0.16.0",
   "description": "Project memory for Claude Code: a bitemporal, never-forget memory per repository, a fork per git branch, merged back when the branch merges.",
   "author": {
     "name": "Volodymyr Pavlyshyn",

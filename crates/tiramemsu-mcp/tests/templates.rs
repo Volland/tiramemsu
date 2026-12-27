@@ -45,7 +45,11 @@ fn partial_match(expected: &J, actual: &J, path: &str) -> Result<(), String> {
         }
         (J::Array(e), J::Array(a)) => {
             if e.len() != a.len() {
-                return Err(format!("{path} has {} items, recorded {}", a.len(), e.len()));
+                return Err(format!(
+                    "{path} has {} items, recorded {}",
+                    a.len(),
+                    e.len()
+                ));
             }
             for (i, (ev, av)) in e.iter().zip(a).enumerate() {
                 partial_match(ev, av, &format!("{path}[{i}]"))?;
@@ -62,16 +66,28 @@ fn replay(session: &str) -> Result<usize, String> {
     let dir = tempfile::tempdir().unwrap();
     let mut server = template_server(&dir);
     let mut n = 0;
-    for (i, line) in session.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+    for (i, line) in session
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+    {
         let step: J = serde_json::from_str(line).map_err(|e| format!("line {}: {e}", i + 1))?;
         let note = step["note"].as_str().unwrap_or_default();
         let req = json!({ "jsonrpc": "2.0", "id": i + 1, "method": "tools/call",
                           "params": { "name": step["call"], "arguments": step["args"] } });
         let out: J = serde_json::from_str(&server.handle(&req.to_string()).unwrap()).unwrap();
         let result = &out["result"];
-        eprintln!("line {} {}: {}", i + 1, step["call"], result["structuredContent"]);
+        eprintln!(
+            "line {} {}: {}",
+            i + 1,
+            step["call"],
+            result["structuredContent"]
+        );
         if result["isError"] == true {
-            return Err(format!("line {} ({note}): the call failed: {result}", i + 1));
+            return Err(format!(
+                "line {} ({note}): the call failed: {result}",
+                i + 1
+            ));
         }
         partial_match(&step["expect"], &result["structuredContent"], "response")
             .map_err(|e| format!("line {} ({note}): {e}", i + 1))?;

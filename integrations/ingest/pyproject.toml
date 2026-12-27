@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "tiramemsu-ingest"
-version = "0.15.1"
+version = "0.16.0"
 description = "Conversations and documents to tiramemsu memory writes with your own model: candidate facts, entity resolution, a previewed plan, conflicts left to you."
 readme = "README.md"
 license = "MIT OR Apache-2.0"
@@ -18,7 +18,7 @@ classifiers = [
   "Topic :: Database",
   "Typing :: Typed",
 ]
-dependencies = ["tiramemsu>=0.15.1,<0.16"]
+dependencies = ["tiramemsu>=0.16.0,<0.17"]
 
 [project.optional-dependencies]
 test = ["pytest>=8", "pytest-socket>=0.7", "mypy>=1.10"]

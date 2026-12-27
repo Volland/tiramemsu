@@ -9,6 +9,10 @@ OpenSpec changes in `openspec/changes/archive/`.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-27
+
+Agent frameworks and getting started: MCP resources and prompts (`add-mcp-prompts-resources`), the Claude Code plugin (`add-claude-code-plugin`), memory for the Vercel AI SDK (`add-vercel-ai-memory-provider`), LangGraph (`add-langgraph-store`), CrewAI and LlamaIndex (`add-python-framework-memory`), the ingest companion (`add-ingest-companion`), and quick-start templates and demos (`add-quickstart-templates`). No storage format change: SQLite stays at format 10 and redb at layout 5. The Python companions `tiramemsu-langgraph`, `tiramemsu-memory` and `tiramemsu-ingest` pin `tiramemsu>=0.16.0,<0.17`.
+
 ### Added
 
 - **Quick-start templates and hero demos** (`quickstarts/`, `demos/`, OpenSpec change `add-quickstart-templates`). Four templates, each started with one line, offline and without an API key: a correctable `assistant` (Python, run with `uv run <url>`, and Node.js), `coding-agent` project memory over MCP (`.mcp.json`, a `CLAUDE.md` snippet and a seed session; `claude mcp add memory -- tiramemsu-mcp ...`), `sanctions-screening` (Python: the sanctions article's cast with the policy as stored Datalog and an enforced guard that refuses a late payment), and `research-notes` (Node.js, `npx degit`: notes with source layers and hashed embeddings, a cited answer stored as a derived belief, a signed bundle, and a saved answer that goes stale). Four demos show one behavior each: rewind with vectors, branch and review, provable erasure (with a byte scan) and a stale answer; their recordings are rendered from VHS tapes by `scripts/record-demos.sh` and shown on `site/articles/demos.html`. A new CI job `templates` runs every template and demo against the packages built from the commit and compares it with its `expected.txt`, checks that READMEs and the home page quote the tested files (`scripts/check-template-docs.sh`) and that the tapes parse; on Linux the template tests run again without a network. The coding-agent session is replayed by `cargo test -p tiramemsu-mcp --test templates`. `scripts/check-templates-published.sh <version>` runs the templates against the published packages before a release is announced.
@@ -18,6 +22,10 @@ OpenSpec changes in `openspec/changes/archive/`.
 - **`@tiramemsu/ai-sdk`** (`integrations/ai-sdk`, OpenSpec change `add-vercel-ai-memory-provider`): tiramemsu memory for the Vercel AI SDK 7. `createTiramemsuMemory({ path | db, author, source, embedding?, branches? })` gives AI SDK tools `recall_memory` (hybrid recall over the scope with each hit's statement id and evidence), `remember` (a fact or a note, with confidence and source layers; remembering again confirms), `correct_memory` (supersede with a required reason) and `forget_memory` (retraction with a required reason; nothing is deleted), the same operations as direct calls with `asOf`, and an opt-in read-only middleware that adds recalled memories to new user turns. Scopes are named graphs per user and thread (not access control); vectors come from an AI SDK embedding model or a function, computed before the write transaction; thread branches fork the file and merge back only when clean, else record a merge request. Tested with AI SDK mock models against a real file in the CI `node` job; staged by the npm release workflow after `@tiramemsu/node`.
 - **Claude Code plugin** (`plugins/claude-code`, OpenSpec change `add-claude-code-plugin`), installed with `/plugin marketplace add Volland/tiramemsu` and `/plugin install tiramemsu@tiramemsu`. A launcher finds `tiramemsu-mcp` (a configured path, then `PATH`; never downloaded) and opens `<git common dir>/tiramemsu/memory.tm`, so every worktree shares one memory and nothing lands in the working tree. A `PreToolUse` hook sends memory calls on a feature branch to that branch's fork and refuses writes until the fork exists; a `SessionStart` hook reports forks whose branch was merged, and the `merge-memory` skill previews the merge-back, applies it only through `merge_back` when allowed and clean, and otherwise records a request and prints `tm merge-back --expect <digest>`. Reviewer mode starts the server read-only. Hooks are POSIX `sh` over `git` and `jq` (no Windows yet); a CI job runs their tests under dash.
 - **MCP resources, notifications and prompts** (`tiramemsu-mcp`, OpenSpec change `add-mcp-prompts-resources`). Every saved answer is a resource, `tiramemsu://answers/<name>` or `tiramemsu://branches/<fork>/answers/<name>`, whose read is the `saved_answers` record plus `pending` (a check could mark it). The server advertises resource subscriptions and list changes and sends `notifications/resources/updated` and `notifications/resources/list_changed` after the response that caused them; detection only reads and never runs `check_answers`. `--watch-ms <n>` (off by default) also notices writes by other processes. Four prompts (`record-what-you-learned`, `check-before-you-answer`, `work-on-a-branch`, `review-a-merge`) are built from the tools the server lists, so read-only and no-merge servers never name a hidden tool. The library adds `Server::take_notifications`, `Server::tick` and `Server::serve_watching`.
+
+### Fixed
+
+- Node.js typings: `OnConflict` declared `"keep-both" | "prefer-parent" | "prefer-child"`, which the engine refuses; it now declares the wire names `"keep_both" | "prefer_parent" | "prefer_child"`. A test passes each value to `previewMergeBack`.
 
 ## [0.15.1] - 2026-12-26
 
@@ -414,7 +422,8 @@ First release.
 - Named graphs: `Tx::add_to_graph`, `remove_from_graph`, `clear_graph`, `View::graphs`, `View::graph_members`. SPARQL gains `GRAPH`, `FROM NAMED` and graph management updates.
 - JSON bridge (`tiramemsu-json`), Node.js bindings (`@tiramemsu/node`) and Python bindings (`tiramemsu`), with release workflows for PyPI wheels and npm.
 
-[Unreleased]: https://github.com/Volland/tiramemsu/compare/v0.15.1...HEAD
+[Unreleased]: https://github.com/Volland/tiramemsu/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/Volland/tiramemsu/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/Volland/tiramemsu/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/Volland/tiramemsu/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/Volland/tiramemsu/compare/v0.13.0...v0.14.0
