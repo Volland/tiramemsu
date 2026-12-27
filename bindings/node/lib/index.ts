@@ -891,8 +891,8 @@ export interface ForkStatus {
   stranded: number;
 }
 
-/** Conflict handling strategy for merge-back. */
-export type OnConflict = "keep-both" | "prefer-parent" | "prefer-child";
+/** Conflict handling strategy for merge-back: the engine's wire names. */
+export type OnConflict = "keep_both" | "prefer_parent" | "prefer_child";
 
 /** How child derivations are handled during merge-back. */
 export type DerivedMode = "carry" | "skip";

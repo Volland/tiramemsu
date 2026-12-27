@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
-import { Database, iri, Ref, stmt, TiramemsuError } from "../lib/index.ts";
+import { Database, iri, Ref, stmt, TiramemsuError, type OnConflict } from "../lib/index.ts";
 
 // Helpers matching the bridge test namespace.
 const v = (s: string) => iri(`urn:tiramemsu:v:${s}`);
@@ -1197,6 +1197,21 @@ describe("forks, merge-back and rebase", () => {
       const newDb = Database.open(newPath);
       expect(newDb.resolveRebased(oldInfo.uuid, `urn:tiramemsu:stmt:${oTx.asserted[0]}`)?.id).toBeTruthy();
       expect(() => db.mergeBack(oldPath)).toThrow(TiramemsuError);
+    } finally { cleanup(dir); }
+  });
+
+  it("accepts every OnConflict value the type declares", () => {
+    const { db, dir } = tempDb();
+    try {
+      db.transact((tx) => { tx.assert(alice, worksAt, acme); });
+      const childPath = join(dir, "work.db");
+      db.fork(childPath, { label: "work" });
+      const child = Database.open(childPath);
+      child.transact((tx) => { tx.assert(alice, v("likes"), v("tea")); });
+      const values: OnConflict[] = ["keep_both", "prefer_parent", "prefer_child"];
+      for (const onConflict of values) {
+        expect(db.previewMergeBack(childPath, { onConflict }).applied).toBe(false);
+      }
     } finally { cleanup(dir); }
   });
 });
