@@ -1,0 +1,73 @@
+# @tg: implements:: [[openspec:quickstart-templates#One-line start]]
+# @tg: implements:: [[openspec:quickstart-templates#Templates use only shipped features]] {confidence: partial}
+# /// script
+# requires-python = ">=3.9"
+# dependencies = ["tiramemsu==0.16.*"]
+# ///
+"""A correctable assistant: remember, correct, rewind, recall.
+
+The assistant remembers what a user tells it with a source and a confidence,
+corrects itself without forgetting, answers "what did you think before?" from
+an as-of view, and finds memories by words. Run it with
+`uv run assistant.py`; it writes `assistant.db` in the current directory.
+"""
+# @tg: implements:: [[openspec:quickstart-templates#Four use-case templates]]
+
+from pathlib import Path
+
+from tiramemsu import Database, Iri, Stmt, View
+
+V = "urn:tiramemsu:v:"
+ada, lives_in = Iri(V + "ada"), Iri(V + "livesIn")
+source, confidence = Iri(V + "source"), Iri(V + "confidence")
+
+
+def name(term: object) -> str:
+    """The local name of an IRI, or the value of a literal."""
+    return term.value.removeprefix(V) if isinstance(term, Iri) else str(term)
+
+
+def where_does_ada_live(view: View) -> str:
+    rows = view.triples(s=ada, p=lives_in)
+    return ", ".join(sorted(name(r.o) for r in rows)) or "(nothing)"
+
+
+# Start from a fresh file so every run prints the same transcript.
+for leftover in Path(".").glob("assistant.db*"):
+    leftover.unlink()
+db = Database("assistant.db", text_index=True)
+
+# region: remember
+with db.transact() as tx:
+    fact = tx.assert_(ada, lives_in, "Lisbon", valid_from="2026-03-01")
+    tx.assert_(fact, source, "chat 2026-11-02")
+    tx.assert_(fact, confidence, 0.9)
+lisbon = tx.report.asserted[0]
+print(f"1 remember: ada livesIn Lisbon -> statement {lisbon}, tx {tx.report.t}")
+# endregion
+
+# region: correct
+with db.transact() as tx:
+    tx.supersede(lisbon, o="Porto", valid_from="2026-12-01")
+porto = tx.report.superseded[0]["new"]
+print(f"2 correct: Lisbon -> Porto, statement {lisbon} superseded by {porto}, tx {tx.report.t}")
+# endregion
+
+# region: rewind
+print(f"3 now: ada lives in {where_does_ada_live(db.now())}")
+print(f"4 as of tx 1: ada lives in {where_does_ada_live(db.as_of(tx=1))}")
+history = db.history().triples(s=ada, p=lives_in)
+for row in history:
+    state = "live" if row.t_ret is None else f"retracted at tx {row.t_ret} ({row.ret_kind})"
+    print(f"5 history: statement {row.eid} {name(row.o)} added at tx {row.t_add}, {state}")
+# endregion
+
+# region: recall
+for hit in db.now().text_search("Porto"):
+    src = db.now().triples(s=Stmt(hit.eid), p=source)[0].o
+    print(f"6 recall 'Porto': statement {hit.eid} {name(hit.s)} {name(hit.p)} {hit.text}"
+          f" (source: {src}, confidence {hit.evidence.confidence})")
+for hit in db.as_of(tx=1).text_search("Lisbon"):
+    conf = hit.evidence.confidence
+    print(f"7 recall 'Lisbon' as of tx 1: statement {hit.eid} {hit.text}, confidence {conf}")
+# endregion

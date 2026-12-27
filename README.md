@@ -117,6 +117,41 @@ Each layer depends only on the one below it, and time is resolved in exactly one
 
 ## Quick start
 
+The fastest way in is a template. One line installs the Python package and runs a correctable assistant; the first recall prints 2.9 seconds after the command, from an empty `uv` cache on an Apple M2 Max under macOS, wheel download included (measured with the 0.15.1 wheel):
+
+<!-- type -->
+```sh
+uv run https://raw.githubusercontent.com/Volland/tiramemsu/v0.16.0/quickstarts/assistant/assistant.py
+```
+
+<!-- from: quickstarts/assistant/expected.txt -->
+```text
+1 remember: ada livesIn Lisbon -> statement 1, tx 1
+2 correct: Lisbon -> Porto, statement 1 superseded by 4, tx 2
+3 now: ada lives in Porto
+4 as of tx 1: ada lives in Lisbon
+5 history: statement 1 Lisbon added at tx 1, retracted at tx 2 (supersede)
+5 history: statement 4 Porto added at tx 2, live
+6 recall 'Porto': statement 4 ada livesIn Porto (source: chat 2026-11-02, confidence 0.9)
+7 recall 'Lisbon' as of tx 1: statement 1 Lisbon, confidence 0.9
+```
+
+### Templates
+
+Four [quick-start templates](quickstarts/), each runnable with one line, offline and without an API key, and tested in CI against the packages built from this repository:
+
+<!-- type -->
+```sh
+uv run https://raw.githubusercontent.com/Volland/tiramemsu/v0.16.0/quickstarts/assistant/assistant.py
+claude mcp add memory -- tiramemsu-mcp --db .tiramemsu/memory.db --text-index --allow-merge
+uv run https://raw.githubusercontent.com/Volland/tiramemsu/v0.16.0/quickstarts/sanctions-screening/screening.py
+npx degit Volland/tiramemsu/quickstarts/research-notes#v0.16.0 my-notes && cd my-notes && npm install && npm start
+```
+
+They are a correctable [assistant](quickstarts/assistant/) (Python and Node.js), [project memory for a coding agent](quickstarts/coding-agent/) over MCP, [sanctions screening](quickstarts/sanctions-screening/) with two clocks and stored Datalog rules, and [research notes](quickstarts/research-notes/) that cite their sources and know when an answer goes stale. Four [demos](demos/) show one behavior each: rewind, branch and review, provable erasure and a stale answer.
+
+### In Rust
+
 From [`crates/tiramemsu/examples/quickstart.rs`](crates/tiramemsu/examples/quickstart.rs). Run it with `cargo run -p tiramemsu --example quickstart`.
 
 ```rust

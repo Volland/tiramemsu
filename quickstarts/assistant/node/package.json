@@ -1,0 +1,12 @@
+{
+  "name": "tiramemsu-assistant",
+  "private": true,
+  "type": "module",
+  "description": "A correctable assistant on tiramemsu: remember, correct, rewind, recall",
+  "scripts": {
+    "start": "node assistant.mjs"
+  },
+  "dependencies": {
+    "@tiramemsu/node": "~0.16.0"
+  }
+}

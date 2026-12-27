@@ -214,6 +214,56 @@ jobs:
           npm test
           npm run build
 
+  # Quick-start templates and hero demos (quickstarts/, demos/) against the packages
+  # built from this commit: each run is compared with its expected.txt, READMEs must
+  # quote the files they show, and the demo tapes must parse. On Linux the template
+  # tests run again with no network at all. The coding-agent seed session is replayed
+  # by `cargo test` in the test job (crates/tiramemsu-mcp/tests/templates.rs).
+  templates:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.91.1"
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: charmbracelet/vhs-action@v2
+        with:
+          install-only: true
+      - name: Build the Python and Node.js packages
+        run: |
+          python -m venv .venv
+          source .venv/bin/activate
+          pip install maturin pytest
+          (cd bindings/python && maturin develop)
+          (cd bindings/node && npm ci && npm run build:native && npm run build)
+      - name: Templates and demos
+        run: |
+          source .venv/bin/activate
+          python -m pytest quickstarts/tests
+      - name: READMEs quote the tested files
+        run: scripts/check-template-docs.sh
+      - name: Demo tapes parse and name their demos
+        run: scripts/check-demo-tapes.sh
+      - name: Templates without network or credentials (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          # GitHub's Ubuntu image restricts unprivileged user namespaces; allow them,
+          # then run the template tests in a namespace with no network interface.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          env -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN unshare -rn \
+            .venv/bin/python -m pytest quickstarts/tests/test_templates.py
+
   # The Lean model of the store contract (lat.md/architecture.md#Store Abstraction):
   # the pure model must keep building. The SQLite connector needs leansqlite and is
   # not a default target.

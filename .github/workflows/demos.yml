@@ -1,0 +1,46 @@
+name: demos
+
+# Renders the hero-demo recordings on a clean runner (demos/README.md). Run it by
+# hand after a release or a demo change; download the artifact and commit the files
+# to site/assets/demos/ if they should replace the ones on the site.
+on:
+  workflow_dispatch:
+    inputs:
+      demos:
+        description: "Demo names separated by spaces (empty: all)"
+        required: false
+        default: ""
+
+jobs:
+  record-demos:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.91.1"
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # vhs, with the ttyd and ffmpeg it records with
+      - uses: charmbracelet/vhs-action@v2
+        with:
+          install-only: true
+      - name: Build the Python package
+        run: |
+          python -m venv .venv
+          source .venv/bin/activate
+          pip install maturin
+          (cd bindings/python && maturin develop --release)
+      - name: Record
+        env:
+          DEMOS: ${{ inputs.demos }}
+        run: |
+          source .venv/bin/activate
+          # word splitting on purpose: DEMOS is a list of names
+          scripts/record-demos.sh $DEMOS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: demo-recordings
+          path: site/assets/demos/*.mp4

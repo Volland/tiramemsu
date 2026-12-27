@@ -33,7 +33,7 @@ The releases after 0.4.0 are proposed in `docs/feature-roadmap.md` (see [[projec
 
 Eleven OpenSpec proposals (2026-10-10) cover the releases after 0.4.0 in `docs/feature-roadmap.md`. Vector and hybrid recall are implemented and archived (`openspec/changes/archive/2026-10-11-*`); libSQL is deferred (2026-10-11); the rest are open.
 
-Six more (2026-10-27) add the redb backend and its native runner ([[backends]]). Four more (2026-10-28) add Datalog ([[datalog]]). Four more (2026-10-31) add ELPI on lean-elpi 0.4 ([[elpi#Prerequisite And Four Changes]]): all four are built, archived and released in 0.12.0. Seven more (2026-12-26) plan 0.16: framework adapters, MCP prompts and resources, ingestion and quickstarts; `add-mcp-prompts-resources` ([[mcp-surfaces]]), `add-claude-code-plugin` ([[plugins]]), `add-vercel-ai-memory-provider` ([[ai-sdk]]), `add-langgraph-store` ([[langgraph]]) `add-python-framework-memory` ([[integrations]]) and `add-ingest-companion` ([[ingest]]) are built and await archiving, the last one is open.
+Six more (2026-10-27) add the redb backend and its native runner ([[backends]]). Four more (2026-10-28) add Datalog ([[datalog]]). Four more (2026-10-31) add ELPI on lean-elpi 0.4 ([[elpi#Prerequisite And Four Changes]]): all four are built, archived and released in 0.12.0. Seven more (2026-12-26) plan 0.16: framework adapters, MCP prompts and resources, ingestion and quickstarts; `add-mcp-prompts-resources` ([[mcp-surfaces]]), `add-claude-code-plugin` ([[plugins]]), `add-vercel-ai-memory-provider` ([[ai-sdk]]), `add-langgraph-store` ([[langgraph]]) `add-python-framework-memory` ([[integrations]]), `add-ingest-companion` ([[ingest]]) and `add-quickstart-templates` ([[templates]]) are built and await archiving.
 
 | Release | Change | Delivers |
 |---|---|---|
@@ -74,7 +74,7 @@ Six more (2026-10-27) add the redb backend and its native runner ([[backends]]).
 | 0.16 | `add-langgraph-store` | `tiramemsu-langgraph`: a LangGraph `BaseStore` and checkpointer (built, unreleased) |
 | 0.16 | `add-python-framework-memory` | `tiramemsu-memory` with CrewAI and LlamaIndex extras (built, unreleased) |
 | 0.16 | `add-ingest-companion` | `tiramemsu-ingest`: extraction plans, dry run by default, `StalePlan` on apply (built, unreleased) |
-| 0.16 | `add-quickstart-templates` | Quickstart templates and hero demos |
+| 0.16 | `add-quickstart-templates` | Four quick-start templates in `quickstarts/` and four hero demos with recordings, tested in CI (built, unreleased) |
 
 ```plantuml
 @startuml milestones

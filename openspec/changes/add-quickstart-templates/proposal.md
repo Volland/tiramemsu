@@ -8,7 +8,7 @@ Examples drift. The bindings already guard against this by running the time-trav
 
 ## What Changes
 
-- **Four templates** under `templates/`, each a small runnable program with a README, using only features on this branch:
+- **Four templates** under `quickstarts/`, each a small runnable program with a README, using only features on this branch:
   - `assistant` (Python and Node.js): a correctable assistant. Remember a fact with source and confidence, correct it with `supersede`, answer "what did you think last month?" from an as-of view, recall by words.
   - `coding-agent` (MCP, no language): project memory for Claude Code or any MCP client. A `.mcp.json`, a `CLAUDE.md` snippet that tells the agent when to record and when to check, and a seed session; a fork per task with merge-back behind `--allow-merge`.
   - `sanctions-screening` (Python): screening with both clocks and Datalog rules stored beside the facts, a commit constraint that refuses a payment to a listed party, a look-back after a late listing, and the decision record as of the payment.
@@ -34,7 +34,7 @@ None. The CI requirement of `binding-release` is unchanged; the templates job is
 
 ## Impact
 
-- Code: new `templates/` and `demos/` trees; `.github/workflows/ci.yml` (a `templates` job); `crates/tiramemsu-mcp/tests/templates.rs` (seed-session replay); `scripts/check-template-docs.sh` (README quotes match files); no change to any crate's source.
+- Code: new `quickstarts/` and `demos/` trees; `.github/workflows/ci.yml` (a `templates` job); `crates/tiramemsu-mcp/tests/templates.rs` (seed-session replay); `scripts/check-template-docs.sh` (README quotes match files); no change to any crate's source.
 - Packages used: `tiramemsu` (PyPI) and `@tiramemsu/node` (npm) at the first release that carries crypto-shredding and signed bundles (0.15); `tiramemsu-mcp` from crates.io.
 - Site and docs: `README.md` (quick start), `site/index.html` (use-case cards, quick start), `site/articles/index.html` ("Start here"), `article/sanctions-audit/README.md` ("Try it" points to the template and says how it differs).
 - lat.md: [[bindings#Test Strategy]] (templates join the drift guard), [[architecture#Project Website]] (use-case cards link templates), [[architecture#Sanctions Audit Article]] (template as the runnable companion), a new section for templates and demos in `lat.md/architecture.md`, [[query#Saved Answers]], [[query#Hybrid Recall]] and [[query#Vector Recall#Embeddings And Models]] (the offline embedding function), [[branching#One Merge-Back Can Be Undone]], [[checkpoints#Erased Content Stays Erased]].

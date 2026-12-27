@@ -7,7 +7,7 @@ Runnable starter programs for the main use cases of tiramemsu, each tested in CI
 ## ADDED Requirements
 
 ### Requirement: Four use-case templates
-The repository SHALL ship four templates under `templates/`: `assistant` (Python and Node.js), `coding-agent` (MCP), `sanctions-screening` (Python) and `research-notes` (Node.js). Each SHALL have a README that names the use case, the features it shows, how to start it and what it prints, and each SHALL end its run by printing at least one recall or query result.
+The repository SHALL ship four templates under `quickstarts/`: `assistant` (Python and Node.js), `coding-agent` (MCP), `sanctions-screening` (Python) and `research-notes` (Node.js). Each SHALL have a README that names the use case, the features it shows, how to start it and what it prints, and each SHALL end its run by printing at least one recall or query result.
 
 #### Scenario: Assistant correction and rewind
 - **WHEN** the `assistant` template runs
@@ -55,11 +55,11 @@ A template SHALL complete its run with no network access after its dependencies 
 Each Python template SHALL be one file with inline dependency metadata that `uv run` accepts from a URL. Each Node.js template SHALL be a directory that starts with `npm install` and `npm start` after it is copied. The `coding-agent` template SHALL start with one `claude mcp add` line or the checked-in `.mcp.json`. Each README SHALL put this line first.
 
 #### Scenario: Python template from a URL
-- **WHEN** `uv run <raw URL of templates/assistant/assistant.py>` is run in an empty directory on a machine with `uv`
+- **WHEN** `uv run <raw URL of quickstarts/assistant/assistant.py>` is run in an empty directory on a machine with `uv`
 - **THEN** it installs the pinned `tiramemsu` package, writes its database file in the current directory and prints its transcript
 
 #### Scenario: Node.js template after copy
-- **WHEN** `templates/research-notes` is copied to an empty directory and `npm install && npm start` runs there
+- **WHEN** `quickstarts/research-notes` is copied to an empty directory and `npm install && npm start` runs there
 - **THEN** it prints its transcript
 
 ### Requirement: Templates run in CI against workspace packages
@@ -75,7 +75,7 @@ The `ci` workflow SHALL run every template on Linux and macOS for every push and
 
 #### Scenario: Seed session replayed
 - **WHEN** `cargo test -p tiramemsu-mcp` runs
-- **THEN** each request of `templates/coding-agent/session.jsonl` is sent to the server and each response matches the recorded one, ignoring wall-clock instants
+- **THEN** each request of `quickstarts/coding-agent/session.jsonl` is sent to the server and each response matches the recorded one, ignoring wall-clock instants
 
 ### Requirement: Documentation quotes the tested files
 Every code block and output block in a template README, and every template snippet in `README.md` and `site/index.html`, SHALL be marked with the file it is taken from and SHALL equal the marked lines of that file. A check in CI SHALL fail when one differs.

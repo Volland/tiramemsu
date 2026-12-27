@@ -1,5 +1,6 @@
 .claude
 .mcp.json
+!quickstarts/coding-agent/.mcp.json
 target/
 *.db
 *.db-wal

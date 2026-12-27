@@ -1,0 +1,6 @@
+1 remember: api rateLimit 100 (statement 1), api region eu-west (statement 2), tx 1
+2 save answer 'rate-limit': ['100'], rests on statements [1], fresh
+3 correct: rateLimit 100 -> 250, statement 1 superseded by 3, tx 2
+4 check: 'rate-limit' is stale (supportRetracted) at tx 2, event supersede of statement 1
+5 refresh: ['250'], rests on statements [3], fresh
+6 check again: 0 new invalidations

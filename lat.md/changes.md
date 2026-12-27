@@ -41,6 +41,12 @@ The OpenSpec change of 2026-12-26 that added leases: exclusive, expiring claims 
 
 It was asked for by Credenza as prerequisite P11 (open-on-demand owner files and mailbox consumers). It moved SQLite to format 10 and redb to layout 5 together, because both share one logical format number. [[storage#Leases]] describes the result. [[changes#Add Volatile Surfaces]] exposed leases beyond Rust; the query languages still do not.
 
+## Add Quickstart Templates
+
+The OpenSpec change of 2026-12-27 that added four runnable quick-start templates in `quickstarts/` and four hero demos in `demos/`, each compared with a checked-in transcript in CI.
+
+New files, a `templates` job in CI, a manual `record-demos` workflow, links from the README, the site and the sanctions article, and a demos page; nothing under `crates/` or `bindings/` changed apart from one MCP test. The decisions are in [[templates]].
+
 ## Add Ingest Companion
 
 The OpenSpec change of 2026-12-27 that added `tiramemsu-ingest` in `integrations/ingest/`: conversations and documents to previewed, attributed memory writes with a model the caller supplies.

@@ -269,3 +269,5 @@ Operations and errors are those of the Node.js `call`: results are JSON text, an
 Each binding runs the same story as the time-travel article against a real file, so the two packages and the article cannot drift apart.
 
 The story is: Alice at Acme from 2020, corrected to end in 2024, then at Globex from March 2024, queried as of a transaction, valid at a date, both, and as history. Rust tests of the bridge itself are in `bindings/json/tests/bridge.rs`, and they are the reference the wrapper tests are written against.
+
+The quick-start templates and hero demos are a second layer of tests over both packages: CI runs each one in a fresh directory against the packages built from the commit and compares its output with its `expected.txt` ([[templates#CI Against The Workspace]]). A binding change that alters a template's output fails there before a user meets it.

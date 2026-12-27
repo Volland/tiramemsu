@@ -1,0 +1,11 @@
+1 team memory: release date 2027-01-15, one value at a time, tx 1
+2 planner fork at tx 1: moves the date to 2027-02-01
+3 team meanwhile: moves the date to 2027-01-22
+4 preview: clean False, unresolved conflicts ['CardinalityOne', 'DivergentCorrection'] on release date, digest 64 hex digits, nothing written
+5 merge request from planner: 'the vendor slipped two weeks', reasons ['Conflict']
+6 reviewer approves the planner's date with that preview's digest: applied True, tx 5, release date 2027-02-01
+7 undo the merge: 2 retracted, 2 restored, tx 6, release date 2027-01-22
+8 history: 2027-01-15 from tx 1, until tx 3 (supersede)
+8 history: 2027-01-22 from tx 3, until tx 5 (cardinality)
+8 history: 2027-02-01 from tx 5, until tx 6 (explicit)
+8 history: 2027-01-22 from tx 6, live

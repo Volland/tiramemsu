@@ -1,0 +1,8 @@
+1 remember: ada livesIn Lisbon -> statement 1, tx 1
+2 correct: Lisbon -> Porto, statement 1 superseded by 4, tx 2
+3 now: ada lives in Porto
+4 as of tx 1: ada lives in Lisbon
+5 history: statement 1 Lisbon added at tx 1, retracted at tx 2 (supersede)
+5 history: statement 4 Porto added at tx 2, live
+6 recall 'Porto': statement 4 ada livesIn Porto (source: chat 2026-11-02, confidence 0.9)
+7 recall 'Lisbon' as of tx 1: statement 1 Lisbon, confidence 0.9

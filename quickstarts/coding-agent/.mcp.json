@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "memory": {
+      "command": "tiramemsu-mcp",
+      "args": ["--db", ".tiramemsu/memory.db", "--text-index", "--allow-merge"]
+    }
+  }
+}

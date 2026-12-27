@@ -26,11 +26,11 @@ See proposal.md for why. What exists today:
 
 Every decision below is proposed and awaits the owner's agreement.
 
-### Layout: `templates/<name>/` and `demos/<name>/` at the root
+### Layout: `quickstarts/<name>/` and `demos/<name>/` at the root
 
 Status: proposed.
 
-Each template directory holds a `README.md`, the program, and `expected.txt` (the transcript). Node.js templates add a `package.json` with a `start` script. Each demo directory holds the script, `expected.txt` and `demo.tape` (the recorder script). `templates/README.md` and `demos/README.md` list them.
+Each template directory holds a `README.md`, the program, and `expected.txt` (the transcript). Node.js templates add a `package.json` with a `start` script. Each demo directory holds the script, `expected.txt` and `demo.tape` (the recorder script). `quickstarts/README.md` and `demos/README.md` list them.
 
 - motivated_by:: [[bindings#Test Strategy]] {weight: primary, note: "templates are tested where they live, against the workspace"}
 
@@ -64,7 +64,7 @@ Rejected: a Rust template with ELPI (needs the lean-elpi release library through
 
 Status: proposed.
 
-A Python template is one file with PEP 723 inline metadata (`# /// script`, `dependencies = ["tiramemsu==0.16.*"]`), so `uv run https://raw.githubusercontent.com/Volland/tiramemsu/v0.16.0/templates/assistant/assistant.py` installs and runs it. A Node.js template is copied with `npx degit Volland/tiramemsu/templates/research-notes#v0.16.0 my-notes`, then `npm install && npm start`. The `coding-agent` README starts with the `claude mcp add` line from `crates/tiramemsu-mcp/README.md`. READMEs link the release tag, not `main`, so the code a user fetches matches the version it pins.
+A Python template is one file with PEP 723 inline metadata (`# /// script`, `dependencies = ["tiramemsu==0.16.*"]`), so `uv run https://raw.githubusercontent.com/Volland/tiramemsu/v0.16.0/quickstarts/assistant/assistant.py` installs and runs it. A Node.js template is copied with `npx degit Volland/tiramemsu/quickstarts/research-notes#v0.16.0 my-notes`, then `npm install && npm start`. The `coding-agent` README starts with the `claude mcp add` line from `crates/tiramemsu-mcp/README.md`. READMEs link the release tag, not `main`, so the code a user fetches matches the version it pins.
 
 Rejected: `uvx` (it runs a package's console script, so each template would have to be a published package); a `create-tiramemsu` npm package (another package to version and publish; it can come later and wrap the same directories); `git clone` plus `pip install` (more steps, and the whole repository with its build outputs).
 
@@ -72,7 +72,7 @@ Rejected: `uvx` (it runs a package's console script, so each template would have
 
 Status: proposed.
 
-A `templates` job on Linux and macOS builds both packages as the `python` and `node` jobs do, then runs each Python template and demo with `python <file>` inside the venv where `maturin develop` installed the workspace package (plain `python` ignores the inline metadata), and each Node.js template after pointing `@tiramemsu/node` at `bindings/node` with an npm override. It diffs each run's output with `expected.txt`. The `coding-agent` session is replayed by `crates/tiramemsu-mcp/tests/templates.rs`, which feeds `templates/coding-agent/session.jsonl` through the in-process server the way `tests/server.rs` does; each recorded response is a partial JSON object, and every key it has must match, so instants and other unstable fields are left out of the file instead of masked.
+A `templates` job on Linux and macOS builds both packages as the `python` and `node` jobs do, then runs each Python template and demo with `python <file>` inside the venv where `maturin develop` installed the workspace package (plain `python` ignores the inline metadata), and each Node.js template after pointing `@tiramemsu/node` at `bindings/node` with an npm override. It diffs each run's output with `expected.txt`. The `coding-agent` session is replayed by `crates/tiramemsu-mcp/tests/templates.rs`, which feeds `quickstarts/coding-agent/session.jsonl` through the in-process server the way `tests/server.rs` does; each recorded response is a partial JSON object, and every key it has must match, so instants and other unstable fields are left out of the file instead of masked.
 
 - motivated_by:: [[bindings#Test Strategy]] {weight: primary}
 
@@ -100,7 +100,7 @@ Rejected: an API model (needs a key and the network, and its vectors change betw
 
 Status: proposed.
 
-Source files mark regions with comments (`# region: correct` ... `# endregion`, `// region: recall` ... `// endregion`). A README block is preceded by `<!-- from: templates/assistant/assistant.py#correct -->` or `<!-- from: templates/assistant/expected.txt -->`, and `scripts/check-template-docs.sh` checks that the block equals the region. Shell lines the user types are marked `<!-- type -->`. The same markers apply to template snippets in `README.md` and `site/index.html`.
+Source files mark regions with comments (`# region: correct` ... `# endregion`, `// region: recall` ... `// endregion`). A README block is preceded by `<!-- from: quickstarts/assistant/assistant.py#correct -->` or `<!-- from: quickstarts/assistant/expected.txt -->`, and `scripts/check-template-docs.sh` checks that the block equals the region. Shell lines the user types are marked `<!-- type -->`. The same markers apply to template snippets in `README.md` and `site/index.html`.
 
 - motivated_by:: [[architecture#Project Website]] {note: "the site has no build step, so quotes are checked, not generated"}
 

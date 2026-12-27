@@ -61,6 +61,9 @@ Nothing is deleted or rewritten: corrections are supersedes and forgetting is a 
 - constrains:: [[integrations#Removal Is A Retraction With A Reason]] {strength: must, note: "no adapter erases or deletes a row"}
 - constrains:: [[openspec:memory-ingest#Conflicts are surfaced]] {strength: must}
 - constrains:: [[ingest#Conflicts Are Items Not Writes]] {strength: must, note: "a correction is a supersede the caller chose"}
+- constrains:: [[openspec:quickstart-templates#Four use-case templates]] {strength: must, note: "the assistant corrects by supersede and answers the old fact as of its transaction"}
+- constrains:: [[templates#Datalog For Sanctions]] {strength: must, note: "a refused payment is never written; the decision record and the listing stay in history"}
+- constrains:: [[openspec:hero-demos#Demo scripts]] {strength: must, note: "erasure seals values and keeps every statement; undo of a merge is new history"}
 
 ## Single Writer
 
@@ -89,3 +92,22 @@ The core never reads a clock to judge time-limited state: lease instants come fr
 
 - constrains:: [[volatile-surfaces#Instants Are Required Below The Edges]] {strength: must, source: "openspec/changes/archive add-volatile-leases, design L2"}
 - constrains:: [[storage#Leases]] {strength: must, source: "add-volatile-leases"}
+
+## Store Never Calls A Model
+
+The store and its packages never call an embedding or language model: vectors and model output come from the caller, so a store works offline and its results do not change with a provider.
+
+- constrains:: [[templates#Offline Embeddings By Feature Hashing]] {strength: must, note: "templates hash words into vectors; a real model is the caller's"}
+- constrains:: [[openspec:quickstart-templates#Templates run offline without keys]] {strength: must}
+- constrains:: [[ingest#The Model Is A Callable]] {strength: must}
+
+The rule is stated where vectors are written ([[query#Vector Recall#Embeddings And Models]]); companions that call a model, such as `tiramemsu-ingest`, take it as an argument.
+
+## Site Has No Build Or Scripts
+
+The website in `site/` is plain HTML and one stylesheet, with no build step, scripts, trackers or external loads, because `datenschutz.html` says so ([[architecture#Project Website]]).
+
+- constrains:: [[templates#Quoted Regions]] {strength: must, note: "quotes on the site are checked by a script, not generated"}
+- constrains:: [[templates#VHS Recordings]] {strength: must, note: "recordings are local MP4 files played by plain <video>"}
+- constrains:: [[openspec:quickstart-templates#Documentation quotes the tested files]] {strength: must}
+- constrains:: [[openspec:hero-demos#Reproducible recordings]] {strength: must}
