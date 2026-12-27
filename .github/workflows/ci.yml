@@ -166,6 +166,22 @@ jobs:
           python -m pytest
           python -m mypy
 
+      - name: Ingest companion package
+        working-directory: integrations/ingest
+        run: |
+          python -m venv .venv
+          source .venv/bin/activate
+          pip install maturin
+          (cd ../../bindings/python && maturin develop)
+          pip install -e ".[test]"
+          # No model provider package may come in with the package.
+          if pip list --format=freeze | grep -iE '^(openai|anthropic|ollama|litellm|google-genai|mistralai|cohere)=='; then
+            echo "a model provider package was installed" >&2
+            exit 1
+          fi
+          python -m pytest   # sockets are disabled (pytest-socket, see pyproject.toml)
+          python -m mypy
+
   node:
     strategy:
       fail-fast: false

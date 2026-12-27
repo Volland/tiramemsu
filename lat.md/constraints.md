@@ -59,6 +59,8 @@ Nothing is deleted or rewritten: corrections are supersedes and forgetting is a 
 - constrains:: [[langgraph#Thread Deletion Retracts]] {strength: must}
 - constrains:: [[openspec:framework-memory#Deletes are retractions with a reason]] {strength: must}
 - constrains:: [[integrations#Removal Is A Retraction With A Reason]] {strength: must, note: "no adapter erases or deletes a row"}
+- constrains:: [[openspec:memory-ingest#Conflicts are surfaced]] {strength: must}
+- constrains:: [[ingest#Conflicts Are Items Not Writes]] {strength: must, note: "a correction is a supersede the caller chose"}
 
 ## Single Writer
 
@@ -73,6 +75,7 @@ One writer commits at a time ([[architecture#Connections and Concurrency]]), so 
 - constrains:: [[langgraph#Index Statements Carry Text And Vectors]] {strength: must, note: "IndexConfig.embed runs before the write transaction"}
 - constrains:: [[langgraph#Async By Worker Thread]] {strength: must, note: "abatch moves native calls off the event loop; writes still serialise"}
 - constrains:: [[integrations#Async By Worker Thread]] {strength: must, note: "asave and adelete queue on the writer; the adapter does not retry"}
+- constrains:: [[ingest#Apply Revalidates]] {strength: must, note: "model calls run before the write transaction, never inside it"}
 
 ## Publishable Crates
 

@@ -146,6 +146,9 @@ Add a third for the CrewAI and LlamaIndex package, which has its own workflow an
 Project Name `tiramemsu-memory`, the same owner and repository, workflow `tiramemsu-memory.yml` and
 environment `pypi`.
 
+Add a fourth for the ingest companion, with its own workflow and tags: PyPI Project Name
+`tiramemsu-ingest`, the same owner and repository, workflow `tiramemsu-ingest.yml` and environment `pypi`.
+
 After the first successful upload, the pending publisher becomes a normal publisher of the `tiramemsu`
 project. The name `tiramemsu` was free on PyPI when this guide was written; a pending publisher does not
 reserve it, so register the publisher and release soon after.
@@ -197,6 +200,14 @@ To rehearse, build locally (`python -m build` in `integrations/memory`) and uplo
 `twine upload --repository testpypi dist/*`, as for the binding below. The weekly
 `framework-memory-latest.yml` workflow runs the package's tests against the newest CrewAI and
 llama-index-core, past the ranges its extras pin.
+
+### tiramemsu-ingest, from its own tag
+
+`tiramemsu-ingest` (`integrations/ingest`, conversations and documents to memory writes) is released the
+same way: bump `version` in `integrations/ingest/pyproject.toml` and `__version__` in
+`src/tiramemsu_ingest/__init__.py`, then create and push the tag `tiramemsu-ingest-vX.Y.Z`. The
+`tiramemsu-ingest.yml` workflow checks the versions against the tag, builds, runs `twine check --strict` and
+publishes through trusted publishing. Rehearse with `python -m build` and a TestPyPI upload.
 
 ### When the tag run fails
 

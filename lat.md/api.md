@@ -181,6 +181,7 @@ Bindings wrap the facade crate one to one. Python, Node, WASM and the MCP server
 | AI SDK | `@tiramemsu/ai-sdk` (TypeScript over `@tiramemsu/node`, `integrations/ai-sdk/`) | Built, unreleased. AI SDK tools `recall_memory`, `remember`, `correct_memory`, `forget_memory`, direct calls and an opt-in middleware ([[bindings#Vercel AI SDK]]) |
 | LangGraph | `tiramemsu-langgraph` (Python over `tiramemsu`, `integrations/langgraph/`) | Built, unreleased. `TiramemsuStore` (`BaseStore`) and `TiramemsuSaver` (`BaseCheckpointSaver`, conformance FULL), `as_of`, `history`, `store_view`, thread forks ([[bindings#LangGraph]]) |
 | CrewAI, LlamaIndex | `tiramemsu-memory` (Python over `tiramemsu`, `integrations/memory/`) | Built, unreleased. CrewAI `StorageBackend`, LlamaIndex `AsyncDBChatStore` and memory block, one record encoding, removal as retraction with a reason, evidence on hits, `as_of` ([[bindings#Framework Memory]]) |
+| Ingestion | `tiramemsu-ingest` (Python over `tiramemsu`, `integrations/ingest/`) | Built, unreleased. Conversations and documents to a plan of attributed writes with the caller's model: rule-based ops, conflicts left to the caller, dry-run preview, atomic apply with `StalePlan`, fork review, replayable run records ([[bindings#Ingest Companion]]) |
 | SQLite extension | later | Only the `tm_path` table function and time helpers; no write API |
 
 ## CLI

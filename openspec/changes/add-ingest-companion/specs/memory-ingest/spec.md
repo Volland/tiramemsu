@@ -102,11 +102,11 @@ Every statement the plan writes SHALL carry a confidence layer with the candidat
 - **THEN** apply fails with `StalePlan` naming that statement and nothing is committed
 
 ### Requirement: Apply into a fork for review
-`plan.apply(into_fork=label)` SHALL create a fork of the store (or reuse the live fork with that label), commit the plan in the fork, and return the fork's merge-back preview. The parent SHALL be unchanged until the caller merges back.
+`plan.apply(into_fork=label)` SHALL create a fork of the store (or reuse the live fork with that label), commit the plan in the fork, and return the fork's merge-back preview. The parent SHALL hold none of the plan's writes until the caller merges back; its only new transaction is the fork's own record.
 
 #### Scenario: Review before merge
 - **WHEN** a plan is applied into fork `ingest-s7`
-- **THEN** the parent's latest transaction is unchanged, the fork holds the writes, and the returned preview lists them for merge-back
+- **THEN** the parent holds none of the writes and its only new transaction is the fork record, the fork holds the writes, and the returned preview lists them for merge-back
 
 ### Requirement: Re-ingesting a source is idempotent
 Ingesting a source already recorded SHALL plan no new statement and no new confirmation for candidates already recorded from that same source; they SHALL appear as `already recorded` items.

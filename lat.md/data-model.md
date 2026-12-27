@@ -115,6 +115,12 @@ Rules:
 - Transactions are subjects too: `(tx205 sys:reason "user correction")`, `(tx205 sys:author :agent7)`.
 - **Typed layers:** a layer predicate can be declared to annotate only statements with `(v:confidence sys:subjectType sys:STMT)`. Then `(e1 v:confidence 0.8)` is accepted and `(v:alice v:confidence 0.8)` fails with `SubjectTypeMismatch`, so a query reading `?e v:confidence ?c` sees only statement annotations. See [[data-model#Predicate Schema]].
 
+### Ingest Layers
+
+The ingest companion writes three typed layers on every fact it asserts: `ingest:confidence`, `ingest:source` and `ingest:quote`, all under `urn:tiramemsu:ingest:` ([[ingest#Layers On Statements And Metadata On The Transaction]]).
+
+The source layer points at a source node `ingest:source:<source id>/<message id or offsets>`, which carries `ingest:document` and `ingest:messageId` or `ingest:offsets`. The three predicates are declared `sys:subjectType sys:STMT` on first use, so `View.conflicts(confidence=, source=)` reads them. A project can rename every predicate.
+
 ## Named Graphs
 
 A named graph is a node, and membership is a layer statement `(e sys:inGraph g)` on a statement's eid. Graphs are tags on statements, not containers, and they need no column, no table and no format change (D28).

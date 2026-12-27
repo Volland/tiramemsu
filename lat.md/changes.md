@@ -41,6 +41,12 @@ The OpenSpec change of 2026-12-26 that added leases: exclusive, expiring claims 
 
 It was asked for by Credenza as prerequisite P11 (open-on-demand owner files and mailbox consumers). It moved SQLite to format 10 and redb to layout 5 together, because both share one logical format number. [[storage#Leases]] describes the result. [[changes#Add Volatile Surfaces]] exposed leases beyond Rust; the query languages still do not.
 
+## Add Ingest Companion
+
+The OpenSpec change of 2026-12-27 that added `tiramemsu-ingest` in `integrations/ingest/`: conversations and documents to previewed, attributed memory writes with a model the caller supplies.
+
+New files, a step in the CI `python` job and a release workflow on its own tags; nothing under `crates/` or `bindings/` changed. The decisions are in [[ingest]].
+
 ## Add Python Framework Memory
 
 The OpenSpec change of 2026-12-26 that added `tiramemsu-memory` in `integrations/memory/`: a CrewAI storage backend, and a LlamaIndex chat store and memory block, over one record encoding on the `tiramemsu` Python package.

@@ -1,5 +1,5 @@
 ---
-openspec: [ai-sdk-memory, langgraph-store, langgraph-checkpointer, framework-memory, crewai-memory, llamaindex-memory]
+openspec: [ai-sdk-memory, langgraph-store, langgraph-checkpointer, framework-memory, crewai-memory, llamaindex-memory, memory-ingest]
 ---
 # Bindings
 
@@ -243,6 +243,12 @@ A `datetime` is written as an `xsd:dateTime` literal (a naive one is taken as UT
 `tiramemsu-memory` (`integrations/memory/`) is a pure-Python package over `tiramemsu` with the extras `crewai` and `llamaindex`. It adds nothing to the core, the bridge or the binding.
 
 [[integrations/memory/src/tiramemsu_memory/records.py#RecordStore]] is the shared encoding: a record is a node with one statement per field, each a member of its scope's graph. Removal is a retraction with `sys:reason` and `sys:author`, and a change is a supersede. [[integrations/memory/src/tiramemsu_memory/crewai.py#TiramemsuStorage]] implements CrewAI's `StorageBackend`. [[integrations/memory/src/tiramemsu_memory/llamaindex.py#TiramemsuChatStore]] and [[integrations/memory/src/tiramemsu_memory/llamaindex.py#TiramemsuMemoryBlock]] are LlamaIndex's chat store and a long-term memory block. Its tests run real CrewAI and LlamaIndex objects in the CI `python` job; a weekly workflow tests the newest frameworks, and `tiramemsu-memory.yml` publishes it on its own tag. The decisions are in [[integrations]].
+
+## Ingest Companion
+
+`tiramemsu-ingest` (`integrations/ingest/`) is a pure-Python companion over `tiramemsu` that turns conversations and documents into memory writes with a model the caller passes as a function. It depends on no model provider package.
+
+[[integrations/ingest/src/tiramemsu_ingest/ingest.py#ingest]] extracts candidate facts per chunk, validates them ([[integrations/ingest/src/tiramemsu_ingest/model.py#validate]]), resolves names against labels ([[integrations/ingest/src/tiramemsu_ingest/resolve.py#Resolver]]) and plans each fact by rule. [[integrations/ingest/src/tiramemsu_ingest/plan.py#IngestPlan]] holds the items, the bridge ops and their dry-run preview; conflicts wait for the caller, `apply()` writes one transaction or raises `StalePlan`, and `apply(into_fork=)` writes into a fork for review. Run records replay through `RecordedModel`. Tests use a scripted model with sockets disabled in the CI `python` job, and `tiramemsu-ingest.yml` publishes it on its own tag. The decisions are in [[ingest]].
 
 ## LangGraph
 
