@@ -209,6 +209,7 @@ fn limit_name(l: ReasonLimit) -> &'static str {
         ReasonLimit::BackwardSolutions => "backwardSolutions",
         ReasonLimit::TermBytes => "termBytes",
         ReasonLimit::TermDepth => "termDepth",
+        ReasonLimit::SchedulingSearch => "schedulingSearch",
     }
 }
 

@@ -223,6 +223,9 @@ pub enum Limit {
     TermBytes,
     /// eyeron's limit on the nesting of one derived fact.
     TermDepth,
+    /// eyeron's step limit on ordering rules that introduce existentials: the
+    /// deferred rule order is unconfirmed.
+    SchedulingSearch,
 }
 
 /// Whether the result is a complete answer.
@@ -295,6 +298,7 @@ fn limit_of(l: ReasonerLimit) -> Limit {
         ReasonerLimit::BackwardSolutionsPerGoal => Limit::BackwardSolutions,
         ReasonerLimit::TermSize => Limit::TermBytes,
         ReasonerLimit::TermDepth => Limit::TermDepth,
+        ReasonerLimit::SchedulingSearch => Limit::SchedulingSearch,
     }
 }
 
@@ -403,8 +407,11 @@ pub fn reason(rules: &RuleSet, input: &Input<'_>, opts: &ReasonOptions) -> Resul
         (None, TimeMode::Pointwise) => (segments(input.facts, opts.window), false),
     };
 
+    // `time:localTime` reads the pinned clock through eyeron's own option
+    // @tg: implements:: [[openspec:eyeron-dependency#Clock from options]] {since: "2026-12-28"}
     let mut options = ReasonerOptions {
         proof: true,
+        now: Some(input.now),
         ..ReasonerOptions::default()
     };
     let l = opts.limits;
@@ -743,6 +750,7 @@ impl Resolve<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vocab::{PRELUDE, TIME_LOCAL_TIME};
 
     fn v(s: &str) -> Value {
         Value::iri(format!("urn:tiramemsu:v:{s}"))
@@ -760,6 +768,34 @@ mod tests {
             o: v(o),
             valid,
         }
+    }
+
+    // @tg: verifies:: [[openspec:eyeron-dependency#Clock from options#Pinned clock without rewrite]] {since: "2026-12-28", level: unit}
+    #[test]
+    fn pinned_clock_without_rewrite() {
+        let text = "{ ?x a v:A. \"\" time:localTime ?t } => { ?x v:seen ?t } .";
+        let rules = RuleSet::parse(text).unwrap();
+        // eyeron receives the rules exactly as parsed: no `tm:run tm:now` rewrite
+        let parsed = eyeron::parse_n3(&format!("{PRELUDE}{text}"), None).unwrap();
+        assert_eq!(rules.rules, parsed.rules);
+        assert!(rules.rules[0]
+            .premise
+            .triples
+            .iter()
+            .any(|t| t.p == NTerm::iri(TIME_LOCAL_TIME)));
+        // the view's instant, not the wall clock, and never a premise
+        let now = 1_000_000_000_123;
+        let facts = [fact(1, "x", "a", "A", Valid::ALWAYS)];
+        let r = reason(&rules, &Input::new(&facts, now), &ReasonOptions::default()).unwrap();
+        assert_eq!(r.conclusions.len(), 1);
+        match r.conclusions[0].o.as_value() {
+            Some(Value::DateTime { ms, .. }) => assert_eq!(*ms, now),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            r.conclusions[0].proof.premises,
+            [Premise::Statement(Eid::new(1))]
+        );
     }
 
     #[test]

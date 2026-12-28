@@ -9,6 +9,15 @@ OpenSpec changes in `openspec/changes/archive/`.
 
 ## [Unreleased]
 
+### Changed
+
+- **eyeron 0.9.4** (`publish-eyeron-dependency`, archived). `time:localTime` now reads the view's pinned clock through eyeron's `ReasonerOptions::now`, and `tm-n3` runs the stored rules unchanged: the `tm:run tm:now` rewrite is gone. eyeron prints the instant as `…T00:00:00.000+00:00`, which is the same value as the `Z` form. The reasoner now trips an inference fuse on a negative cycle through `log:notIncludes` and yields no conclusions; the conformance example `variable-predicate-dependency` follows eyeron's new golden.
+
+### Added
+
+- `Limit::SchedulingSearch` (`schedulingSearch` in JSON): eyeron's new step limit on ordering rules that introduce existentials.
+- A `tm-n3` test that fails if `cargo tree -e normal -p tm-n3` lists an HTTP client or `ring`.
+
 ## [0.16.0] - 2026-12-27
 
 Agent frameworks and getting started: MCP resources and prompts (`add-mcp-prompts-resources`), the Claude Code plugin (`add-claude-code-plugin`), memory for the Vercel AI SDK (`add-vercel-ai-memory-provider`), LangGraph (`add-langgraph-store`), CrewAI and LlamaIndex (`add-python-framework-memory`), the ingest companion (`add-ingest-companion`), and quick-start templates and demos (`add-quickstart-templates`). The changes are archived in `openspec/changes/archive/`. No storage format change: SQLite stays at format 10 and redb at layout 5. The Python companions `tiramemsu-langgraph`, `tiramemsu-memory` and `tiramemsu-ingest` pin `tiramemsu>=0.16.0,<0.17`.
