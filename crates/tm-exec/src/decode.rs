@@ -221,7 +221,9 @@ pub trait TermLoad {
     /// The value of a sealed term (`Value::Erased` once its key is destroyed).
     /// A snapshot with no key manager refuses.
     fn unseal(&mut self, _keys: &tm_core::seal::SealKeys, _lex: &str) -> Result<Value> {
-        Err(invalid("a sealed value on a backend without sealing".to_string()))
+        Err(invalid(
+            "a sealed value on a backend without sealing".to_string(),
+        ))
     }
 }
 

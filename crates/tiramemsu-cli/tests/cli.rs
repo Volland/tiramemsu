@@ -826,7 +826,12 @@ fn erase_with_forks_reports_the_fork_it_could_not_reach() {
     {
         let db = Db::open(&f, OpenOptions::default()).unwrap();
         db.transact(TxOptions::default(), |tx| {
-            tx.assert(v("email"), Value::iri("urn:tiramemsu:sys:sensitive"), Value::Bool(true), Valid::ALWAYS)?;
+            tx.assert(
+                v("email"),
+                Value::iri("urn:tiramemsu:sys:sensitive"),
+                Value::Bool(true),
+                Valid::ALWAYS,
+            )?;
             tx.assert(v("alice"), v("email"), Value::str("a@x.org"), Valid::ALWAYS)?;
             Ok(())
         })
@@ -837,14 +842,26 @@ fn erase_with_forks_reports_the_fork_it_could_not_reach() {
     }
     // the second fork's file is damaged: it cannot be opened
     std::fs::write(forks.join("broken.db"), b"not a database").unwrap();
-    let o = tm(&["erase", &f, "urn:tiramemsu:v:alice", "--with-forks", forks.to_str().unwrap()]);
+    let o = tm(&[
+        "erase",
+        &f,
+        "urn:tiramemsu:v:alice",
+        "--with-forks",
+        forks.to_str().unwrap(),
+    ]);
     let out = String::from_utf8_lossy(&o.stdout);
     assert!(!o.status.success(), "{out}");
-    assert!(out.contains("destroyed the key") && out.contains("erased in fork"), "{out}");
+    assert!(
+        out.contains("destroyed the key") && out.contains("erased in fork"),
+        "{out}"
+    );
     assert!(out.contains("still holds the key"), "{out}");
     // the fork that opened no longer reads the value
     let open = Db::open(forks.join("open.db"), OpenOptions::default()).unwrap();
-    let r = open.now().sparql("SELECT ?e WHERE { <urn:tiramemsu:v:alice> <urn:tiramemsu:v:email> ?e }").unwrap();
+    let r = open
+        .now()
+        .sparql("SELECT ?e WHERE { <urn:tiramemsu:v:alice> <urn:tiramemsu:v:email> ?e }")
+        .unwrap();
     assert_eq!(r.solutions().unwrap().rows[0][0], Some(Value::Erased));
 }
 
@@ -874,7 +891,10 @@ fn sync_round_trip(backend: &str) {
         e.unwrap()
     };
     ok(&["fork", &parent, &child]);
-    assert!(ok(&["make-peer", &parent, &child]).contains("origin 2"), "{backend}");
+    assert!(
+        ok(&["make-peer", &parent, &child]).contains("origin 2"),
+        "{backend}"
+    );
     // the fork retracts the parent's statement and adds one of its own
     {
         let db = Db::open(&child, OpenOptions::default()).unwrap();
@@ -889,14 +909,129 @@ fn sync_round_trip(backend: &str) {
     // export since the fork (transaction 1)
     ok(&["sync", "export", &child, "--since", "1", "--out", &cs]);
     let prev = ok(&["sync", "preview", &parent, &cs]);
-    assert!(prev.contains("1 inserted") && prev.contains("retracts own statement"), "{prev}");
+    assert!(
+        prev.contains("1 inserted") && prev.contains("retracts own statement"),
+        "{prev}"
+    );
     // apply refuses a retraction of the parent's own statement by default
     let o = tm(&["sync", "apply", &parent, &cs]);
     assert!(!o.status.success());
-    assert!(String::from_utf8_lossy(&o.stderr).contains("MergeRefused"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("MergeRefused"),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
     let done = ok(&["sync", "apply", &parent, &cs, "--accept-retractions"]);
-    assert!(done.contains("1 inserted") && done.contains("1 retracted"), "{done}");
+    assert!(
+        done.contains("1 inserted") && done.contains("1 retracted"),
+        "{done}"
+    );
     // the parent now has the fork's cursor
     let again = ok(&["sync", "apply", &parent, &cs, "--accept-retractions"]);
     assert!(again.contains("0 inserted"), "{again}");
+}
+
+// @tg: verifies:: [[openspec:volatile-state#The tm CLI manages leases and volatile values#Held claim from the shell]] {level: e2e}
+#[test]
+fn a_held_claim_exits_3_and_writes_nothing() {
+    for backend in ["sqlite", "redb"] {
+        let dir = tempfile::tempdir().unwrap();
+        let f = p(dir.path(), "mem.db");
+        ok(&["create", &f, "--backend", backend]);
+        let claim = |holder: &str, extra: &[&str]| {
+            let mut args = vec!["lease", "claim", &f, "urn:ex:task7", "urn:ex:lease", holder];
+            args.extend_from_slice(extra);
+            tm(&args)
+        };
+        let a = claim("urn:ex:agent-a", &["--ttl", "1h", "--json"]);
+        assert!(
+            a.status.success(),
+            "{backend}: {}",
+            String::from_utf8_lossy(&a.stderr)
+        );
+        let a: serde_json::Value = serde_json::from_slice(&a.stdout).unwrap();
+        assert_eq!(a["granted"], true);
+        let before = logical(info(Path::new(&f)));
+        let b = claim("urn:ex:agent-b", &["--ttl", "30s"]);
+        assert_eq!(b.status.code(), Some(3), "{backend}");
+        let out = String::from_utf8(b.stdout).unwrap();
+        assert!(
+            out.contains("held by") && out.contains("urn:ex:agent-a"),
+            "{out}"
+        );
+        assert_eq!(
+            logical(info(Path::new(&f))),
+            before,
+            "{backend}: the held claim wrote"
+        );
+        // with --require the held claim is an error
+        let r = claim("urn:ex:agent-b", &["--ttl", "30s", "--require"]);
+        assert_eq!(r.status.code(), Some(1), "{backend}");
+        assert!(String::from_utf8_lossy(&r.stderr).starts_with("LeaseHeld:"));
+        // list, release, prune with explicit instants
+        let listed: serde_json::Value =
+            serde_json::from_str(&ok(&["lease", "list", &f, "--json"])).unwrap();
+        assert_eq!(listed["leases"].as_array().unwrap().len(), 1, "{backend}");
+        let rel: serde_json::Value = serde_json::from_str(&ok(&[
+            "lease",
+            "release",
+            &f,
+            "urn:ex:task7",
+            "urn:ex:lease",
+            "urn:ex:agent-a",
+            "--json",
+        ]))
+        .unwrap();
+        assert_eq!(rel["released"], true);
+        ok(&[
+            "lease",
+            "claim",
+            &f,
+            "urn:ex:t8",
+            "urn:ex:lease",
+            "urn:ex:a",
+            "--at",
+            "1000",
+            "--until",
+            "2000",
+        ]);
+        let pruned: serde_json::Value =
+            serde_json::from_str(&ok(&["lease", "prune", &f, "--at", "5000", "--json"])).unwrap();
+        assert_eq!(pruned["pruned"], 1, "{backend}");
+        // volatile values
+        ok(&[
+            "volatile",
+            "set",
+            &f,
+            "urn:ex:alice",
+            "urn:ex:lastSeen",
+            "42",
+        ]);
+        assert_eq!(
+            ok(&[
+                "volatile",
+                "get",
+                &f,
+                "urn:ex:alice",
+                "urn:ex:lastSeen",
+                "--json"
+            ])
+            .trim(),
+            "[42]",
+            "{backend}"
+        );
+        ok(&["volatile", "clear", &f, "urn:ex:alice", "urn:ex:lastSeen"]);
+        assert_eq!(
+            ok(&[
+                "volatile",
+                "get",
+                &f,
+                "urn:ex:alice",
+                "urn:ex:lastSeen",
+                "--json"
+            ])
+            .trim(),
+            "[]"
+        );
+    }
 }

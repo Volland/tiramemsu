@@ -1,0 +1,69 @@
+{
+  "name": "tiramemsu",
+  "displayName": "Tiramemsu memory",
+  "version": "0.16.0",
+  "description": "Project memory for Claude Code: a bitemporal, never-forget memory per repository, a fork per git branch, merged back when the branch merges.",
+  "author": {
+    "name": "Volodymyr Pavlyshyn",
+    "url": "https://github.com/Volland"
+  },
+  "homepage": "https://github.com/Volland/tiramemsu/tree/main/plugins/claude-code",
+  "repository": "https://github.com/Volland/tiramemsu",
+  "license": "MIT OR Apache-2.0",
+  "keywords": ["memory", "mcp", "knowledge-graph", "git", "branches"],
+  "userConfig": {
+    "mode": {
+      "type": "string",
+      "title": "Mode",
+      "description": "read-write lets the agent record memory; read-only (reviewer mode) starts the server with --read-only.",
+      "options": ["read-write", "read-only"],
+      "default": "read-write"
+    },
+    "allow_merge": {
+      "type": "boolean",
+      "title": "Allow merge-back",
+      "description": "List the merge_back tool, which applies only previews that are clean under the merge policy (--allow-merge). Off: merges are requested for a person to apply.",
+      "default": false
+    },
+    "merge_policy": {
+      "type": "file",
+      "title": "Merge policy file",
+      "description": "Optional JSON merge-policy file for the server (--merge-policy).",
+      "default": ""
+    },
+    "fork_ttl_days": {
+      "type": "number",
+      "title": "Fork lifetime (days)",
+      "description": "Days a branch's memory fork lives before it expires (--fork-ttl).",
+      "default": 90,
+      "min": 1,
+      "max": 365
+    },
+    "max_forks": {
+      "type": "number",
+      "title": "Maximum forks",
+      "description": "Forks that may be open at once (--max-forks).",
+      "default": 32,
+      "min": 1,
+      "max": 256
+    },
+    "default_branch": {
+      "type": "string",
+      "title": "Default branch",
+      "description": "The branch whose memory is the main memory, when origin's HEAD does not say.",
+      "default": "main"
+    },
+    "binary": {
+      "type": "file",
+      "title": "tiramemsu-mcp binary",
+      "description": "Path to tiramemsu-mcp; empty uses the one on PATH. The plugin never downloads it: cargo install tiramemsu-mcp --locked.",
+      "default": ""
+    },
+    "text_index": {
+      "type": "boolean",
+      "title": "Text index",
+      "description": "Build the text index at start, for text_search and recall (--text-index).",
+      "default": true
+    }
+  }
+}

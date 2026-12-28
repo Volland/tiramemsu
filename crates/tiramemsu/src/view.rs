@@ -227,7 +227,9 @@ impl<'a> View<'a> {
     // @tg: implements:: [[openspec:memory-merge#Cross-origin cardinality as read policies]]
     pub fn with_origin_precedence(self, order: &[u16]) -> Result<View<'a>> {
         if order.len() > tm_core::sync::MAX_PRECEDENCE
-            || order.iter().any(|o| *o == 0 || *o > tm_core::sync::MAX_ORIGIN)
+            || order
+                .iter()
+                .any(|o| *o == 0 || *o > tm_core::sync::MAX_ORIGIN)
         {
             return Err(Error::InvalidArgument(
                 "origin precedence takes up to 8 origin numbers from 1 to 4095".to_string(),
@@ -382,6 +384,30 @@ impl<'a> View<'a> {
                     |r, _, _| tm_store::read::values(r, &spec, s, key),
                 )?,
                 1,
+            )
+        })
+    }
+
+    /// The lease on `(s, key)` live at caller instant `at`. Only a now view sees leases,
+    /// as only it sees volatile values: they have no history.
+    pub fn lease(&self, s: ObjectId, key: ObjectId, at: i64) -> Result<Option<tm_core::Lease>> {
+        let spec = self.spec;
+        self.op(|| {
+            self.either(
+                |e, _| read::lease(e, &spec, s, key, at),
+                |r, _, _| tm_store::read::lease(r, &spec, s, key, at),
+            )
+        })
+    }
+
+    /// Every lease live at caller instant `at` as `(subject, key, lease)`, ascending by
+    /// `(subject, key)`; empty outside a now view.
+    pub fn leases(&self, at: i64) -> Result<Vec<(ObjectId, ObjectId, tm_core::Lease)>> {
+        let spec = self.spec;
+        self.op(|| {
+            self.either(
+                |e, _| read::leases(e, &spec, at),
+                |r, _, _| tm_store::read::leases(r, &spec, at),
             )
         })
     }

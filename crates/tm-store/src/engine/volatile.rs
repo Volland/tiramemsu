@@ -7,7 +7,7 @@ use super::{IntoObject, Tx};
 use crate::store::VolatileRow;
 
 impl Tx<'_> {
-    fn volatile_key(&mut self, s: ObjectId, key: ObjectId) -> Result<()> {
+    pub(super) fn volatile_key(&mut self, s: ObjectId, key: ObjectId) -> Result<()> {
         if !s.tag()?.is_subject() {
             return Err(Error::InvalidTerm {
                 position: Position::Subject,

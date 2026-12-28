@@ -3,7 +3,8 @@
 //! A database's backend is chosen once, by `tm create --backend`; every other
 //! command detects it from the file header and runs on the runner of that
 //! backend (SQL on SQLite, the native runner on redb). Errors print their typed
-//! name (`Parse: …`) on stderr and exit 1; usage errors exit 2.
+//! name (`Parse: …`) on stderr and exit 1; usage errors exit 2; a lease claim that
+//! another holder still has exits 3.
 
 mod checkpoint;
 #[cfg(feature = "datalog")]
@@ -11,6 +12,7 @@ mod datalog;
 #[cfg(feature = "elpi")]
 mod elpi;
 mod fork;
+mod lease;
 #[cfg(feature = "n3")]
 mod n3;
 mod output;
@@ -176,6 +178,16 @@ enum Cmd {
         #[command(subcommand)]
         cmd: sync::SyncCmd,
     },
+    /// Claim, release, list and prune leases: exclusive, expiring claims on (subject, key).
+    Lease {
+        #[command(subcommand)]
+        cmd: lease::LeaseCmd,
+    },
+    /// Set, clear and read volatile values: high-churn state with no history.
+    Volatile {
+        #[command(subcommand)]
+        cmd: lease::VolatileCmd,
+    },
     /// Delete the files of forks discarded or expired for longer than a grace period.
     PruneForks(fork::PruneArgs),
     /// Record that a fork was thrown away; optionally delete its file.
@@ -282,6 +294,7 @@ impl From<DurabilityArg> for Durability {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(cli.cmd) {
+        Ok(()) if lease::held() => ExitCode::from(lease::HELD_STATUS),
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             let e = tiramemsu_json::BindError::Db(e);
@@ -550,6 +563,8 @@ fn run(cmd: Cmd) -> Result<()> {
         Cmd::MakePeer(a) => sync::make_peer(&open(&a.parent)?, &open(&a.child)?),
         Cmd::SetOrigin(a) => sync::set_origin(&open(&a.file)?, a.origin),
         Cmd::Sync { cmd } => sync::sync(cmd, |p| open(p)),
+        Cmd::Lease { cmd } => lease::lease(cmd, open),
+        Cmd::Volatile { cmd } => lease::volatile(cmd, open),
         Cmd::PruneForks(a) => fork::prune(&open(&a.file)?, &a),
         Cmd::DiscardFork(a) => fork::discard(&open(&a.file)?, &a),
         Cmd::MergeBack(a) => fork::merge_back(&open(&a.parent)?, &open(&a.child)?, &a),

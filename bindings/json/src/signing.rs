@@ -3,13 +3,13 @@
 //! `previewBundle` apply. Without the `signing` feature they fail with
 //! `Unsupported`.
 
-use serde_json::Value as J;
 #[cfg(feature = "signing")]
 use serde_json::json;
+use serde_json::Value as J;
 
-use crate::Res;
 #[cfg(feature = "signing")]
 use crate::arg;
+use crate::Res;
 
 /// True when `op` names a signed envelope or a trust requirement.
 pub(crate) fn wants_policy(op: &J) -> bool {
@@ -22,7 +22,9 @@ mod on {
     use super::*;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
     use base64::Engine;
-    use tiramemsu::{Bundle, BundleFormat, Error, SignedBundle, SigningKey, TrustPolicy, VerifyingKey};
+    use tiramemsu::{
+        Bundle, BundleFormat, Error, SignedBundle, SigningKey, TrustPolicy, VerifyingKey,
+    };
 
     fn key_bytes(s: &str, what: &str) -> Res<[u8; 32]> {
         B64.decode(s)
@@ -36,9 +38,15 @@ mod on {
     pub(crate) fn policy(args: &J) -> Res<TrustPolicy> {
         let mut trusted = Vec::new();
         if let Some(keys) = args.get("trustedKeys").filter(|k| !k.is_null()) {
-            for k in keys.as_array().ok_or_else(|| arg("`trustedKeys` must be an array"))? {
+            for k in keys
+                .as_array()
+                .ok_or_else(|| arg("`trustedKeys` must be an array"))?
+            {
                 let b = key_bytes(k.as_str().unwrap_or(""), "trustedKeys")?;
-                trusted.push(VerifyingKey::from_bytes(&b).map_err(|_| arg("`trustedKeys` holds an invalid key"))?);
+                trusted.push(
+                    VerifyingKey::from_bytes(&b)
+                        .map_err(|_| arg("`trustedKeys` holds an invalid key"))?,
+                );
             }
         }
         Ok(TrustPolicy {
@@ -76,14 +84,21 @@ mod on {
     }
 
     pub(crate) fn sign_bundle(args: &J) -> Res<J> {
-        let bundle = Bundle::from_json(args.get("bundle").ok_or_else(|| arg("`bundle` is required"))?)
-            .map_err(into_err)?;
+        let bundle = Bundle::from_json(
+            args.get("bundle")
+                .ok_or_else(|| arg("`bundle` is required"))?,
+        )
+        .map_err(into_err)?;
         let secret = key_bytes(
             args.get("secretKey").and_then(J::as_str).unwrap_or(""),
             "secretKey",
         )?;
-        let at = args.get("signedAt").and_then(J::as_i64).ok_or_else(|| arg("`signedAt` must be an integer (epoch ms)"))?;
-        let s = SignedBundle::sign(&bundle, &SigningKey::from_bytes(&secret), at).map_err(into_err)?;
+        let at = args
+            .get("signedAt")
+            .and_then(J::as_i64)
+            .ok_or_else(|| arg("`signedAt` must be an integer (epoch ms)"))?;
+        let s =
+            SignedBundle::sign(&bundle, &SigningKey::from_bytes(&secret), at).map_err(into_err)?;
         Ok(s.to_json())
     }
 
@@ -91,7 +106,9 @@ mod on {
         let s = signed(args)?.ok_or_else(|| arg("`signed` is required"))?;
         let policy = policy(args)?;
         Ok(match s.check(&policy) {
-            Ok(id) => json!({ "valid": true, "keyId": id, "signedAt": s.signed_at, "error": J::Null }),
+            Ok(id) => {
+                json!({ "valid": true, "keyId": id, "signedAt": s.signed_at, "error": J::Null })
+            }
             Err(e) => json!({
                 "valid": false,
                 "keyId": s.signer(),
@@ -102,10 +119,15 @@ mod on {
     }
 
     /// `previewBundle` of a signed bundle: the preview with the signer's key id.
-    pub(crate) fn preview(db: &tiramemsu::Db, args: &J) -> Res<Option<(String, tiramemsu::BundlePreview)>> {
+    pub(crate) fn preview(
+        db: &tiramemsu::Db,
+        args: &J,
+    ) -> Res<Option<(String, tiramemsu::BundlePreview)>> {
         let policy = policy(args)?;
         match signed(args)? {
-            Some(s) => Ok(Some(db.preview_signed_bundle(&s, &policy).map_err(into_err)?)),
+            Some(s) => Ok(Some(
+                db.preview_signed_bundle(&s, &policy).map_err(into_err)?,
+            )),
             None => {
                 policy.check_unsigned().map_err(into_err)?;
                 Ok(None)
@@ -123,7 +145,10 @@ mod on {
         match signed(op)? {
             Some(s) => {
                 let confirm = op.get("confirmExisting").and_then(J::as_bool) == Some(true);
-                Ok(Some(tx.import_signed_bundle(&s, &policy, confirm).map_err(into_err)?))
+                Ok(Some(
+                    tx.import_signed_bundle(&s, &policy, confirm)
+                        .map_err(into_err)?,
+                ))
             }
             None => {
                 policy.check_unsigned().map_err(into_err)?;

@@ -139,6 +139,19 @@ and no API token is stored anywhere.
    gh api -X POST repos/Volland/tiramemsu/environments/pypi/deployment-branch-policies -f name=main -f type=branch
    ```
 
+Add a second pending publisher the same way for the LangGraph package: PyPI Project Name
+`tiramemsu-langgraph`, the same owner, repository and workflow `python-wheels.yml`, and environment
+`pypi-langgraph`. It needs its own environment: both packages are uploaded by `python-wheels.yml`, and with
+the same environment PyPI matches the `tiramemsu` publisher and refuses to create the second project
+("Non-user identities cannot create new projects"). GitHub creates the environment on its first use.
+
+Add a third for the CrewAI and LlamaIndex package, which has its own workflow and its own tags: PyPI
+Project Name `tiramemsu-memory`, the same owner and repository, workflow `tiramemsu-memory.yml` and
+environment `pypi`.
+
+Add a fourth for the ingest companion, with its own workflow and tags: PyPI Project Name
+`tiramemsu-ingest`, the same owner and repository, workflow `tiramemsu-ingest.yml` and environment `pypi`.
+
 After the first successful upload, the pending publisher becomes a normal publisher of the `tiramemsu`
 project. The name `tiramemsu` was free on PyPI when this guide was written; a pending publisher does not
 reserve it, so register the publisher and release soon after.
@@ -148,7 +161,11 @@ reserve it, so register the publisher and release soon after.
 ### Automatically, from the release tag
 
 1. Bump the workspace version in the root `Cargo.toml` (`[workspace.package] version`) and the
-   `version` of the three internal dependencies there and in `bindings/node/package.json`.
+   `version` of the three internal dependencies there and in `bindings/node/package.json`, and the Claude Code
+   plugin's `version` (`plugins/claude-code/.claude-plugin/plugin.json`) and `TM_MIN_VERSION`
+   (`plugins/claude-code/scripts/common.sh`), and `integrations/ai-sdk/package.json`, and the
+   `version` in `integrations/langgraph/pyproject.toml` and `__version__` in its
+   `src/tiramemsu_langgraph/__init__.py`.
 2. Commit "Release X.Y.Z".
 3. Create an annotated tag `vX.Y.Z` and push it.
 
@@ -160,12 +177,41 @@ Pushing the tag starts `python-wheels.yml`:
    and Windows x64. It installs the Linux x86_64, macOS arm64 and Windows wheels and runs a smoke test
    with each.
 2. **`sdist`** builds the source distribution.
-3. **`publish`** downloads every artifact and uploads it to PyPI through trusted publishing. If you added
+3. **`publish`** downloads the wheels and the sdist (not the `langgraph` artifact, which belongs to another
+   PyPI project) and uploads them through trusted publishing, skipping files PyPI already has. If you added
    a required reviewer, approve the deployment in the Actions tab.
+4. **`langgraph`** builds `tiramemsu-langgraph` (one pure-Python wheel and an sdist), checks that its version
+   is the workspace version and runs `twine check`; **`publish-langgraph`** uploads it after `publish`.
 
 Check the result at <https://pypi.org/project/tiramemsu/>, then run `pip install tiramemsu==X.Y.Z` in a
 clean environment. The same tag also starts `npm-publish.yml`, described in
 [node-publishing.md](node-publishing.md).
+
+### tiramemsu-memory, from its own tag
+
+`tiramemsu-memory` (`integrations/memory`, the CrewAI and LlamaIndex adapters) is released apart from the
+binding, because both frameworks release often. Its minor version follows the `tiramemsu` minor it pins
+(`tiramemsu>=0.16.0,<0.17` for 0.16.x); a patch release can follow a framework change at any time.
+
+1. Bump `version` in `integrations/memory/pyproject.toml` and `__version__` in
+   `src/tiramemsu_memory/__init__.py` (the workflow checks they agree). When the binding's minor changes,
+   bump the pin in `dependencies` with it.
+2. Commit, create the tag `tiramemsu-memory-vX.Y.Z` and push it.
+3. The `tiramemsu-memory.yml` workflow builds the wheel and sdist, checks the tag against the version,
+   runs `twine check --strict` and publishes through trusted publishing.
+
+To rehearse, build locally (`python -m build` in `integrations/memory`) and upload to TestPyPI with
+`twine upload --repository testpypi dist/*`, as for the binding below. The weekly
+`framework-memory-latest.yml` workflow runs the package's tests against the newest CrewAI and
+llama-index-core, past the ranges its extras pin.
+
+### tiramemsu-ingest, from its own tag
+
+`tiramemsu-ingest` (`integrations/ingest`, conversations and documents to memory writes) is released the
+same way: bump `version` in `integrations/ingest/pyproject.toml` and `__version__` in
+`src/tiramemsu_ingest/__init__.py`, then create and push the tag `tiramemsu-ingest-vX.Y.Z`. The
+`tiramemsu-ingest.yml` workflow checks the versions against the tag, builds, runs `twine check --strict` and
+publishes through trusted publishing. Rehearse with `python -m build` and a TestPyPI upload.
 
 ### When the tag run fails
 

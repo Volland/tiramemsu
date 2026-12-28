@@ -28,7 +28,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match server.serve(std::io::stdin().lock(), std::io::stdout().lock()) {
+    let watch_ms = server.config().watch_ms;
+    let input = std::io::BufReader::new(std::io::stdin());
+    match server.serve_watching(input, std::io::stdout().lock(), watch_ms) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("tiramemsu-mcp: {e}");

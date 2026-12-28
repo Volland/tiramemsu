@@ -31,9 +31,9 @@
   <h2>Three things an agent’s memory should do</h2>
   <p class="sub">An agent writes to its memory all day, often unsupervised. These three properties keep that from going wrong quietly.</p>
   <div class="grid">
-    <div class="card"><span class="tag">Immutable</span><h3>Nothing is deleted or rewritten</h3><p>Deletes and rewrites of facts, transactions and vectors are refused. Forgetting is a retraction that stays in history. Two clocks on every fact, when it was learned and when it was true, let you read the memory as of any past moment. <a href="articles/time-travel.html">Time travel →</a></p></div>
+    <div class="card"><span class="tag">Immutable</span><h3>Nothing is deleted or rewritten</h3><p>Deletes and rewrites of facts, transactions and vectors are refused. Forgetting is a retraction that stays in history. Two clocks on every fact, when it was learned and when it was true, let you read the memory as of any past moment. <a href="articles/time-travel.html">Time travel →</a></p> <a class="template" href="https://github.com/Volland/tiramemsu/tree/main/quickstarts/assistant">Template: assistant →</a></div>
     <div class="card"><span class="tag">Forkable</span><h3>Work in a branch, merge back what was reviewed</h3><p>A fork is a copy-on-write file. The agent experiments there, and its net change returns as one transaction after a preview, a policy check or a person’s approval. A merge can be undone. <a href="articles/using-forks.html">Using forks →</a></p></div>
-    <div class="card"><span class="tag">Evidenced</span><h3>Every fact can say why</h3><p>Each statement has its own id, so confidence, source and belief are statements about it, layer on layer. Recall by words and meaning returns the evidence with each hit and never invents it. <a href="articles/layered-graphs.html">Layered graphs →</a></p></div>
+    <div class="card"><span class="tag">Evidenced</span><h3>Every fact can say why</h3><p>Each statement has its own id, so confidence, source and belief are statements about it, layer on layer. Recall by words and meaning returns the evidence with each hit and never invents it. <a href="articles/layered-graphs.html">Layered graphs →</a></p> <a class="template" href="https://github.com/Volland/tiramemsu/tree/main/quickstarts/sanctions-screening">Template: sanctions screening →</a></div>
   </div>
 
   <h3 class="group">Why immutability makes forks safe</h3>
@@ -50,7 +50,7 @@ preview = db.preview_merge_back(fork[<span class="s">"path"</span>])            
     db.request_merge_back(fork[<span class="s">"path"</span>], note=<span class="s">"needs a clinician"</span>)   <span class="c"># waits for a reviewer</span>
 
 db.as_of(tx=12).triples(s=patient, p=dose)                  <span class="c"># what was believed before the merge</span></code></pre>
-  <p class="sub more">New in 0.14: <a href="articles/whats-new-0-14.html">memory you can branch</a>. In 0.13: <a href="articles/whats-new-0-13.html">checkpoints, diff and revert</a>.</p>
+  <p class="sub more">New in 0.16: <a href="articles/whats-new-0-16.html">memory for LangGraph, CrewAI, LlamaIndex and Claude Code</a>. In 0.14: <a href="articles/whats-new-0-14.html">memory you can branch</a>.</p>
 
   <h3 class="group">How it compares</h3>
   <table>
@@ -79,17 +79,17 @@ db.as_of(tx=12).triples(s=patient, p=dose)                  <span class="c"># wh
     <div class="card"><span class="tag">Undo without loss</span><h3>Mistakes stay visible</h3><p>Revert to a checkpoint or undo a merge in one transaction. The bad write stays in history, and so does the fact that it was undone. <a href="articles/memory-checkpoints.html">Checkpoints →</a></p></div>
     <div class="card"><span class="tag">Local</span><h3>The data stays where you put it</h3><p>One file and a library: no server, no network service, no telemetry. The MCP server is local and speaks stdio only.</p></div>
   </div>
-  <p class="note"><strong>What it is not.</strong> Tiramemsu is a library, not a compliance product, and it is certified for nothing. Never forgetting and a right to erasure pull in opposite directions: erasure by destroying per-subject keys is designed and not shipped, so today a written fact stays. Do not store data you may be required to erase. There is no access control inside a file; whoever can open it can read it.</p>
+  <p class="note"><strong>What it is not.</strong> Tiramemsu is a library, not a compliance product, and it is certified for nothing. Never forgetting and a right to erasure pull in opposite directions, and tiramemsu settles it by crypto-shredding: values of predicates marked <code>sys:sensitive</code> are encrypted per data subject, and erasing the subject destroys the key, so the value reads as <code>sys:Erased</code> in every view, past ones included. Only marked predicates are sealed; a value written under an unmarked one stays. There is no access control inside a file; whoever can open it can read it.</p>
 </div></section>
 
 <section id="usecases"><div class="wrap">
   <h2>Use cases</h2>
-  <p class="sub">Six places to start. Each card names the features it leans on and links to a worked example.</p>
+  <p class="sub">Six places to start. Each card names the features it leans on and links to a worked example; four also link a template you can run with one line.</p>
   <div class="grid uses-grid">
     <div class="card usecase"><span class="tag">Assistants</span><h3>An assistant that can be corrected</h3><p>A user changes jobs or says “that’s wrong”. Correct the fact, keep its source and confidence, and still answer “what did you think last month?” exactly.</p><p class="uses"><span>supersede</span><span>confidence layers</span><span>as-of views</span></p><a href="articles/time-travel.html">Time travel, explained →</a></div>
-    <div class="card usecase"><span class="tag">Coding agents</span><h3>Project memory over MCP</h3><p>Register one MCP server and the agent remembers decisions, conventions and who said what across sessions, with a read-only mode for reviewers.</p><p class="uses"><span>MCP server</span><span>recall</span><span>read-only</span></p><a href="articles/mcp-memory.html">Memory over MCP →</a></div>
+    <div class="card usecase"><span class="tag">Coding agents</span><h3>Project memory over MCP</h3><p>Register one MCP server and the agent remembers decisions, conventions and who said what across sessions, with a read-only mode for reviewers.</p><p class="uses"><span>MCP server</span><span>recall</span><span>read-only</span></p><a href="articles/mcp-memory.html">Memory over MCP →</a> <a class="template" href="https://github.com/Volland/tiramemsu/tree/main/quickstarts/coding-agent">Template: coding agent →</a></div>
     <div class="card usecase"><span class="tag">Sub-agents</span><h3>A branch for every task</h3><p>Each task or sub-agent works in its own fork. Two plans run side by side, a risky import is sandboxed, and only clean or approved work reaches shared memory.</p><p class="uses"><span>forks</span><span>merge policy</span><span>rebase</span></p><a href="articles/using-forks.html">Seven ways to use a fork →</a></div>
-    <div class="card usecase"><span class="tag">Grounded answers</span><h3>RAG that cites and knows when it is stale</h3><p>Recall by words and meaning, expand each hit to its sources, cite the statement ids, and get told when a saved answer’s evidence changes.</p><p class="uses"><span>hybrid recall</span><span>provenance</span><span>saved answers</span></p><a href="articles/recall-review-recheck.html">Recall, review, recheck →</a></div>
+    <div class="card usecase"><span class="tag">Grounded answers</span><h3>RAG that cites and knows when it is stale</h3><p>Recall by words and meaning, expand each hit to its sources, cite the statement ids, and get told when a saved answer’s evidence changes.</p><p class="uses"><span>hybrid recall</span><span>provenance</span><span>saved answers</span></p><a href="articles/recall-review-recheck.html">Recall, review, recheck →</a> <a class="template" href="https://github.com/Volland/tiramemsu/tree/main/quickstarts/research-notes">Template: research notes →</a></div>
     <div class="card usecase"><span class="tag">Audit</span><h3>Decisions you can reconstruct</h3><p>Show what the system believed when it acted, not what it believes now. Every retraction keeps its reason, and every merge its origin.</p><p class="uses"><span>never-forget</span><span>as-of views</span><span>merge provenance</span></p><a href="articles/layered-graphs.html">Layered graphs, explained →</a></div>
     <div class="card usecase"><span class="tag">Multi-agent</span><h3>Shared memory for a team of agents</h3><p>Every write records its author and reason, and disagreements between sources surface as conflicts instead of overwrites. On redb any number of agents read snapshots at once.</p><p class="uses"><span>tx metadata</span><span>conflicts</span><span>redb readers</span></p><a href="articles/layer-recipes.html">Questions only layers answer →</a></div>
   </div>
@@ -114,6 +114,9 @@ db.as_of(tx=12).triples(s=patient, p=dose)                  <span class="c"># wh
 
 <section id="start"><div class="wrap">
   <h2>Quick start</h2>
+  <p class="sub">One line runs a correctable assistant from its template. The first recall prints 2.9 seconds after the command, from an empty <code>uv</code> cache on an Apple M2 Max under macOS, wheel download included (measured with the 0.15.1 wheel). <a href="https://github.com/Volland/tiramemsu/tree/main/quickstarts">All four templates</a> · <a href="articles/demos.html">Demos</a></p>
+<!-- type -->
+<pre><code>uv run https://raw.githubusercontent.com/Volland/tiramemsu/v0.16.0/quickstarts/assistant/assistant.py</code></pre>
   <p class="sub">The same story in three languages: a fact with a layer, a correction that keeps the layer, and the question “what did we believe before the correction?”. Pick a language.</p>
   <div class="tabs">
     <input type="radio" name="lang" id="tab-py" checked><label for="tab-py">Python</label>
@@ -241,7 +244,7 @@ claude mcp add tiramemsu -- tiramemsu-mcp --db ./memory.db --text-index</code></
     <div class="card"><h3>Cypher</h3><p>2 615 of 3 880 openCypher TCK scenarios (67 %). Temporal types and a few dual-view cases are deferred and listed.</p></div>
     <div class="card"><h3>Speed</h3><p>SPARQL point query 20 µs at 100 000 statements. Exact vector search over 10 000 768-d vectors in 12 ms. At a million statements a triangle through hubs takes 21 ms on redb, 4.9 s on SQLite’s own plan and 55 s on Oxigraph, and the WatDiv snowflake F1 20 ms on redb against 23 ms on SQLite. <a href="benchmarks.html">SQLite, redb and Oxigraph compared, losses included</a>.</p></div>
   </div>
-  <p class="note"><strong>Known limits.</strong> Legal erasure is not built, and sync between two memories that keep exchanging is not built; a fork talks only to its parent. Forking a busy SQLite memory or a large redb one is not cheap yet. Vector search is exact, so its cost grows with the number of visible vectors; past about a million an approximate tier will be needed. redb is experimental: its files are about three times larger than SQLite’s and saved answers are not supported on it yet. Writes are full transactions with ids, history and schema checks, so raw insert speed is far below a plain triple store. There is no network server. In the browser the database is SQLite with a rollback journal and refuses query budgets and bulk import.</p>
+  <p class="note"><strong>Known limits.</strong> Erasure covers only values of predicates marked <code>sys:sensitive</code>, and a fork holds its own copy of each key, so an erase must reach the forks too (<code>tm erase --with-forks</code>). Forking a busy SQLite memory or a large redb one is not cheap yet. Vector search is exact, so its cost grows with the number of visible vectors; past about a million an approximate tier will be needed. redb is experimental: its files are about three times larger than SQLite’s and saved answers are not supported on it yet. Writes are full transactions with ids, history and schema checks, so raw insert speed is far below a plain triple store. There is no network server. In the browser the database is SQLite with a rollback journal and refuses query budgets and bulk import.</p>
 </div></section>
 
 <section id="paper"><div class="wrap">
@@ -259,7 +262,7 @@ claude mcp add tiramemsu -- tiramemsu-mcp --db ./memory.db --text-index</code></
   <h2>Read next</h2>
   <p class="sub">Six places to start. The <a href="articles/">article index</a> groups everything else by topic.</p>
   <div class="grid">
-    <div class="card"><span class="tag">New</span><h3><a href="articles/whats-new-0-14.html">0.14: memory you can branch</a></h3><p>Forks, merge-back, rebase and undo, in every package and over MCP.</p></div>
+    <div class="card"><span class="tag">New</span><h3><a href="articles/whats-new-0-16.html">0.16: memory for the agent you already have</a></h3><p>LangGraph, CrewAI and LlamaIndex memory, checked ingest, a Claude Code plugin and one-line templates.</p></div>
     <div class="card"><span class="tag">Guide</span><h3><a href="articles/using-forks.html">Seven ways to use a fork</a></h3><p>Sandboxes, parallel plans, review, replay, rebase, undo and sub-agents, with code that was run.</p></div>
     <div class="card"><span class="tag">Concepts</span><h3><a href="articles/layered-graphs.html">Layered graphs, explained</a></h3><p>Why giving every fact an id turns provenance, confidence and beliefs into ordinary queries.</p></div>
     <div class="card"><span class="tag">Concepts</span><h3><a href="articles/time-travel.html">Time travel and bitemporality</a></h3><p>Two clocks, when we knew and when it was true, and how to query the past.</p></div>

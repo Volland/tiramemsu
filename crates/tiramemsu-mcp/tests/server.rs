@@ -123,6 +123,7 @@ fn read_only_refuses_writes_before_a_transaction() {
     if cfg!(feature = "elpi") {
         expected.extend(["elpi_query", "elpi_check"]);
     }
+    expected.push("leases");
     // the fork and merge-back read surfaces (OpenSpec `add-memory-fork`, `add-memory-merge-back`)
     expected.extend(["forks", "preview_merge_back", "merge_requests"]);
     assert_eq!(names, expected);
@@ -495,6 +496,8 @@ fn protocol_handshake_and_errors() {
     assert_eq!(r["result"]["protocolVersion"], "2024-11-05");
     assert_eq!(r["result"]["serverInfo"]["name"], "tiramemsu-mcp");
     assert_eq!(r["result"]["capabilities"]["tools"]["listChanged"], false);
+    assert_eq!(r["result"]["capabilities"]["resources"]["subscribe"], true);
+    assert_eq!(r["result"]["capabilities"]["prompts"]["listChanged"], false);
     // before 2025-06-18 results carry text content only
     let call = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call",
         "params": { "name": "dependents", "arguments": { "eid": 1 } } });
@@ -538,8 +541,9 @@ fn protocol_handshake_and_errors() {
         // + forks, fork, discard_fork,
         // + preview_merge_back, merge_requests, request_merge_back,
         // + preview_rebase, rebase
+        // + set_volatile, clear_volatile, claim_lease, release_lease, prune_leases, leases
         // (`merge_back` needs --allow-merge, `undo_merge_back` needs --allow-revert)
-        32 + n3_tools + datalog_tools + elpi_tools
+        38 + n3_tools + datalog_tools + elpi_tools
     );
     // protocol errors
     let code = |r: Option<J>| r.unwrap()["error"]["code"].as_i64().unwrap();
@@ -549,7 +553,7 @@ fn protocol_handshake_and_errors() {
     assert_eq!(
         code(send(
             &mut server,
-            json!({ "jsonrpc": "2.0", "id": 4, "method": "resources/list" })
+            json!({ "jsonrpc": "2.0", "id": 4, "method": "completion/complete" })
         )),
         -32601
     );
@@ -2025,7 +2029,12 @@ fn no_erase_tool_is_offered_and_an_erased_value_reads_as_the_marker() {
                 tiramemsu::Value::Bool(true),
                 tiramemsu::Valid::ALWAYS,
             )?;
-            tx.assert(v("alice"), v("email"), tiramemsu::Value::str("a@x.org"), tiramemsu::Valid::ALWAYS)?;
+            tx.assert(
+                v("alice"),
+                v("email"),
+                tiramemsu::Value::str("a@x.org"),
+                tiramemsu::Valid::ALWAYS,
+            )?;
             tx.erase_subject(v("alice"))?;
             Ok(())
         })
@@ -2046,7 +2055,10 @@ fn no_erase_tool_is_offered_and_an_erased_value_reads_as_the_marker() {
         )
         .map(|j| j.to_string());
     let text = r.expect("the query tool runs");
-    assert!(text.contains("urn:tiramemsu:sys:Erased") && !text.contains("a@x.org"), "{text}");
+    assert!(
+        text.contains("urn:tiramemsu:sys:Erased") && !text.contains("a@x.org"),
+        "{text}"
+    );
 }
 
 fn b64url(bytes: &[u8]) -> String {
@@ -2071,7 +2083,10 @@ fn the_server_applies_its_trust_policy_to_bundles() {
     let dir = tempfile::tempdir().unwrap();
     let source = open(&dir);
     source
-        .call_tool("assert", &json!({ "s": v("alice"), "p": v("worksAt"), "o": v("acme") }))
+        .call_tool(
+            "assert",
+            &json!({ "s": v("alice"), "p": v("worksAt"), "o": v("acme") }),
+        )
         .unwrap();
     let exported = source
         .call_tool("export_bundle", &json!({ "eid": 1 }))
@@ -2092,7 +2107,11 @@ fn the_server_applies_its_trust_policy_to_bundles() {
         (exported.clone(), "SignatureRequired"),
         (sign(&other), "UntrustedSigner"),
     ] {
-        let r = rpc_call(&mut strict, "import_bundle", json!({ "bundle": bundle.clone() }));
+        let r = rpc_call(
+            &mut strict,
+            "import_bundle",
+            json!({ "bundle": bundle.clone() }),
+        );
         assert_eq!(tool_error(&r), code);
         let r = rpc_call(&mut strict, "preview_bundle", json!({ "bundle": bundle }));
         assert_eq!(tool_error(&r), code);
@@ -2105,7 +2124,1064 @@ fn the_server_applies_its_trust_policy_to_bundles() {
     let p = strict
         .call_tool("preview_bundle", &json!({ "bundle": sign(&good) }))
         .unwrap();
-    assert!(p["preview"]["signer"].as_str().unwrap().starts_with("urn:tiramemsu:key:ed25519:"));
-    let r = strict.call_tool("import_bundle", &json!({ "bundle": sign(&good) })).unwrap();
+    assert!(p["preview"]["signer"]
+        .as_str()
+        .unwrap()
+        .starts_with("urn:tiramemsu:key:ed25519:"));
+    let r = strict
+        .call_tool("import_bundle", &json!({ "bundle": sign(&good) }))
+        .unwrap();
     assert!(!r["statements"].as_array().unwrap().is_empty());
+}
+
+// ---------------------------------------------------------------- leases
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+// @tg: verifies:: [[openspec:volatile-state#MCP tools claim and release leases#Agent claims without a clock]] {level: integration}
+// @tg: verifies:: [[openspec:volatile-state#MCP tools claim and release leases#Held claim over MCP writes nothing]] {level: integration}
+#[test]
+fn an_agent_claims_a_lease_without_a_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = open(&dir);
+    let before = now_ms();
+    let r = rpc_call(
+        &mut server,
+        "claim_lease",
+        json!({ "s": v("task7"), "key": v("lease"), "holder": v("agent-a"), "ttlMs": 30_000 }),
+    );
+    let r = &r["structuredContent"];
+    assert_eq!(r["granted"], true, "{r}");
+    let at = r["at"].as_i64().unwrap();
+    assert!(at >= before && at <= now_ms(), "{r}");
+    assert_eq!(r["lease"]["expiresAt"].as_i64(), Some(at + 30_000));
+    assert_eq!(r["capped"], false);
+    // a second agent is refused and nothing is written; with require the refusal is an error
+    let before = counters(&server);
+    let held = server
+        .call_tool(
+            "claim_lease",
+            &json!({ "s": v("task7"), "key": v("lease"), "holder": v("agent-b"), "ttlMs": 30_000 }),
+        )
+        .unwrap();
+    assert_eq!(held["granted"], false);
+    assert_eq!(held["lease"]["holder"], v("agent-a"));
+    assert_eq!(held["lease"]["expiresAt"].as_i64(), Some(at + 30_000));
+    assert_eq!(counters(&server), before, "a held claim wrote");
+    let e = server
+        .call_tool(
+            "claim_lease",
+            &json!({ "s": v("task7"), "key": v("lease"), "holder": v("agent-b"), "ttlMs": 30_000,
+                     "require": true }),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, "LeaseHeld");
+    // listing, filtering, releasing and pruning
+    let l = server.call_tool("leases", &json!({})).unwrap();
+    assert_eq!(l["leases"].as_array().unwrap().len(), 1, "{l}");
+    let one = server
+        .call_tool("leases", &json!({ "s": v("task7"), "key": v("lease") }))
+        .unwrap();
+    assert_eq!(one["leases"][0]["holder"], v("agent-a"), "{one}");
+    let none = server
+        .call_tool("leases", &json!({ "s": v("other") }))
+        .unwrap();
+    assert_eq!(none["leases"], json!([]));
+    let rel = server
+        .call_tool(
+            "release_lease",
+            &json!({ "s": v("task7"), "key": v("lease"), "holder": v("agent-a") }),
+        )
+        .unwrap();
+    assert_eq!(rel["released"], true);
+    let p = server.call_tool("prune_leases", &json!({})).unwrap();
+    assert_eq!(p["pruned"], 0);
+    // a claim longer than the server's maximum is cut to it
+    let long = server
+        .call_tool(
+            "claim_lease",
+            &json!({ "s": v("task8"), "key": v("lease"), "holder": v("agent-a"), "at": 1_000,
+                     "until": 1_000 + 10 * 86_400_000_i64 }),
+        )
+        .unwrap();
+    assert_eq!(long["capped"], true);
+    assert_eq!(long["lease"]["expiresAt"], json!(1_000 + 86_400_000_i64));
+    // volatile values: a property of a node the graph already has
+    seed(&server);
+    server
+        .call_tool(
+            "set_volatile",
+            &json!({ "s": v("alice"), "key": v("lastSeen"), "value": 7 }),
+        )
+        .unwrap();
+    let q = server
+        .call_tool(
+            "query",
+            &json!({ "language": "cypher", "provenance": false,
+                     "text": "MATCH (n) WHERE n.lastSeen = 7 RETURN count(n) AS c" }),
+        )
+        .unwrap();
+    assert_eq!(q["result"]["rows"][0][0], json!(1), "{q}");
+    server
+        .call_tool(
+            "clear_volatile",
+            &json!({ "s": v("alice"), "key": v("lastSeen") }),
+        )
+        .unwrap();
+}
+
+// @tg: verifies:: [[openspec:volatile-state#MCP tools claim and release leases#Read-only server]] {level: integration}
+#[test]
+fn a_read_only_server_lists_leases_but_no_lease_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(&open(&dir));
+    let mut ro = Server::open(Config {
+        read_only: true,
+        ..config(&dir)
+    })
+    .unwrap();
+    let out: J = serde_json::from_str(
+        &ro.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string())
+            .unwrap(),
+    )
+    .unwrap();
+    let names: Vec<&str> = out["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"leases"));
+    for w in [
+        "set_volatile",
+        "clear_volatile",
+        "claim_lease",
+        "release_lease",
+        "prune_leases",
+    ] {
+        assert!(!names.contains(&w), "{w} listed in read-only mode");
+    }
+    let e = ro
+        .call_tool(
+            "claim_lease",
+            &json!({ "s": v("t"), "key": v("lease"), "holder": v("a"), "ttlMs": 1_000 }),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, "ReadOnly");
+}
+
+#[test]
+fn a_lease_claimed_in_a_branch_stays_in_the_branch() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = open(&dir);
+    forked(&server, "plan-a");
+    let r = server
+        .call_tool(
+            "claim_lease",
+            &json!({ "s": v("task7"), "key": v("lease"), "holder": v("a"), "ttlMs": 60_000,
+                     "branch": "plan-a" }),
+        )
+        .unwrap();
+    assert_eq!(
+        (r["granted"].clone(), r["branch"].clone()),
+        (json!(true), json!("plan-a"))
+    );
+    let in_branch = server
+        .call_tool("leases", &json!({ "branch": "plan-a" }))
+        .unwrap();
+    assert_eq!(in_branch["leases"].as_array().unwrap().len(), 1);
+    let in_parent = server.call_tool("leases", &json!({})).unwrap();
+    assert_eq!(in_parent["leases"], json!([]));
+}
+
+// ---------------------------------------------------------------------------
+// Resources, change notifications and prompts (OpenSpec change
+// `add-mcp-prompts-resources`).
+
+/// Sends one JSON-RPC message and returns the parsed response, if any.
+fn send(server: &mut Server, msg: J) -> Option<J> {
+    server
+        .handle(&msg.to_string())
+        .map(|s| serde_json::from_str(&s).unwrap())
+}
+
+/// A request with `params`; returns the whole response.
+fn rpc(server: &mut Server, method: &str, params: J) -> J {
+    send(
+        server,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }),
+    )
+    .unwrap()
+}
+
+/// Initializes the session at `revision` and sends `notifications/initialized`.
+fn initialized(server: &mut Server, revision: &str) -> J {
+    let r = rpc(
+        server,
+        "initialize",
+        json!({ "protocolVersion": revision, "capabilities": {},
+                "clientInfo": { "name": "t", "version": "0" } }),
+    );
+    assert!(send(
+        server,
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })
+    )
+    .is_none());
+    r["result"].clone()
+}
+
+/// Saves the answer `name` (who alice works at) through the JSON-RPC layer.
+fn save_employer(server: &mut Server, name: &str, view: Option<J>) -> J {
+    let mut args = json!({ "name": name, "language": "sparql",
+                           "text": "SELECT ?o WHERE { v:alice v:worksAt ?o }" });
+    if let Some(v) = view {
+        args["view"] = v;
+    }
+    let r = rpc_call(server, "save_answer", args);
+    assert_eq!(r["isError"], false, "{r}");
+    r
+}
+
+/// The answer a `resources/read` returns.
+fn read_answer(server: &mut Server, uri: &str) -> J {
+    let r = rpc(server, "resources/read", json!({ "uri": uri }));
+    let c = &r["result"]["contents"][0];
+    assert_eq!(c["uri"], uri, "{r}");
+    assert_eq!(c["mimeType"], "application/json");
+    serde_json::from_str(c["text"].as_str().unwrap()).unwrap()
+}
+
+/// The `{"code"}` in a JSON-RPC error's data, with its JSON-RPC code.
+fn rpc_error(r: &J) -> (i64, String) {
+    let e = &r["error"];
+    (
+        e["code"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("not an error: {r}")),
+        e["data"]["code"].as_str().unwrap_or_default().to_string(),
+    )
+}
+
+/// The URIs of the `updated` notifications in `ns`, and whether the list changed.
+fn notified(ns: &[J]) -> (Vec<String>, bool) {
+    let updated = ns
+        .iter()
+        .filter(|n| n["method"] == "notifications/resources/updated")
+        .map(|n| n["params"]["uri"].as_str().unwrap().to_string())
+        .collect();
+    let listed = ns
+        .iter()
+        .any(|n| n["method"] == "notifications/resources/list_changed");
+    (updated, listed)
+}
+
+// every negotiated revision advertises resources and prompts; titles only from 2025-06-18
+// @tg: verifies:: [[tests#MCP Adapter#Resources And Prompts Are Advertised]] {since: "2026-12-26", level: integration}
+#[test]
+fn resources_and_prompts_are_advertised_for_every_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = open(&dir);
+    for rev in tiramemsu_mcp::SUPPORTED_PROTOCOL_VERSIONS {
+        let r = initialized(&mut server, rev);
+        assert_eq!(r["protocolVersion"], *rev);
+        assert_eq!(
+            r["capabilities"]["resources"],
+            json!({ "subscribe": true, "listChanged": true })
+        );
+        assert_eq!(
+            r["capabilities"]["prompts"],
+            json!({ "listChanged": false })
+        );
+        let p = rpc(&mut server, "prompts/list", json!({}));
+        let t = rpc(&mut server, "resources/templates/list", json!({}));
+        let titled = *rev >= "2025-06-18";
+        assert_eq!(
+            p["result"]["prompts"][0].get("title").is_some(),
+            titled,
+            "{rev}"
+        );
+        assert_eq!(
+            t["result"]["resourceTemplates"][0].get("title").is_some(),
+            titled,
+            "{rev}"
+        );
+    }
+}
+
+// notifications follow the response that caused them, and none goes out before `initialized`
+// @tg: verifies:: [[tests#MCP Adapter#Notifications Follow The Response]] {since: "2026-12-26", level: integration}
+#[test]
+fn notifications_follow_the_response_and_wait_for_initialized() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = open(&dir);
+    seed(&server);
+    let save = |id: u64, name: &str| {
+        json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": { "name": "save_answer", "arguments": {
+                    "name": name, "language": "sparql",
+                    "text": "SELECT ?o WHERE { v:alice v:worksAt ?o }" } } })
+        .to_string()
+    };
+    let input = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": { "protocolVersion": "2025-06-18", "capabilities": {},
+                            "clientInfo": { "name": "t", "version": "0" } } })
+        .to_string(),
+        save(2, "before"),
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string(),
+        save(3, "after"),
+    ]
+    .join("\n");
+    let mut out = Vec::new();
+    server
+        .serve(std::io::Cursor::new(input.into_bytes()), &mut out)
+        .unwrap();
+    let lines: Vec<J> = String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    // initialize, save "before" (no notification yet), save "after", list_changed
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    assert_eq!(lines[1]["id"], 2);
+    assert_eq!(lines[2]["id"], 3);
+    assert_eq!(lines[3]["method"], "notifications/resources/list_changed");
+    assert!(lines[3].get("id").is_none());
+    assert!(server.take_notifications().is_empty());
+}
+
+// @tg: verifies:: [[openspec:mcp-memory-adapter#Saved answers as resources#List saved answers]] {level: integration}
+#[test]
+fn resources_list_names_every_saved_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = open(&dir);
+    seed(&server);
+    initialized(&mut server, "2025-06-18");
+    save_employer(&mut server, "owner", None);
+    save_employer(&mut server, "team", None);
+    let r = rpc(&mut server, "resources/list", json!({}));
+    let uris: Vec<&str> = r["result"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["uri"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        uris,
+        ["tiramemsu://answers/owner", "tiramemsu://answers/team"]
+    );
+    assert_eq!(r["result"]["resources"][0]["mimeType"], "application/json");
+    let t = rpc(&mut server, "resources/templates/list", json!({}));
+    let templates: Vec<&str> = t["result"]["resourceTemplates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["uriTemplate"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        templates,
+        [
+            "tiramemsu://answers/{name}",
+            "tiramemsu://branches/{branch}/answers/{name}"
+        ]
+    );
+}
+
+// @tg: verifies:: [[openspec:mcp-memory-adapter#Saved answers as resources#Read an answer]] {level: integration}
+#[test]
+fn reading_an_answer_returns_its_record_and_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = open(&dir);
+    let eid = seed(&server);
+    initialized(&mut server, "2025-06-18");
+    save_employer(&mut server, "owner", None);
+    let a = read_answer(&mut server, "tiramemsu://answers/owner");
+    let tool = server
+        .call_tool("saved_answers", &json!({ "name": "owner" }))
+        .unwrap();
+    let mut expected = tool["answers"][0].clone();
+    expected["pending"] = json!(false);
+    assert_eq!(a, expected);
+    for k in [
+        "text",
+        "view",
+        "result",
+        "dependencies",
+        "coverage",
+        "checkpoint",
+        "status",
+    ] {
+        assert!(a.get(k).is_some(), "{k} missing from {a}");
+    }
+    assert_eq!(a["dependencies"], json!([eid]));
+    assert_eq!(a["status"], "fresh");
+    // the same answer on a live fork, through the branch URI
+    forked(&server, "plan-a");
+    let args = json!({ "name": "owner", "language": "sparql",
+                       "text": "SELECT ?o WHERE { v:alice v:worksAt ?o }", "branch": "plan-a" });
+    server.call_tool("save_answer", &args).unwrap();
+    let b = read_answer(&mut server, "tiramemsu://branches/plan-a/answers/owner");
+    assert_eq!(b["name"], "owner");
+}
+
+// @tg: verifies:: [[openspec:mcp-memory-adapter#Saved answers as resources#Pending after a write]] {level: integration}
+#[test]
+fn an_answer_is_pending_after_a_write_until_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = open(&dir);
+    seed(&server);
+    initialized(&mut server, "2025-06-18");
+    save_employer(&mut server, "owner", None);
+    assert_eq!(
+        read_answer(&mut server, "tiramemsu://answers/owner")["pending"],
+        false
+    );
+    assert_knows(&server, "bob", None);
+    let a = read_answer(&mut server, "tiramemsu://answers/owner");
+    assert_eq!(a["status"], "fresh");
+    assert_eq!(a["pending"], true);
+    rpc_call(&mut server, "check_answers", json!({}));
+    assert_eq!(
+        read_answer(&mut server, "tiramemsu://answers/owner")["pending"],
+        false
+    );
+}
+
+// @tg: verifies:: [[openspec:mcp-memory-adapter#Saved answers as resources#Fixed historical view is never pending]] {level: integration}
+#[test]
+fn an_answer_on_a_past_view_is_never_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = open(&dir);
+    seed(&server);
+    initialized(&mut server, "2025-06-18");
+    save_employer(
+        &mut server,
+        "then",
+        Some(json!({ "kind": "asOf", "tx": 1 })),
+    );
+    assert_knows(&server, "bob", None);
+    assert_knows(&server, "carol", None);
+    let a = read_answer(&mut server, "tiramemsu://answers/then");
+    assert_eq!(a["pending"], false, "{a}");
+}
+
+// @tg: verifies:: [[openspec:mcp-memory-adapter#Saved answers as resources#Unknown answer]] {level: integration}
+#[test]
+fn reading_an_unknown_answer_is_resource_not_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = open(&dir);
+    initialized(&mut server, "2025-06-18");
+    let r = rpc(
+        &mut server,
+        "resources/read",
+        json!({ "uri": "tiramemsu://answers/missing" }),
+    );
+    assert_eq!(r["error"]["code"], tiramemsu_mcp::RESOURCE_NOT_FOUND);
+    assert_eq!(r["error"]["code"], -32002);
+    // the server keeps serving
+    let p = rpc(&mut server, "ping", json!({}));
+    assert_eq!(p["result"], json!({}));
+}
+
+// @tg: verifies:: [[openspec:mcp-memory-adapter#Resource change notifications#Subscribed answer turns pending]] {level: integration}
+#[test]
+fn a_subscribed_answer_notifies_when_it_turns_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = open(&dir);
+    seed(&server);
+    initialized(&mut server, "2025-06-18");
+    save_employer(&mut server, "owner", None);
+    server.take_notifications();
+    let r = rpc(
+        &mut server,
+        "resources/subscribe",
+        json!({ "uri": "tiramemsu://answers/owner" }),
+    );
+    assert_eq!(r["result"], json!({}));
+    assert!(server.take_notifications().is_empty());
+    let r = rpc_call(
+        &mut server,
+        "assert",
+        json!({ "s": v("alice"), "p": v("knows"), "o": v("bob") }),
+    );
+    assert_eq!(r["isError"], false);
+    let (updated, listed) = notified(&server.take_notifications());
+    assert_eq!(updated, ["tiramemsu://answers/owner"]);
+    assert!(!listed);
+    // a second write keeps it pending: no new notification
+    rpc_call(
+        &mut server,
+        "assert",
+        json!({ "s": v("alice"), "p": v("knows"), "o": v("carol") }),
+    );
+    assert!(server.take_notifications().is_empty());
+    // after unsubscribing, nothing more
+    rpc(
+        &mut server,
+        "resources/unsubscribe",
+        json!({ "uri": "tiramemsu://answers/owner" }),
+    );
+    rpc_call(&mut server, "check_answers", json!({}));
+    assert!(notified(&server.take_notifications()).0.is_empty());
+}
+
+// @tg: verifies:: [[openspec:mcp-memory-adapter#Resource change notifications#Status change after a check]] {level: integration}
+#[test]
+fn a_check_that_marks_an_answer_notifies_its_subscriber() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = open(&dir);
+    let eid = seed(&server);
+    initialized(&mut server, "2025-06-18");
+    save_employer(&mut server, "owner", None);
+    rpc(
+        &mut server,
+        "resources/subscribe",
+        json!({ "uri": "tiramemsu://answers/owner" }),
+    );
+    rpc_call(
+        &mut server,
+        "supersede",
+        json!({ "eid": eid, "patch": { "o": v("globex") } }),
+    );
+    server.take_notifications(); // it turned pending
+    rpc_call(&mut server, "check_answers", json!({}));
+    let (updated, _) = notified(&server.take_notifications());
+    assert_eq!(updated, ["tiramemsu://answers/owner"]);
+    let a = read_answer(&mut server, "tiramemsu://answers/owner");
+    assert_eq!(a["status"], "stale");
+    // refreshing is a change too
+    rpc_call(&mut server, "refresh_answer", json!({ "name": "owner" }));
+    assert_eq!(notified(&server.take_notifications()).0.len(), 1);
+}
+
+// @tg: verifies:: [[openspec:mcp-memory-adapter#Resource change notifications#New answer name]] {level: integration}
+#[test]
+fn saving_a_new_name_changes_the_resource_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = open(&dir);
+    seed(&server);
+    initialized(&mut server, "2025-06-18");
+    save_employer(&mut server, "owner", None);
+    assert!(notified(&server.take_notifications()).1);
+    // saving the same name again is not a list change
+    save_employer(&mut server, "owner", None);
+    assert!(!notified(&server.take_notifications()).1);
+}
+
+// @tg: verifies:: [[openspec:mcp-memory-adapter#Resource change notifications#No subscription]] {level: integration}
+#[test]
+fn an_answer_without_a_subscriber_sends_no_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = open(&dir);
+    seed(&server);
+    initialized(&mut server, "2025-06-18");
+    save_employer(&mut server, "owner", None);
+    server.take_notifications();
+    rpc_call(
+        &mut server,
+        "assert",
+        json!({ "s": v("alice"), "p": v("knows"), "o": v("bob") }),
+    );
+    assert_eq!(
+        read_answer(&mut server, "tiramemsu://answers/owner")["pending"],
+        true
+    );
+    assert!(server.take_notifications().is_empty());
+}
+
+// the subscription cap, and a subscription to a branch answer
+// @tg: verifies:: [[tests#MCP Adapter#Subscriptions Are Capped And Follow Branches]] {since: "2026-12-26", level: integration}
+#[test]
+fn subscriptions_are_capped_and_follow_branches() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = open(&dir);
+    seed(&server);
+    initialized(&mut server, "2025-06-18");
+    for i in 0..tiramemsu_mcp::MAX_SUBSCRIPTIONS {
+        let r = rpc(
+            &mut server,
+            "resources/subscribe",
+            json!({ "uri": format!("tiramemsu://answers/a{i}") }),
+        );
+        assert!(r.get("result").is_some(), "{r}");
+    }
+    let r = rpc(
+        &mut server,
+        "resources/subscribe",
+        json!({ "uri": "tiramemsu://answers/one-more" }),
+    );
+    assert_eq!(rpc_error(&r).0, -32602);
+    // subscribing to one already held is not a new subscription
+    let r = rpc(
+        &mut server,
+        "resources/subscribe",
+        json!({ "uri": "tiramemsu://answers/a0" }),
+    );
+    assert!(r.get("result").is_some());
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = open(&dir);
+    seed(&server);
+    initialized(&mut server, "2025-06-18");
+    forked(&server, "plan-a");
+    server
+        .call_tool(
+            "save_answer",
+            &json!({ "name": "owner", "language": "sparql", "branch": "plan-a",
+                     "text": "SELECT ?o WHERE { v:alice v:worksAt ?o }" }),
+        )
+        .unwrap();
+    let uri = "tiramemsu://branches/plan-a/answers/owner";
+    rpc(&mut server, "resources/subscribe", json!({ "uri": uri }));
+    assert_knows(&server, "bob", None); // the main memory: not this answer
+    rpc_call(&mut server, "saved_answers", json!({}));
+    assert!(notified(&server.take_notifications()).0.is_empty());
+    rpc_call(
+        &mut server,
+        "assert",
+        json!({ "s": v("alice"), "p": v("knows"), "o": v("bob"), "branch": "plan-a" }),
+    );
+    assert_eq!(notified(&server.take_notifications()).0, [uri]);
+}
+
+/// The text of a `prompts/get`, checking it is one user text message.
+fn prompt_text(server: &mut Server, name: &str, args: J) -> String {
+    let r = rpc(
+        server,
+        "prompts/get",
+        json!({ "name": name, "arguments": args }),
+    );
+    let m = &r["result"]["messages"];
+    assert_eq!(m.as_array().map(Vec::len), Some(1), "{r}");
+    assert_eq!(m[0]["role"], "user");
+    assert_eq!(m[0]["content"]["type"], "text");
+    m[0]["content"]["text"].as_str().unwrap().to_string()
+}
+
+fn prompt_names(server: &mut Server) -> Vec<String> {
+    rpc(server, "prompts/list", json!({}))["result"]["prompts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+// @tg: verifies:: [[openspec:mcp-memory-adapter#Memory prompts#List prompts]] {level: integration}
+#[test]
+fn a_read_write_server_lists_four_prompts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = open(&dir);
+    initialized(&mut server, "2025-06-18");
+    assert_eq!(
+        prompt_names(&mut server),
+        [
+            "record-what-you-learned",
+            "check-before-you-answer",
+            "work-on-a-branch",
+            "review-a-merge"
+        ]
+    );
+    let r = rpc(&mut server, "prompts/list", json!({}));
+    let check = &r["result"]["prompts"][1];
+    assert_eq!(
+        check["arguments"][0],
+        json!({ "name": "question", "required": true,
+        "description": "The question to answer." })
+    );
+    assert_eq!(check["arguments"][1]["name"], "branch");
+}
+
+// @tg: verifies:: [[openspec:mcp-memory-adapter#Memory prompts#Get a prompt]] {level: integration}
+#[test]
+fn check_before_you_answer_teaches_recall_conflicts_and_citations() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = open(&dir);
+    initialized(&mut server, "2025-06-18");
+    let t = prompt_text(
+        &mut server,
+        "check-before-you-answer",
+        json!({ "question": "Where does alice work?" }),
+    );
+    assert!(t.contains("Where does alice work?"), "{t}");
+    for tool in [
+        "`saved_answers`",
+        "`check_answers`",
+        "`conflicts`",
+        "`query`",
+    ] {
+        assert!(t.contains(tool), "{tool} missing: {t}");
+    }
+    // recall, or text search when recall is not listed
+    assert!(t.contains("`recall`") || t.contains("`text_search`"), "{t}");
+    assert!(t.contains("eid"), "{t}");
+}
+
+// @tg: verifies:: [[openspec:mcp-memory-adapter#Memory prompts#Prompt on a branch]] {level: integration}
+#[test]
+fn a_prompt_on_a_branch_passes_it_in_every_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = open(&dir);
+    initialized(&mut server, "2025-06-18");
+    let t = prompt_text(
+        &mut server,
+        "record-what-you-learned",
+        json!({ "branch": "feature-x", "topic": "billing" }),
+    );
+    let steps: Vec<&str> = t
+        .lines()
+        .filter(|l| l.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        .collect();
+    assert!(steps.len() >= 5, "{t}");
+    for s in &steps {
+        assert!(s.contains("feature-x"), "step without the branch: {s}");
+        let fork_step = s.contains("`forks`") || s.contains("`fork`");
+        assert!(fork_step || s.contains(r#""branch":"feature-x""#), "{s}");
+    }
+}
+
+// @tg: verifies:: [[openspec:mcp-memory-adapter#Memory prompts#Merge tool not listed]] {level: integration}
+#[test]
+fn without_allow_merge_the_branch_prompt_requests_a_merge_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = open(&dir);
+    initialized(&mut server, "2025-06-18");
+    let t = prompt_text(
+        &mut server,
+        "work-on-a-branch",
+        json!({ "label": "feature-x" }),
+    );
+    assert!(
+        t.contains("`preview_merge_back`") && t.contains("`request_merge_back`"),
+        "{t}"
+    );
+    assert!(!t.contains("`merge_back`"), "{t}");
+    // with --allow-merge it names merge_back
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = config(&dir);
+    c.allow_merge = true;
+    let mut server = Server::open(c).unwrap();
+    initialized(&mut server, "2025-06-18");
+    let t = prompt_text(
+        &mut server,
+        "work-on-a-branch",
+        json!({ "label": "feature-x" }),
+    );
+    assert!(t.contains("`merge_back`"), "{t}");
+}
+
+// @tg: verifies:: [[openspec:mcp-memory-adapter#Memory prompts#Missing required argument]] {level: integration}
+#[test]
+fn a_missing_required_prompt_argument_is_invalid_params() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = open(&dir);
+    initialized(&mut server, "2025-06-18");
+    let r = rpc(
+        &mut server,
+        "prompts/get",
+        json!({ "name": "check-before-you-answer" }),
+    );
+    assert_eq!(r["error"]["code"], -32602);
+    let r = rpc(&mut server, "prompts/get", json!({ "name": "nope" }));
+    assert_eq!(r["error"]["code"], -32602);
+    let r = rpc(
+        &mut server,
+        "prompts/get",
+        json!({ "name": "check-before-you-answer", "arguments": { "question": 3 } }),
+    );
+    assert_eq!(r["error"]["code"], -32602);
+}
+
+// every tool a prompt names is in that configuration's tools/list
+// @tg: verifies:: [[tests#MCP Adapter#Prompts Name Only Listed Tools]] {since: "2026-12-26", level: integration}
+#[test]
+fn prompts_name_only_listed_tools() {
+    let configs: [fn(&mut Config); 4] = [
+        |_| {},
+        |c| c.read_only = true,
+        |c| c.allow_merge = true,
+        |c| c.allow_revert = true,
+    ];
+    for set in configs {
+        let dir = tempfile::tempdir().unwrap();
+        forked(&open(&dir), "x");
+        let mut c = config(&dir);
+        set(&mut c);
+        let mut server = Server::open(c).unwrap();
+        initialized(&mut server, "2025-06-18");
+        let listed: std::collections::BTreeSet<String> = server
+            .tools()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        for name in prompt_names(&mut server) {
+            let args = json!({ "question": "q", "label": "x", "branch": "x", "topic": "t", "source": "s" });
+            let r = rpc(
+                &mut server,
+                "prompts/get",
+                json!({ "name": name, "arguments": args }),
+            );
+            let text = r["result"]["messages"][0]["content"]["text"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{name}: {r}"))
+                .to_string();
+            for (i, part) in text.split('`').enumerate() {
+                if i % 2 == 1 && part.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
+                    assert!(listed.contains(part), "{name} names unlisted `{part}`");
+                }
+            }
+            assert!(!text.contains("`revert`") || listed.contains("revert"));
+            // every step passes the arguments its tool requires
+            for line in text.lines() {
+                let Some((_, rest)) = line.split_once(". Call `") else {
+                    continue;
+                };
+                let (tool, rest) = rest.split_once("` with ").unwrap();
+                let step: J = serde_json::Deserializer::from_str(rest)
+                    .into_iter()
+                    .next()
+                    .unwrap()
+                    .unwrap();
+                let schema = server
+                    .tools()
+                    .into_iter()
+                    .find(|t| t["name"] == tool)
+                    .unwrap();
+                for req in schema["inputSchema"]["required"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                {
+                    let req = req.as_str().unwrap();
+                    assert!(
+                        step.get(req).is_some(),
+                        "{name}: `{tool}` step lacks {req:?}: {line}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+// @tg: verifies:: [[openspec:mcp-memory-adapter#Resources and prompts follow the server policy#Read-only prompts]] {level: integration}
+#[test]
+fn read_only_offers_only_the_reading_prompts() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let server = open(&dir);
+        seed(&server);
+        forked(&server, "plan-a");
+    }
+    let mut c = config(&dir);
+    c.read_only = true;
+    let mut server = Server::open(c).unwrap();
+    initialized(&mut server, "2025-06-18");
+    assert_eq!(
+        prompt_names(&mut server),
+        ["check-before-you-answer", "review-a-merge"]
+    );
+    let before = counters(&server);
+    let t = prompt_text(
+        &mut server,
+        "check-before-you-answer",
+        json!({ "question": "q" }),
+    );
+    assert!(
+        !t.contains("`check_answers`") && !t.contains("`save_answer`"),
+        "{t}"
+    );
+    let t = prompt_text(&mut server, "review-a-merge", json!({ "branch": "plan-a" }));
+    assert!(t.contains("`preview_merge_back`"), "{t}");
+    let r = rpc(
+        &mut server,
+        "prompts/get",
+        json!({ "name": "record-what-you-learned", "arguments": {} }),
+    );
+    assert_eq!(r["error"]["code"], -32602);
+    assert_eq!(counters(&server), before);
+}
+
+// @tg: verifies:: [[openspec:mcp-memory-adapter#Resources and prompts follow the server policy#Read-only resources]] {level: integration}
+#[test]
+fn read_only_resources_read_and_subscribe_without_committing() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut server = open(&dir);
+        seed(&server);
+        save_employer(&mut server, "owner", None);
+        assert_knows(&server, "bob", None);
+    }
+    let mut c = config(&dir);
+    c.read_only = true;
+    let mut server = Server::open(c).unwrap();
+    initialized(&mut server, "2025-06-18");
+    let before = counters(&server);
+    let a = read_answer(&mut server, "tiramemsu://answers/owner");
+    assert_eq!(a["pending"], true);
+    let r = rpc(
+        &mut server,
+        "resources/subscribe",
+        json!({ "uri": "tiramemsu://answers/owner" }),
+    );
+    assert_eq!(r["result"], json!({}));
+    rpc(&mut server, "resources/list", json!({}));
+    server.tick();
+    rpc_call(&mut server, "saved_answers", json!({}));
+    assert_eq!(counters(&server), before);
+    assert_eq!(
+        read_answer(&mut server, "tiramemsu://answers/owner")["status"],
+        "fresh"
+    );
+}
+
+// @tg: verifies:: [[openspec:mcp-memory-adapter#Resources and prompts follow the server policy#Unknown branch in a URI]] {level: integration}
+#[test]
+fn an_unknown_branch_in_a_uri_is_unknown_fork() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = open(&dir);
+    initialized(&mut server, "2025-06-18");
+    let files = || std::fs::read_dir(dir.path()).unwrap().count();
+    let n = files();
+    for method in ["resources/read", "resources/subscribe"] {
+        let r = rpc(
+            &mut server,
+            method,
+            json!({ "uri": "tiramemsu://branches/nope/answers/owner" }),
+        );
+        assert_eq!(rpc_error(&r), (-32602, "UnknownFork".to_string()), "{r}");
+    }
+    let r = rpc(
+        &mut server,
+        "prompts/get",
+        json!({ "name": "check-before-you-answer", "arguments": { "question": "q", "branch": "nope" } }),
+    );
+    assert_eq!(rpc_error(&r).1, "UnknownFork");
+    assert_eq!(files(), n, "no file was opened or made");
+    assert!(!dir.path().join("forks").exists());
+}
+
+// @tg: verifies:: [[openspec:mcp-memory-adapter#Resources and prompts follow the server policy#Path in a URI]] {level: integration}
+#[test]
+fn a_path_in_a_uri_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = open(&dir);
+    initialized(&mut server, "2025-06-18");
+    for uri in [
+        "file:///etc/passwd",
+        "tiramemsu://answers/../x",
+        "tiramemsu://branches/../../etc/answers/x",
+        "tiramemsu://answers/%2E%2E",
+    ] {
+        let r = rpc(&mut server, "resources/read", json!({ "uri": uri }));
+        assert_eq!(
+            rpc_error(&r),
+            (-32602, "PathNotAllowed".to_string()),
+            "{uri}: {r}"
+        );
+    }
+    let r = rpc(
+        &mut server,
+        "prompts/get",
+        json!({ "name": "work-on-a-branch", "arguments": { "label": "../other" } }),
+    );
+    assert_eq!(rpc_error(&r).1, "PathNotAllowed");
+    let others: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| !n.starts_with("memory.db"))
+        .collect();
+    assert!(others.is_empty(), "no other file: {others:?}");
+}
+
+// @tg: verifies:: [[openspec:mcp-memory-adapter#Resources and prompts follow the server policy#Oversized answer]] {level: integration}
+#[test]
+fn an_answer_larger_than_max_bytes_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut server = open(&dir);
+        seed(&server);
+        save_employer(&mut server, "owner", None);
+    }
+    let mut c = config(&dir);
+    c.budget = Budget {
+        max_bytes: Some(64),
+        ..Budget::default()
+    };
+    let mut server = Server::open(c).unwrap();
+    initialized(&mut server, "2025-06-18");
+    let r = rpc(
+        &mut server,
+        "resources/read",
+        json!({ "uri": "tiramemsu://answers/owner" }),
+    );
+    assert_eq!(
+        rpc_error(&r),
+        (-32602, "ResultLimitExceeded".to_string()),
+        "{r}"
+    );
+    assert_eq!(rpc(&mut server, "ping", json!({}))["result"], json!({}));
+}
+
+// The Claude Code plugin's route hook keeps its own lists of write tools and
+// fork-managing tools (plugins/claude-code/scripts/route); they must agree with
+// the server, or a write could slip into the main memory on a branch.
+#[test]
+fn plugin_route_lists_agree_with_the_server() {
+    let route = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../plugins/claude-code/scripts/route"
+    ))
+    .unwrap();
+    let list = |var: &str| -> std::collections::BTreeSet<String> {
+        let line = route
+            .lines()
+            .find(|l| l.starts_with(&format!("{var}='")))
+            .unwrap_or_else(|| panic!("no {var} in route"));
+        line[var.len() + 2..line.len() - 1]
+            .split_whitespace()
+            .map(str::to_string)
+            .collect()
+    };
+    let (writes, fork_tools) = (list("WRITE_TOOLS"), list("FORK_TOOLS"));
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = config(&dir);
+    c.allow_merge = true;
+    c.allow_revert = true;
+    let memory: std::collections::BTreeSet<String> = tiramemsu_mcp::tools::definitions(&c)
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    let server = Server::open(c).unwrap();
+    for t in server.tools() {
+        let name = t["name"].as_str().unwrap();
+        if memory.contains(name) {
+            // a memory tool takes `branch`: route must know whether it writes
+            assert!(
+                !fork_tools.contains(name),
+                "{name} takes branch but route passes it"
+            );
+            assert_eq!(
+                writes.contains(name),
+                tiramemsu_mcp::tools::is_write_tool(name),
+                "route's WRITE_TOOLS is wrong about {name}"
+            );
+        } else {
+            assert!(
+                fork_tools.contains(name),
+                "route does not know fork tool {name}"
+            );
+        }
+    }
+    // every listed write tool is a write tool of some build (feature-gated ones may be absent here)
+    for w in &writes {
+        assert!(
+            !memory.contains(w) || tiramemsu_mcp::tools::is_write_tool(w),
+            "{w} in WRITE_TOOLS is not a write tool"
+        );
+    }
 }

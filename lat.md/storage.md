@@ -1,5 +1,5 @@
 ---
-openspec: [storage-format, redb-storage, durability-modes, backend-selection]
+openspec: [storage-format, redb-storage, durability-modes, backend-selection, volatile-state]
 ---
 # Storage
 
@@ -217,7 +217,20 @@ High-churn state (`lastSeen`, counters, per-turn scores) lives in `volatile(s, k
 - The rule of thumb: if you would ever ask "why" or "as of when" about a value, it is a triple. Otherwise it is volatile.
 - Volatile values do not time-travel. Under `asOf` or `history` views, volatile properties are absent rather than wrong.
 - Writes are part of their transaction: `set_volatile` upserts with `updated_at` = the tx instant, `clear_volatile` deletes the row. A failed transaction, a dry run or a speculation discards them.
+- The bridge ops `setVolatile` and `clearVolatile`, the bindings' `Tx` methods, the MCP tools and `tm volatile` write them ([[bindings#JSON Bridge#Volatile Values And Leases]]).
 - Before a query language exists, `View::values(s, key)` resolves a key: statement objects first, else the volatile value under `Now` only.
+
+## Leases
+
+A lease is an exclusive claim on `(s, key)` that lapses by itself: `lease(s, key, holder, claimed_at, expires_at)`, beside the volatile table and, like it, outside the graph. It is live at `at` while `at < expires_at`.
+
+- **Claims:** `Tx::claim_lease(s, key, holder, at, until)` is granted when there is no lease, when the holder already has it (a renewal) or when the existing one is not live at `at`. Otherwise it returns `LeaseClaim::Held` with the live lease and writes nothing. `until <= at` fails with `InvalidLease`.
+- **The caller's clock:** `at` is the caller's instant, never the transaction instant, and tiramemsu reads no clock to judge a lease. An application with its own clock, such as a node clock, gets exactly its own answers. A read view has no instant either, so `View::lease(s, key, at)` and `View::leases(at)` take one.
+- **Release and prune:** `Tx::release_lease(s, key, holder)` removes the holder's own lease, live or expired. `Tx::prune_leases(at)` deletes every lease not live at `at`. Rows are replaced and deleted in place: the table is outside [[time-model#Never Forget]].
+- **Not statements:** no eid, history or layers. Leases are not volatile values or virtual properties, are seen only in a now view, and are part of their transaction like volatile writes.
+- **Why a table, not a column:** volatile values are read as properties by the SQL generator, the native runner and the resolvers, none of which has an instant to hide an expired value with. A separate table leaves those paths unchanged.
+- **Surfaces:** the bridge, Node, Python, MCP and `tm` expose leases and volatile writes ([[bindings#JSON Bridge#Volatile Values And Leases]], [[api#MCP Tools]], [[api#CLI]]). The bridge and bindings need the instant; MCP and the CLI default it to the wall clock and report it. A single-claim call aborts a held claim's transaction, so polling leaves no history.
+- **One implementation:** [[crates/tm-core/src/lease.rs#claim]] and its siblings work over the storage traits. The SQL engine reaches them through `SqlStore`, the storage-trait engine directly, so SQLite, redb and the in-memory store share the rules.
 
 ## Format Versioning
 
@@ -225,7 +238,7 @@ High-churn state (`lastSeen`, counters, per-turn scores) lives in `volatile(s, k
 
 Migrations must respect [[time-model#Never Forget]]. They may add columns, indexes and tables, but never drop or rewrite triples.
 
-- **Current:** format 9. The migrations are [[crates/tm-core/src/storage/migrate.rs#MIGRATIONS]], applied in order by `run_migrations` inside the open transaction; a file newer than the build fails with `FormatVersion`.
+- **Current:** format 10. The migrations are [[crates/tm-core/src/storage/migrate.rs#MIGRATIONS]], applied in order by `run_migrations` inside the open transaction; a file newer than the build fails with `FormatVersion`.
 - **Format 2** inserts the `meta` rows `text_index = 0` and `text_stale = 0` of [[storage#Text Index]]. It runs on every host, creates no FTS5 table and touches no `triple`, `term` or `tx` row.
 - **Format 3** creates the empty derived tables of [[storage#Saved Answers]] and reads or writes no graph row.
 - **Format 4** adds the triggers `triple_add_date` and `triple_ret_date` ([[crates/tm-core/src/storage/mod.rs#DDL_DATE_GUARDS]]). A statement's dates must name the latest transaction in `tx`, strictly above the committed `meta.last_t` watermark; insertion and retraction in the same transaction are allowed. Historical rows are preserved, including references that were already non-conformant, and older engines refuse the newer format.
@@ -234,6 +247,7 @@ Migrations must respect [[time-model#Never Forget]]. They may add columns, index
 - **Format 7** adds the merge-back and rebase tables (`merge_map`, `merge_cursor`, `merge_source`, `rebase_map`, plus append-only triggers on `merge_map`, `merge_source` and `rebase_map`, and the `merge_source_merge_t` index, in `crates/tm-core/src/storage/ddl_merge_back.sql`). It reads or writes no graph row.
 - **Format 8** creates the empty `seal_key` table of [[time-model#Erasure]] with a no-delete trigger and a destroy-once trigger (`crates/tm-core/src/storage/ddl_seal.sql`), and writer connections set `PRAGMA secure_delete = ON`. It reads or writes no graph row.
 - **Format 9** creates the sync tables of [[branching#Sync Origins Come From The Parent]] (`crates/tm-core/src/storage/ddl_sync.sql`): `origin` (number to lineage UUID, never reused), `origin_range` (counters inherited from an ancestor), `merged_from` (the origin transaction and instant of each merged statement) and `sync_peer` (the cursors; the one mutable table), with no-delete and no-update triggers on the first three, and inserts `meta.origin = 0`. No graph row is read or written.
+- **Format 10** creates the empty `lease` table of [[storage#Leases]] (`crates/tm-core/src/storage/ddl_lease.sql`), keyed by `(s, key)`, without triggers: rows are replaced and deleted. No graph row is read or written.
 - A new file is created as format 1 and migrated forward like an old file, so fresh and migrated files have the same schema.
 - The bump is what keeps the derived index honest: a format-1 build, which would write strings without indexing them, refuses a format-2 file with `FormatVersion` instead of letting `term_fts` drift.
 
@@ -330,7 +344,7 @@ CREATE INDEX embedding_bits ON embedding(model, eid, bits);  -- covering index f
 
 ## redb Layout
 
-The second backend keeps the same logical rows in one redb file (layout 4, `tm-redb`): every integer is the one SQLite stores, encoded big-endian with the sign bit flipped so that byte order is numeric order.
+The second backend keeps the same logical rows in one redb file (layout 5, `tm-redb`): every integer is the one SQLite stores, encoded big-endian with the sign bit flipped so that byte order is numeric order.
 
 Keys and values are byte strings compared with `memcmp`, so redb can shorten the separators of its internal nodes. Decisions are in [[backends#Six Live Permutations]] and [[backends#Same Logical Database]]; the code is [[crates/tm-redb/src/store.rs#RedbStore]].
 
@@ -342,13 +356,14 @@ Keys and values are byte strings compared with `memcmp`, so redb can shorten the
 | `log_add`, `log_ret` | `(t, eid)` | — |
 | `term`, `term_key` | id / encoded `(tag, dt, lang, lex)` | encoded term / id |
 | `tx`, `tx_instant` | t / instant | instant / t |
-| `meta`, `info` | counter or format key | value; `info` holds `engine = tiramemsu`, `layout = 4` |
+| `meta`, `info` | counter or format key | value; `info` holds `engine = tiramemsu`, `layout = 5` |
 | `lineage` | role (`self`, `parent`) | encoded [[crates/tm-core/src/lineage.rs#LineageRow]]: UUID, creation instant and, in a fork, the parent record |
 | `merge_map`, `merge_cursor`, `merge_source`, `merge_source_tx`, `rebase_map` | `(fork, kind, id)` / `fork` / `(eid, merge_t, op, fork, child_eid)` | squash merge-back id maps, cursors, provenance rows and rebase id maps ([[branching#Squash Keeps Inherited Ids And Maps New Ones]]) |
 | `origin`, `origin_range`, `merged_from`, `sync_peer` | number / `(kind, hi)` / eid / peer UUID | `registered_t`, UUID and label / origin / `(origin, origin_t, instant)` / `(received_to_t, sent_to_t)`: [[branching#Sync Origins Come From The Parent]] |
 | `seal_key` | `enc(subject) enc(generation)` | flags, `created_t`, `destroyed_t`, key bytes, provider reference (destroyed once, bytes dropped) |
 | `pred_multi`, `pred_stats` | predicate | — / live statements, distinct live subjects, distinct live objects |
 | `volatile`, `embedding` | `(s, key)` / `(model, eid)` | value / `t`, sign bits, vector |
+| `lease` | `(s, key)` | `holder, claimed_at, expires_at` ([[storage#Leases]]) |
 | `text_doc`, `text_token`, `text_post` | value / token / `token 0 value` | token count and language / document frequency / positions |
 
 - **Scans:** every combination of bound positions is a key prefix of one live permutation and one history permutation ([[crates/tm-redb/src/tables.rs#live_for]]); an unbound scan reads `stmt` in eid order. Live rows carry their valid time and `t_add`, so a live scan never looks up `stmt`. `ReadStore::scan_each` streams rows through a callback without boxing an iterator, and `RedbRead::count` counts prefix keys without decoding values.
@@ -358,6 +373,7 @@ Keys and values are byte strings compared with `memcmp`, so redb can shorten the
 - **Text index:** postings with token positions, document lengths and frequencies in redb tables, written in the statement's transaction. Matching and `bm25()` follow FTS5 exactly ([[crates/tm-store/src/search.rs#match_values]]), so recall is identical on both backends.
 - **Zero-copy values:** fixed-width values are read as `&[u8; N]`, which redb stores under the same type name as `[u8; N]`, so the file format is unchanged; the owned array type decodes byte by byte and was the largest cost of a scan.
 - **Readers:** a view is one redb read transaction whose `ReadOnlyTable` handles open lazily via `OnceLock`; query entry points share one MVCC snapshot across settings, planning, execution, and decoding. There is no pool and no wait for the writer. Compaction (`Db::compact`) needs no other open transaction and uses redb's `CompactionMode::Balanced`: pages move to the front and the file is truncated, but partly filled pages are not repacked.
+- **Layout 4 → 5:** layout 5 adds the `lease` table; a layout-4 file gains it in place on open and its `meta.format_version` moves to 10. `convert` copies leases in both directions.
 - **Layout 3 → 4:** layout 4 adds the four peer-sync tables and `seal_key` above and `meta.origin` (absent means 0); a layout 3 file gains them in place on open and its `meta.format_version` moves to 9. `convert` copies them, and the sealing keys, in both directions.
 - **Layout 2 → 3:** layout 2 added `lineage` ([[branching#Files Have An Identity And A Lineage]]). Layout 3 adds `merge_map`, `merge_cursor`, `merge_source`, `merge_source_tx` and `rebase_map` (`meta.format_version` moves to 7, `info.layout` becomes 3). Layout-1 and layout-2 files upgrade in place on open inside one write transaction without touching any graph row. The UUID for layout-1 upgrades comes from the `getrandom` crate.
 - **redb version:** redb 5 since 0.13.0 (releases 0.8.0–0.12.0 shipped 4.4.0). Every table is a byte string, `&[u8; N]`, `&str`, an integer or `()`, never an `Option` or a custom `Value`, so redb 5's new `Option` encoding does not affect the layout. Files from earlier releases open unchanged, still at layout 1; a file written by redb 4.4 is kept as a test fixture (OpenSpec change `upgrade-redb`). The file is opened read-write in redb's default `ExclusiveWriter` mode, so a second process, of this or an older release, is refused.

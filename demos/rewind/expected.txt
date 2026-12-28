@@ -1,0 +1,6 @@
+1 remember: statement 4 'Ada works from the Lisbon office on the river', embedded, tx 1
+2 correct: statement 4 superseded by 5 'Ada works from the Porto office by the bridge', embedded, tx 2
+3 vector recall as of tx 1: statement 4 'Ada works from the Lisbon office on the river', similarity 0.684
+3 vector recall now: statement 5 'Ada works from the Porto office by the bridge', similarity 0.456
+4 hybrid recall as of tx 1: statements [4]
+4 hybrid recall now: statements [5]

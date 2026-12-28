@@ -45,6 +45,8 @@ host_test! {
                 "seal_key",
                 // format 9: peer sync
                 "origin", "origin_range", "merged_from", "sync_peer",
+                // format 10: leases
+                "lease",
             ])
         );
         assert_eq!(
@@ -127,7 +129,7 @@ fn interrupted_creation_leaves_no_half_initialised_file() {
             &[],
         )
         .unwrap();
-    assert_eq!(n, Some(19));
+    assert_eq!(n, Some(20));
 }
 
 host_test! {
@@ -171,6 +173,7 @@ host_test! {
             .chain(storage::split_statements(storage::DDL_MERGE_BACK))
             .chain(storage::split_statements(storage::DDL_SEAL))
             .chain(storage::split_statements(storage::DDL_SYNC))
+            .chain(storage::split_statements(storage::DDL_LEASE))
             .map(|s| s.trim_end_matches(';').trim().to_string())
             .collect();
         assert_eq!(stored, expected);
@@ -241,10 +244,7 @@ fn reserved_absent(db: &mut TestDb) {
     let rows = db.rows("SELECT name FROM sqlite_schema");
     for r in rows {
         let n = r[0].as_str().unwrap();
-        assert!(
-            n != "term_fts" && !n.starts_with("vec_"),
-            "{n}"
-        );
+        assert!(n != "term_fts" && !n.starts_with("vec_"), "{n}");
     }
 }
 
@@ -545,7 +545,7 @@ fn foreign_and_empty_files() {
     let mut s = Store::open(&MinimalHost::new(), &no_tables, StoreOptions::default()).unwrap();
     assert_eq!(
         s.executor().query_i64("SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'", &[]).unwrap(),
-        Some(19)
+        Some(20)
     );
 }
 
@@ -756,7 +756,8 @@ host_test! {
         {
             let raw = db.raw();
             raw.execute_batch(
-                "DROP TABLE sync_peer;
+                "DROP TABLE lease;
+                 DROP TABLE sync_peer;
                  DROP TABLE merged_from;
                  DROP TABLE origin_range;
                  DROP TABLE origin;

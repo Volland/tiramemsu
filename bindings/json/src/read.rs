@@ -197,6 +197,33 @@ pub fn run(view: &View<'_>, op: &str, args: &J) -> Res<J> {
             )),
             _ => Ok(json!([])),
         },
+        // @tg: implements:: [[openspec:volatile-state#Volatile values and leases are bridge operations]]
+        "lease" => {
+            let at = instant(args.get("at").unwrap_or(&J::Null))?;
+            match (
+                required_id(view, args, "s")?,
+                required_id(view, args, "key")?,
+            ) {
+                (Some(s), Some(k)) => match view.lease(s, k, at)? {
+                    Some(l) => crate::tx::lease_json(&mut |id| view.decode(id), &l),
+                    None => Ok(J::Null),
+                },
+                _ => Ok(J::Null),
+            }
+        }
+        "leases" => {
+            let at = instant(args.get("at").unwrap_or(&J::Null))?;
+            view.leases(at)?
+                .into_iter()
+                .map(|(s, k, l)| {
+                    let mut j = crate::tx::lease_json(&mut |id| view.decode(id), &l)?;
+                    j["s"] = value_to_json(&view.decode(s)?);
+                    j["key"] = value_to_json(&view.decode(k)?);
+                    Ok(j)
+                })
+                .collect::<Res<Vec<_>>>()
+                .map(J::Array)
+        }
         "dependents" => {
             let e = eid_arg(args)?;
             Ok(json!(view

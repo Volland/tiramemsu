@@ -59,7 +59,7 @@ use tiramemsu::{
     Backend, BulkImport, CancelToken, Db, Durability, Error, OpenOptions, QueryBudget, TxOptions,
 };
 
-pub use value::{value_from_json, value_to_json};
+pub use value::{time_from_json, value_from_json, value_to_json};
 
 /// A failed call: a database error with its code, or a rejected argument.
 #[derive(Debug)]
@@ -130,6 +130,8 @@ pub fn error_code(e: &Error) -> &'static str {
         Error::SignatureRequired => "SignatureRequired",
         Error::InvalidTerm { .. } => "InvalidTerm",
         Error::InvalidInterval { .. } => "InvalidInterval",
+        Error::InvalidLease { .. } => "InvalidLease",
+        Error::LeaseHeld { .. } => "LeaseHeld",
         Error::NotUniquePredicate(_) => "NotUniquePredicate",
         Error::IdSpaceExhausted { .. } => "IdSpaceExhausted",
         Error::Reentrant => "Reentrant",
@@ -160,9 +162,7 @@ pub fn error_code(e: &Error) -> &'static str {
         Error::DatalogNotHorn { .. } => "DatalogNotHorn",
         Error::DatalogUnboundedRecursion { .. } => "DatalogUnboundedRecursion",
         Error::DatalogUnboundedInvention { .. } => "DatalogUnboundedInvention",
-        Error::DatalogTemporalOperatorInAtemporal { .. } => {
-            "DatalogTemporalOperatorInAtemporal"
-        }
+        Error::DatalogTemporalOperatorInAtemporal { .. } => "DatalogTemporalOperatorInAtemporal",
         Error::DatalogDuplicateConstraint { .. } => "DatalogDuplicateConstraint",
         Error::DatalogIncomplete { .. } => "DatalogIncomplete",
         Error::UnknownProgram { .. } => "UnknownProgram",
@@ -205,7 +205,9 @@ fn kek_bytes(v: &J) -> Res<Vec<u8>> {
         .as_str()
         .ok_or_else(|| arg("option keyEncryptionKey must be 64 hex digits"))?;
     if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(arg("option keyEncryptionKey must be 64 hex digits (32 bytes)"));
+        return Err(arg(
+            "option keyEncryptionKey must be 64 hex digits (32 bytes)",
+        ));
     }
     Ok((0..32)
         .map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).expect("hex"))
@@ -259,6 +261,17 @@ impl BindError {
                 "message": self.to_string(),
                 "uuid": uuid,
                 "into": into,
+            }),
+            BindError::Db(Error::LeaseHeld {
+                holder,
+                claimed_at,
+                expires_at,
+            }) => json!({
+                "code": self.code(),
+                "message": self.to_string(),
+                "holder": value_to_json(holder),
+                "claimedAt": claimed_at,
+                "expiresAt": expires_at,
             }),
             BindError::Db(Error::ForkHasForks { uuid, children }) => json!({
                 "code": self.code(),
@@ -537,7 +550,8 @@ impl Database {
     /// `queryOnly`), `cypher` (`text`,
     /// `params`), `triples` (`s`, `p`, `o`), `path` (`start`, `path`, `mode`,
     /// `maxHops`), `events` (`since`), `graphs`, `graphMembers` (`graph`), `values`
-    /// (`s`, `key`), `dependents` (`eid`: what stands on a statement) and `bundle`
+    /// (`s`, `key`), `lease` (`s`, `key`, `at`) and `leases` (`at`: leases live at the
+    /// caller's instant, now view only), `dependents` (`eid`: what stands on a statement) and `bundle`
     /// (`eid`: the statement with its layers and evidence, as `tiramemsu-bundle/1`
     /// JSON), `textSearch` (`text`, `mode`, `graphs`, `predicates`, `limit`,
     /// `confidence`: ranked text recall), `vectorSearch` (`model`, `vector`, `limit`,
@@ -578,10 +592,11 @@ impl Database {
     pub fn call(&self, op: &str, args: &J) -> Res<J> {
         match op {
             "sparql" | "cypher" | "triples" | "path" | "events" | "graphs" | "graphMembers"
-            | "values" | "dependents" | "bundle" | "textSearch" | "vectorSearch" | "recall"
-            | "unembedded" | "explainSparql" | "conflicts" | "reason" | "ruleSetInfo"
-            | "datalog" | "datalogReason" | "programInfo" | "explainDatalog" | "check" | "elpi"
-            | "elpiCheck" | "elpiConclude" | "elpiProgramInfo" => {
+            | "values" | "lease" | "leases" | "dependents" | "bundle" | "textSearch"
+            | "vectorSearch" | "recall" | "unembedded" | "explainSparql" | "conflicts"
+            | "reason" | "ruleSetInfo" | "datalog" | "datalogReason" | "programInfo"
+            | "explainDatalog" | "check" | "elpi" | "elpiCheck" | "elpiConclude"
+            | "elpiProgramInfo" => {
                 let view = read::view_from_json(&self.db, args.get("view").unwrap_or(&J::Null))?;
                 let (budget, _entry) = self.budget(args.get("budget"))?;
                 match &budget {
@@ -698,7 +713,8 @@ impl Database {
             | "previewMerge" | "merge" => sync::run(&self.db, op, args),
             "sealKeyStatus" => {
                 let subject = value::value_from_json(
-                    args.get("subject").ok_or_else(|| arg("`subject` is required"))?,
+                    args.get("subject")
+                        .ok_or_else(|| arg("`subject` is required"))?,
                 )?;
                 Ok(J::Array(
                     self.db

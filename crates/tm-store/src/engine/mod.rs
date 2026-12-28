@@ -11,10 +11,11 @@ mod config;
 mod derive;
 mod embedding;
 mod graph;
+mod lease;
 mod merge;
-mod seal;
 mod ops;
 mod schema;
+mod seal;
 mod supersede;
 mod volatile;
 

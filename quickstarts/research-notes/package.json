@@ -1,0 +1,12 @@
+{
+  "name": "tiramemsu-research-notes",
+  "private": true,
+  "type": "module",
+  "description": "Research notes on tiramemsu: provenance layers, hybrid recall, cited answers that go stale, signed bundles",
+  "scripts": {
+    "start": "node notes.mjs"
+  },
+  "dependencies": {
+    "@tiramemsu/node": "~0.16.0"
+  }
+}

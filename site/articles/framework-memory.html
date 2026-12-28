@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CrewAI and LlamaIndex memory that never forgets: tiramemsu</title>
+<meta name="description" content="tiramemsu-memory puts tiramemsu behind CrewAI's unified Memory and LlamaIndex's Memory: forget becomes a retraction with a reason, search results carry evidence, and the past stays readable. With the history query for a forgotten record.">
+<link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="../"><img src="../assets/logo.svg" alt="">Tiramemsu</a>
+  <nav class="menu"><a href="../#features">Features</a><a href="../#start">Quick start</a><a href="./" aria-current="page">Articles</a><a href="../datalog/">Datalog</a><a href="../elpi/">ELPI</a><a href="../paper/">Papers</a><a href="https://github.com/Volland/tiramemsu">GitHub</a></nav>
+</div></header>
+
+<article class="post">
+<h1>CrewAI and LlamaIndex memory that never forgets</h1>
+<p class="meta">Tiramemsu articles · 26 December 2026</p>
+
+<p>Agent frameworks delete memories as a matter of course. CrewAI’s unified <code>Memory</code> deletes a record on <code>forget</code> and on <code>reset</code>. During consolidation, it also deletes an existing record “when the LLM judges it outdated or contradicted”. LlamaIndex’s chat store deletes and archives messages as the conversation grows. In both cases the old memory is gone, and nobody can say later what the agent knew on Tuesday, or why it stopped knowing it.</p>
+<p><code>tiramemsu-memory</code> is a Python package that puts tiramemsu behind both frameworks. The code changes by one constructor argument. Underneath, every removal becomes a retraction in a transaction that records why and by whom, and the removed memory stays in the file’s history.</p>
+
+<pre><code>pip install "tiramemsu-memory[crewai]"
+pip install "tiramemsu-memory[llamaindex]"</code></pre>
+
+<h2>CrewAI: forget, then ask why</h2>
+<p><code>TiramemsuStorage</code> implements CrewAI’s <code>StorageBackend</code>. The embedder below is a stand-in: CrewAI’s configured embedder computes the vectors in a real crew, and tiramemsu only stores them.</p>
+<pre><code class="language-python">from crewai import Memory
+from tiramemsu_memory.crewai import TiramemsuStorage
+
+def embed(texts):  # a stand-in for CrewAI's embedder
+    return [[1.0 if w in t.lower() else 0.0 for w in ("lisbon", "seat", "food")] + [0.05] for t in texts]
+
+storage = TiramemsuStorage("crew.tiramemsu", author="travel-crew")
+memory = Memory(storage=storage, embedder=embed)
+memory.remember("Ana prefers window seats", scope="/travel", categories=["pref"], importance=0.7)
+
+[match] = memory.recall("which seat does Ana like?", depth="shallow", limit=1)
+print(match.record.metadata["tiramemsu"]["eid"] &gt; 0)
+# → True
+
+memory.forget(record_ids=[match.record.id])
+
+rows = storage.records.db.history().sparql("""
+  SELECT ?text ?why ?who WHERE {
+    ?record &lt;urn:tiramemsu:memory:content&gt; ?text ~ ?s .
+    ?s tm:txRetracted ?t . ?t sys:reason ?why ; sys:author ?who }""")
+for row in rows:
+    print(row["text"], "|", row["why"], "|", row["who"])
+# → Ana prefers window seats | delete record_ids=['*'] | travel-crew</code></pre>
+<p>The last query is the point of the package. <code>~ ?s</code> binds the statement itself. <code>tm:txRetracted</code> is the transaction that retracted it, and that transaction carries the reason and the author. The same query, without the history view, would find nothing: in the live view the record is gone, exactly as CrewAI expects.</p>
+<p>Recall returns more than CrewAI asks for. Each hit’s <code>metadata["tiramemsu"]</code> holds the store’s evidence: the statement id, the similarity the store computed (also returned as the score), confidence, confirmations, the number of distinct authors, and the transaction that added it. Category and metadata filters over-fetch until enough records pass, so a filter never drops a hit that ranks below other scopes. An <code>update</code> supersedes only the fields that changed. <code>last_accessed</code>, which CrewAI touches on every recall, is a volatile value that leaves no history.</p>
+
+<h2>LlamaIndex: the chat store and a memory block</h2>
+<p><code>TiramemsuChatStore</code> replaces the default SQL chat store behind <code>Memory.from_defaults(chat_store=...)</code>. Messages are nodes. Deletes are retractions with a reason, and archiving supersedes a status statement from <code>active</code> to <code>archived</code>, so the archive is a fact with a date.</p>
+<pre><code class="language-python">import asyncio
+from llama_index.core.llms import ChatMessage
+from tiramemsu_memory.llamaindex import TiramemsuChatStore
+
+chat = TiramemsuChatStore("chat.tiramemsu")
+
+async def main():
+    await chat.add_messages("s1", [ChatMessage(role="user", content=t) for t in ("hello", "my card is 4242", "thanks")])
+    await chat.delete_message("s1", 2)
+    print([m.content for m in await chat.get_messages("s1")])
+
+asyncio.run(main())
+# → ['hello', 'thanks']
+rows = chat.db.history().sparql("""
+  SELECT ?text ?why WHERE {
+    ?m &lt;urn:tiramemsu:memory:chat/content&gt; ?text ~ ?s . ?s tm:txRetracted ?t . ?t sys:reason ?why }""")
+print([(str(r["text"]), str(r["why"])) for r in rows])
+# → [('my card is 4242', 'delete_message s1 2')]</code></pre>
+<p>That example also shows the limit. A retraction keeps the text, and a card number is exactly what you would want gone. The adapters do not erase. Data that must be erasable belongs in a <code>sys:sensitive</code> predicate of the <code>tiramemsu</code> package, which crypto-shreds it with <code>erase_subject</code>, or it should stay out of memory altogether.</p>
+<p><code>TiramemsuMemoryBlock</code> is the long-term side. When LlamaIndex flushes old messages out of short-term memory, the block stores each one as a record whose session and role are layers on its content. When the agent asks something, the block runs one hybrid recall, words and vectors fused by rank, and renders every hit with its source, confidence, confirmations and recording time:</p>
+<pre><code>- Ana is vegetarian (source: s7; confidence: 0.9; confirmations: 0; recorded: 2026-12-26T19:04:11Z)</code></pre>
+<p>The model then sees where a memory came from and how sure anyone was, not just its text. A <code>writer</code> hook hands the flushed messages to your own extraction step instead.</p>
+
+<h2>One file, one encoding</h2>
+<p>Both adapters share one record encoding. A record is a node with one statement per field: content, scope, each category, importance, source and each metadata entry. Every statement is a member of its scope’s named graph, so <code>/project</code> covers <code>/project/alpha</code> and not <code>/projects</code>. A scoped search is a graph filter applied inside the exact search, not after it. A prefix over a thousand sub-scopes searched in 74 ms in our test suite.</p>
+<p>Vectors come from the framework or from you. A vector whose length differs from the model’s dimensions fails before the transaction, with CrewAI’s own <code>EmbeddingDimensionMismatchError</code>. Every adapter has <code>as_of(tx=...)</code> and <code>as_of(tag=...)</code>, which return a read-only copy that refuses writes before it touches the store.</p>
+
+<h2>What it costs</h2>
+<ul>
+  <li>A record is several statements, so a write costs more than one LanceDB row. A batch saves in one transaction.</li>
+  <li>Retracted records still take disk space. By design, only erasure removes data.</li>
+  <li>Times are kept to the millisecond.</li>
+  <li>CrewAI’s scope inference and consolidation, and LlamaIndex’s flushing, stay theirs. The backend stores what they decide.</li>
+</ul>
+
+<p>The package is in <a href="https://github.com/Volland/tiramemsu/tree/main/integrations/memory"><code>integrations/memory</code></a>. Its tests run real CrewAI and LlamaIndex objects against real files, with stand-in embedders, and call no model provider.</p>
+
+<p><a href="mcp-memory.html">Next: give your agent a memory over MCP →</a></p>
+</article>
+
+<footer><div class="wrap">
+  <span>Tiramemsu · MIT OR Apache-2.0 · <a href="https://github.com/Volland/tiramemsu">github.com/Volland/tiramemsu</a></span>
+  <span><a href="https://bsky.app/profile/tiramemsu.com" rel="me">Bluesky @tiramemsu.com</a> · <a href="https://fosstodon.org/@vpavlyshyn" rel="me">Mastodon @vpavlyshyn@fosstodon.org</a></span>
+  <span><a href="../">Home</a> · <a href="./">All articles</a></span>
+  <span><a href="../impressum.html">Impressum</a> · <a href="../datenschutz.html">Datenschutz</a> · <a href="../agb.html">AGB</a></span>
+</div></footer>
+</body>
+</html>

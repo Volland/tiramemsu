@@ -26,6 +26,8 @@ pub const PRED_MULTI: TableDefinition<i64, ()> = TableDefinition::new("pred_mult
 pub const PRED_STATS: TableDefinition<i64, &'static [u8; 24]> = TableDefinition::new("pred_stats");
 /// `(s, key)` → `(value, updated_at)`.
 pub const VOLATILE: TableDefinition<&[u8], &'static [u8; 16]> = TableDefinition::new("volatile");
+/// `(s, key)` → `(holder, claimed_at, expires_at)`: leases. Layout 5.
+pub const LEASE: TableDefinition<&[u8], &'static [u8; 24]> = TableDefinition::new("lease");
 /// `(model, eid)` → `t`, sign bits and packed vector.
 pub const EMBEDDING: TableDefinition<&[u8], &[u8]> = TableDefinition::new("embedding");
 /// Role (`self`, `parent`) → encoded [`tm_core::LineageRow`]: the file's UUID and,

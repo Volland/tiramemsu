@@ -19,7 +19,9 @@ fn key(n: u8) -> SigningKey {
 fn source_bundle(db: &Db) -> Bundle {
     let r = db
         .transact(TxOptions::default(), |tx| {
-            let job = tx.assert(v("alice"), v("worksAt"), v("acme"), Valid::ALWAYS)?.eid();
+            let job = tx
+                .assert(v("alice"), v("worksAt"), v("acme"), Valid::ALWAYS)?
+                .eid();
             tx.assert(job, v("source"), Value::str("chat"), Valid::ALWAYS)?;
             Ok(())
         })
@@ -43,18 +45,31 @@ fn a_signed_bundle_round_trips_and_any_change_fails_verification() {
     assert_eq!(back.verify().unwrap(), id);
     // one changed value, the signing time, the signature or the key
     let mut j = signed.to_json();
-    j["bundle"]["statements"][1]["o"] = serde_json::json!({"lex": "forged", "datatype": "http://www.w3.org/2001/XMLSchema#string"});
-    assert!(matches!(SignedBundle::from_json(&j).unwrap().verify(), Err(Error::SignatureInvalid { .. })));
+    j["bundle"]["statements"][1]["o"] =
+        serde_json::json!({"lex": "forged", "datatype": "http://www.w3.org/2001/XMLSchema#string"});
+    assert!(matches!(
+        SignedBundle::from_json(&j).unwrap().verify(),
+        Err(Error::SignatureInvalid { .. })
+    ));
     let mut j = signed.to_json();
     j["signature"]["signedAt"] = serde_json::json!(1_700_000_000_001i64);
-    assert!(matches!(SignedBundle::from_json(&j).unwrap().verify(), Err(Error::SignatureInvalid { .. })));
+    assert!(matches!(
+        SignedBundle::from_json(&j).unwrap().verify(),
+        Err(Error::SignatureInvalid { .. })
+    ));
     let mut other = signed.clone();
     other.public_key = key(2).verifying_key().to_bytes();
-    assert!(matches!(other.verify(), Err(Error::SignatureInvalid { .. })));
+    assert!(matches!(
+        other.verify(),
+        Err(Error::SignatureInvalid { .. })
+    ));
     // a key id that is not the key's is a malformed envelope
     let mut j = signed.to_json();
     j["signature"]["keyId"] = serde_json::json!("urn:tiramemsu:key:ed25519:00");
-    assert!(matches!(SignedBundle::from_json(&j), Err(Error::SignatureInvalid { .. })));
+    assert!(matches!(
+        SignedBundle::from_json(&j),
+        Err(Error::SignatureInvalid { .. })
+    ));
 }
 
 // @tg: verifies:: [[openspec:signed-bundles#Import under a trust policy]]
@@ -65,20 +80,44 @@ fn an_untrusted_or_unsigned_bundle_is_refused_without_taking_the_writer() {
     let b = open(dir.path(), "b.db");
     let signed = SignedBundle::sign(&source_bundle(&a), &key(1), 5).unwrap();
     let before = b.summary().unwrap().transactions;
-    let policy = TrustPolicy { trusted: vec![key(2).verifying_key()], require_signature: true };
+    let policy = TrustPolicy {
+        trusted: vec![key(2).verifying_key()],
+        require_signature: true,
+    };
     let err = b.import_signed_bundle(&signed, &policy, false).unwrap_err();
     assert!(matches!(err, Error::UntrustedSigner { .. }), "{err}");
-    assert!(matches!(policy.check_unsigned(), Err(Error::SignatureRequired)));
+    assert!(matches!(
+        policy.check_unsigned(),
+        Err(Error::SignatureRequired)
+    ));
     let mut forged = signed.clone();
     forged.signed_at += 1;
-    let err = b.import_signed_bundle(&forged, &TrustPolicy::default(), false).unwrap_err();
+    let err = b
+        .import_signed_bundle(&forged, &TrustPolicy::default(), false)
+        .unwrap_err();
     assert!(matches!(err, Error::SignatureInvalid { .. }), "{err}");
-    assert_eq!(b.summary().unwrap().transactions, before, "no transaction, no id burned");
-    assert!(b.now().sparql("SELECT ?s WHERE { ?s ?p ?o }").unwrap().solutions().unwrap().rows.is_empty());
+    assert_eq!(
+        b.summary().unwrap().transactions,
+        before,
+        "no transaction, no id burned"
+    );
+    assert!(b
+        .now()
+        .sparql("SELECT ?s WHERE { ?s ?p ?o }")
+        .unwrap()
+        .solutions()
+        .unwrap()
+        .rows
+        .is_empty());
     // the trusted key is accepted, and an empty list accepts any valid signature
-    let ok = TrustPolicy { trusted: vec![key(1).verifying_key()], require_signature: true };
+    let ok = TrustPolicy {
+        trusted: vec![key(1).verifying_key()],
+        require_signature: true,
+    };
     b.import_signed_bundle(&signed, &ok, false).unwrap();
-    open(dir.path(), "c.db").import_signed_bundle(&signed, &TrustPolicy::default(), false).unwrap();
+    open(dir.path(), "c.db")
+        .import_signed_bundle(&signed, &TrustPolicy::default(), false)
+        .unwrap();
 }
 
 // @tg: verifies:: [[openspec:signed-bundles#Signer recorded as a source]]
@@ -106,14 +145,30 @@ fn the_signer_is_recorded_as_a_source_and_confirms_what_was_already_known() {
     assert_eq!(sources(&b), vec![Some(Value::iri(id.clone()))]);
     // a re-import adds the source of its own transaction, and with `confirm_existing`
     // a confirmation of every statement it found in place
-    let before = b.now().sparql("SELECT ?s WHERE { ?s ?p ?o }").unwrap().solutions().unwrap().rows.len();
+    let before = b
+        .now()
+        .sparql("SELECT ?s WHERE { ?s ?p ?o }")
+        .unwrap()
+        .solutions()
+        .unwrap()
+        .rows
+        .len();
     let (r, again) = b.import_signed_bundle(&signed, &policy, true).unwrap();
     assert!(again.statements.iter().all(|s| !s.new));
     assert_eq!(sources(&b).len(), 2);
-    let after = b.now().sparql("SELECT ?s WHERE { ?s ?p ?o }").unwrap().solutions().unwrap().rows.len();
+    let after = b
+        .now()
+        .sparql("SELECT ?s WHERE { ?s ?p ?o }")
+        .unwrap()
+        .solutions()
+        .unwrap()
+        .rows
+        .len();
     assert!(after > before, "confirmations were written: {r:?}");
     // the preview names the signer and refuses a forgery
-    let (signer, preview) = open(dir.path(), "d.db").preview_signed_bundle(&signed, &policy).unwrap();
+    let (signer, preview) = open(dir.path(), "d.db")
+        .preview_signed_bundle(&signed, &policy)
+        .unwrap();
     assert_eq!(signer, id);
     assert!(preview.would_commit());
 }

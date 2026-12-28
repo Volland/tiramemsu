@@ -219,6 +219,8 @@ impl View<'_> {
     /// ```
     pub fn sparql_with(&self, text: &str, opts: &SparqlOptions) -> Result<SparqlResult> {
         self.op(|| {
+            // a short-lived local, moved once: boxing would only add an allocation
+            #[allow(clippy::large_enum_variant)]
             enum Outcome {
                 Done(SparqlResult),
                 Update(tm_sparql::update::UpdatePlan),

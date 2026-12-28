@@ -79,6 +79,17 @@ impl TermRow {
     }
 }
 
+/// One lease (see [`crate::lease`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LeaseRow {
+    /// The holder's ObjectId raw.
+    pub holder: i64,
+    /// Caller instant of the latest claim or renewal.
+    pub claimed_at: i64,
+    /// Caller instant the lease expires at (exclusive).
+    pub expires_at: i64,
+}
+
 /// One volatile value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VolatileRow {
@@ -320,6 +331,12 @@ pub trait ReadStore {
     /// Every volatile value as `(s, key, row)`, ascending by `(s, key)`.
     fn volatile_all(&self) -> Result<Vec<(i64, i64, VolatileRow)>>;
 
+    /// The lease on `(s, key)`, live or expired.
+    fn lease(&self, s: i64, key: i64) -> Result<Option<LeaseRow>>;
+
+    /// Every lease as `(s, key, row)`, live or expired, ascending by `(s, key)`.
+    fn lease_all(&self) -> Result<Vec<(i64, i64, LeaseRow)>>;
+
     /// True when the `volatile` table holds at least one entry.
     fn has_volatile_any(&self) -> Result<bool> {
         Ok(!self.volatile_all()?.is_empty())
@@ -518,6 +535,12 @@ pub trait WriteStore: ReadStore {
     /// Removes a volatile value; returns whether one existed.
     fn delete_volatile(&mut self, s: i64, key: i64) -> Result<bool>;
 
+    /// Upserts the lease on `(s, key)`.
+    fn put_lease(&mut self, s: i64, key: i64, row: LeaseRow) -> Result<()>;
+
+    /// Removes the lease on `(s, key)`; returns whether one existed.
+    fn delete_lease(&mut self, s: i64, key: i64) -> Result<bool>;
+
     /// Inserts an embedding. Fails when `(model, eid)` exists.
     fn insert_embedding(&mut self, row: &EmbeddingRow) -> Result<()>;
 
@@ -589,7 +612,13 @@ pub trait WriteStore: ReadStore {
     }
 
     /// Records where a merged statement came from.
-    fn insert_merged_from(&mut self, eid: i64, origin: u16, origin_t: i64, instant: i64) -> Result<()> {
+    fn insert_merged_from(
+        &mut self,
+        eid: i64,
+        origin: u16,
+        origin_t: i64,
+        instant: i64,
+    ) -> Result<()> {
         let _ = (eid, origin, origin_t, instant);
         Ok(())
     }

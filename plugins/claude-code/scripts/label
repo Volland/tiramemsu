@@ -1,0 +1,8 @@
+#!/bin/sh
+# Prints the fork label of a git branch name (design C5); with no argument,
+# the label of the branch checked out in the current directory.
+set -eu
+. "$(dirname "$0")/common.sh"
+name=${1:-$(tm_branch "$PWD")}
+[ -n "$name" ] || { echo "label: no branch given and HEAD is detached" >&2; exit 2; }
+tm_label "$name"

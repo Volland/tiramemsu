@@ -22,7 +22,7 @@ pub(crate) struct Branches {
     open: Mutex<HashMap<String, Database>>,
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
@@ -70,7 +70,7 @@ impl Branches {
 
     /// Finds the live fork named by `branch`, a label or UUID. Discarded and
     /// expired forks are not live.
-    fn resolve(db: &Database, branch: &str) -> Result<J, ToolError> {
+    pub(crate) fn resolve(db: &Database, branch: &str) -> Result<J, ToolError> {
         let unknown = || {
             ToolError::new(
                 "UnknownFork",

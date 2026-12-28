@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Project memory that follows your git branches: the tiramemsu plugin for Claude Code</title>
+<meta name="description" content="The tiramemsu Claude Code plugin gives each repository one memory, a fork per git branch and a reviewed merge-back when the branch merges. tiramemsu-mcp 0.16 adds saved answers as MCP resources, change notifications and four prompts for any MCP client. With real hook and server output.">
+<link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="../"><img src="../assets/logo.svg" alt="">Tiramemsu</a>
+  <nav class="menu"><a href="../#features">Features</a><a href="../#start">Quick start</a><a href="./" aria-current="page">Articles</a><a href="../datalog/">Datalog</a><a href="../elpi/">ELPI</a><a href="../paper/">Papers</a><a href="https://github.com/Volland/tiramemsu">GitHub</a></nav>
+</div></header>
+
+<article class="post">
+<h1>Project memory that follows your git branches</h1>
+<p class="meta">Tiramemsu articles · 28 December 2026</p>
+
+<p>A coding agent learns things while it works on a branch. The retry limit changed, the old endpoint is gone, the flaky test was the clock. Some of that is only true on the branch. If the agent writes it straight into the project’s memory, the next session on <code>main</code> reads a fact about code that does not exist there yet, and may never exist if the branch is abandoned.</p>
+<p>Git already solved this for code. A branch is a place where changes wait until someone merges them. Tiramemsu has the same thing for memory: a <a href="using-forks.html">fork</a> is a copy of the memory in its own file, merged back as one reviewed transaction. The Claude Code plugin in 0.16.0 connects the two. Each repository gets one memory, each git branch gets its own fork, and the fork’s memory is merged back after the branch is.</p>
+<p>The same release adds three things to <code>tiramemsu-mcp</code> that work in any MCP client, not only Claude Code: saved answers as resources, notifications when they may have changed, and four prompts. The second half of this article covers those. For the server itself, its tools and its options, read <a href="mcp-memory.html">Give your agent a memory over MCP</a>.</p>
+
+<ul class="toc">
+  <li><a href="#install">Install</a></li>
+  <li><a href="#first">The first session</a></li>
+  <li><a href="#branch">Working on a feature branch</a></li>
+  <li><a href="#merge">When the branch merges</a></li>
+  <li><a href="#reviewer">Skills and reviewer mode</a></li>
+  <li><a href="#resources">Saved answers as resources</a></li>
+  <li><a href="#notify">Notifications and --watch-ms</a></li>
+  <li><a href="#prompts">Four prompts</a></li>
+  <li><a href="#limits">Limits</a></li>
+</ul>
+
+<h2 id="install">Install</h2>
+<p>The plugin starts the memory server, but it does not ship it. It looks for <code>tiramemsu-mcp</code> at the path you configured, then on <code>PATH</code>, and it never downloads or builds it. There are no prebuilt binaries yet, so install the server from crates.io with a Rust toolchain (the crate declares Rust 1.90):</p>
+<pre><code>cargo install tiramemsu-mcp --locked
+tiramemsu-mcp --version     # 0.16.0 or later</code></pre>
+<p>The hooks are POSIX shell scripts that call <code>git</code> and <code>jq</code>, so both must be installed. That covers macOS and Linux. Windows is not supported yet. If you want to apply a reviewed merge by hand later, also install the command line, <code>cargo install tiramemsu-cli --locked</code>, which gives you <code>tm</code>.</p>
+<p>Then, inside Claude Code, add the repository as a plugin marketplace and install the plugin from it:</p>
+<pre><code>/plugin marketplace add Volland/tiramemsu
+/plugin install tiramemsu@tiramemsu</code></pre>
+<p>The launcher checks the version before it starts anything. On a machine that still had 0.14.0 on <code>PATH</code>, it refused and said what to do:</p>
+<pre><code>tiramemsu plugin: tiramemsu-mcp 0.14.0 at ~/.cargo/bin/tiramemsu-mcp is older than 0.16.0, which this plugin needs; upgrade with: cargo install tiramemsu-mcp --locked</code></pre>
+<p>The session-start context repeats the same message, so the agent can tell you why its memory tools are missing.</p>
+
+<h2 id="first">The first session</h2>
+<p>Most of the output below comes from running the plugin’s scripts directly against a throwaway repository, feeding each hook the JSON that Claude Code sends it. Nothing in it was typed by hand. Server responses are trimmed where marked with <code>…</code>, and the temporary directory is shown as <code>~</code>. The repository is <code>~/demo</code> on <code>main</code>, with a second worktree, <code>~/demo-retry</code>, on the branch <code>feature/retry-policy</code>.</p>
+<p>The launcher picks one memory per repository. With <code>TM_PLUGIN_DRY_RUN=1</code> it prints the command instead of running it. It prints the same command in both worktrees:</p>
+<pre><code>~/bin/tiramemsu-mcp --db ~/demo/.git/tiramemsu/memory.tm --fork-dir ~/demo/.git/tiramemsu/forks --fork-ttl 7776000 --max-forks 32 --text-index</code></pre>
+<p>The memory is <code>&lt;git common dir&gt;/tiramemsu/memory.tm</code>. The git common directory is the <code>.git</code> of the main checkout, and every worktree of the clone shares it. So all worktrees read and write one memory, and nothing appears in <code>git status</code>: after the whole walkthrough below, both worktrees were still clean. Outside git, the memory goes to <code>&lt;project&gt;/.tiramemsu/memory.tm</code>. Uninstalling the plugin leaves the memory where it is.</p>
+<p>The flags come from the plugin’s options. The fork lifetime is 90 days (7,776,000 seconds) instead of the server’s 7, because feature branches live longer than agent sub-tasks. No option passes <code>--allow-revert</code>, and merge-back stays off until you turn it on.</p>
+<p>At session start, a hook tells the agent where it is. On <code>main</code>:</p>
+<pre><code>Tiramemsu memory for this project: ~/demo/.git/tiramemsu/memory.tm (forks in ~/demo/.git/tiramemsu/forks/), shared by every worktree.
+Git: main is the default branch here, so memory calls use the main memory.</code></pre>
+<p>The default branch is origin’s <code>HEAD</code> if there is a remote, else the <code>default_branch</code> option, which is <code>main</code>. A detached <code>HEAD</code> counts as the default branch too. In Claude Code the server’s tools are named <code>mcp__plugin_tiramemsu_memory__&lt;tool&gt;</code>.</p>
+<p>The agent then records a fact on <code>main</code> and saves an answer that depends on it:</p>
+<pre><code>→ assert {"s": {"iri": "urn:tiramemsu:v:httpClient"}, "p": {"iri": "urn:tiramemsu:v:maxRetries"}, "o": 3, "onExisting": "confirm"}
+← {"eid": 1, "new": true, "t": 1}
+→ save_answer {"name": "retry-limit", "language": "sparql", "text": "SELECT ?n WHERE { v:httpClient v:maxRetries ?n }"}
+← {"answer": {"name": "retry-limit", "status": "fresh", "dependencies": [1], "result": {"rows": [{"n": 3}], …}, …}}</code></pre>
+
+<h2 id="branch">Working on a feature branch</h2>
+<p>In the other worktree, the session-start hook sees a branch that is not the default one:</p>
+<pre><code>Git: branch feature/retry-policy has no memory fork yet. Reads use the main memory; before writing, call the memory tool fork with label "feature-retry-policy-415a3a1f".</code></pre>
+<p>A fork label may hold only letters, digits, <code>.</code>, <code>_</code> and <code>-</code>, up to 64 characters. A branch name that fits is used as it is. Any other name is cleaned up and gets 8 hex digits of its hash, so <code>feature/login</code> and <code>feature-login</code> never share a fork. <code>scripts/label feature/retry-policy</code> prints <code>feature-retry-policy-415a3a1f</code>.</p>
+<p>Reads on the branch go to the main memory, which is where the branch started. Writes do not. A <code>PreToolUse</code> hook runs before every memory call, and here it refuses the write:</p>
+<pre><code>{
+  "hookSpecificOutput": {
+    "hookEventName": "PreToolUse",
+    "permissionDecision": "deny",
+    "permissionDecisionReason": "This worktree is on git branch feature/retry-policy, which has no memory fork yet, so writes would land in the main memory. Call the memory tool fork with label \"feature-retry-policy-415a3a1f\" first; later calls are routed to it."
+  }
+}</code></pre>
+<p>The agent reads the reason and makes the fork, once:</p>
+<pre><code>→ fork {"label": "feature-retry-policy-415a3a1f"}
+← {"label": "feature-retry-policy-415a3a1f", "uuid": "8c15849f-90d2-41a8-9eca-96e261e04781",
+   "baseT": 1, "forkT": 1, "ttlSeconds": 7776000}</code></pre>
+<p>A <code>PostToolUse</code> hook sees that the fork succeeded with the current branch’s label and records it in <code>plugin-branches.json</code>, the plugin’s own small file beside the memory. The server never reads it.</p>
+<pre><code>{
+  "feature-retry-policy-415a3a1f": {
+    "branch": "feature/retry-policy",
+    "base": "ee0da653109a5a0508a9cb37b6a5bb6b56b25ad8",
+    "tip": "ee0da653109a5a0508a9cb37b6a5bb6b56b25ad8",
+    "uuid": "8c15849f-90d2-41a8-9eca-96e261e04781"
+  }
+}</code></pre>
+<p>From now on the routing hook adds <code>branch</code> to every memory call made in this worktree. The agent corrects the retry limit for the branch, and the hook rewrites its call:</p>
+<pre><code>{
+  "hookSpecificOutput": {
+    "hookEventName": "PreToolUse",
+    "updatedInput": {
+      "eid": 1,
+      "patch": { "o": 5 },
+      "branch": "feature-retry-policy-415a3a1f"
+    }
+  }
+}</code></pre>
+<pre><code>→ supersede {"eid": 1, "patch": {"o": 5}, "branch": "feature-retry-policy-415a3a1f"}
+← {"branch": "feature-retry-policy-415a3a1f", "eid": 2, "old": 1, "retracted": [{"eid": 1, "kind": "supersede"}], "t": 2}</code></pre>
+<p>The same query now gives two answers, depending on the worktree it runs in:</p>
+<pre><code>main:   [{"n":3}]
+branch: [{"n":5}]</code></pre>
+<p>Three details keep the routing honest. The rewritten call carries no permission decision, so your own permission rules still decide whether it runs. A call that already names a <code>branch</code> is left alone, and so are the tools that manage forks (<code>fork</code>, <code>forks</code>, <code>preview_merge_back</code> and the like). The branch is read from git on every call, so if you switch branches in the middle of a session, the next call follows. And if <code>jq</code> is missing, the hook cannot rewrite anything, so it refuses every memory call on a non-default branch rather than send it to the main memory.</p>
+
+<h2 id="merge">When the branch merges</h2>
+<p>The code change is committed on the branch and merged into <code>main</code> with git, as usual. The memory is not merged yet. At the next session start on <code>main</code>, the hook notices:</p>
+<pre><code>Git: main is the default branch here, so memory calls use the main memory.
+These memory forks belong to git branches that were merged; their memory is not merged yet. Use the merge-memory skill to preview and merge each one back:
+- fork "feature-retry-policy-415a3a1f" of git branch feature/retry-policy (merged into main)</code></pre>
+<p>“Merged” means the branch has commits of its own and all of them are in the default branch. A branch with no commits is not reported. If the branch was deleted, the hook uses the tip it recorded, and asks <code>gh pr view</code> when <code>gh</code> is installed. The hook only reports. It never merges.</p>
+<p>You start the merge yourself with <code>/tiramemsu:merge-memory</code>. The skill first previews the merge-back. The main figures of the preview were:</p>
+<pre><code>→ preview_merge_back {"branch": "feature-retry-policy-415a3a1f"}
+← {"insertedTotal": 2, "retractedTotal": 1, "conflictsTotal": 0, "cascadedTotal": 0, "layersLostTotal": 0,
+   "clean": false, "reviewReasons": [{"count": 1, "kind": "RetractsParent"}],
+   "digest": "19f1d994377de9127da7988b55e8f3c9aa0c8b697eb7effcc6d0b2eabbfc98ab", …}</code></pre>
+<p>The preview is not clean. The branch superseded a statement that the main memory still holds, so merging would retract it there. That is exactly the kind of change a person should look at. (<a href="how-merge-works.html">How merge works</a> explains each review reason.)</p>
+<p>The skill applies a merge itself only when three things hold: you turned on <code>allow_merge</code>, so the server lists the <code>merge_back</code> tool; the preview is clean; and it has no review reasons. Even with <code>allow_merge</code> on, the server would not apply this one. On a copy of the repository, <code>merge_back</code> answered:</p>
+<pre><code>← {"applied": false, "clean": false, "needsReview": true, "reviewReasons": [{"count": 1, "kind": "RetractsParent"}], "mergeT": null, …}</code></pre>
+<p>So the skill records a merge request with a note that ties it to the git merge:</p>
+<pre><code>→ request_merge_back {"branch": "feature-retry-policy-415a3a1f",
+                      "note": "git branch feature/retry-policy merged at b14fde1d86860a47b8947930926e58c2747feb75"}
+← {"label": "feature-retry-policy-415a3a1f", "note": "git branch feature/retry-policy merged at b14fde1…",
+   "digest": "19f1d994…", "reviewReasons": [{"count": 1, "kind": "RetractsParent"}], "stale": false}</code></pre>
+<p>Then it prints the command for a person to run after review. The file name comes from the label and the first 8 characters of the fork’s UUID:</p>
+<pre><code>$ tm merge-back ~/demo/.git/tiramemsu/memory.tm ~/demo/.git/tiramemsu/forks/feature-retry-policy-415a3a1f-8c15849f.tm --expect 19f1d994377de9127da7988b55e8f3c9aa0c8b697eb7effcc6d0b2eabbfc98ab
+merged fork 8c15849f-90d2-41a8-9eca-96e261e04781 (tx 1..=2): +2 inserted, =0 existing, -1 retracted, 0 cascaded, 0 layers_lost, 0 conflicts, clean=false
+digest: 19f1d994377de9127da7988b55e8f3c9aa0c8b697eb7effcc6d0b2eabbfc98ab
+merge_t: 4
+tag: merge-back/feature-retry-policy-415a3a1f/4</code></pre>
+<p><code>--expect</code> is the safety catch. It makes <code>tm</code> refuse any merge other than the one that was previewed, so the person applies exactly what was reviewed. The tag is set just before the merge, so the memory as it was stays easy to name.</p>
+
+<h2 id="reviewer">Skills and reviewer mode</h2>
+<p>The plugin has four skills:</p>
+<ul>
+  <li><code>memory</code> tells the agent when to recall and how to record: facts with a source layer, corrections with <code>supersede</code>, conclusions with <code>derive</code>. Claude uses it on its own.</li>
+  <li><code>merge-memory</code> is the merge-back above.</li>
+  <li><code>review-memory</code> reads a fork before it is merged: the preview, pending requests, conflicts on the fork, and queries with provenance. It ends with a verdict.</li>
+  <li><code>memory-status</code> lists forks with their state and expiry, whether their git branch still exists, and pending merge requests.</li>
+</ul>
+<p>The last three run only when you ask for them, for example <code>/tiramemsu:review-memory feature-retry-policy-415a3a1f</code>.</p>
+<p>Reviewer mode is for a session that should read and never write. Set the plugin option <code>mode</code> to <code>read-only</code>, and the launcher adds <code>--read-only</code>:</p>
+<pre><code>~/bin/tiramemsu-mcp --db ~/demo/.git/tiramemsu/memory.tm --fork-dir ~/demo/.git/tiramemsu/forks --read-only --fork-ttl 7776000 --max-forks 32 --text-index</code></pre>
+<p>The server then lists 19 tools instead of 46, all of them reads, among them <code>query</code>, <code>recall</code>, <code>conflicts</code>, <code>forks</code>, <code>preview_merge_back</code> and <code>merge_requests</code>. A write is refused even if a client calls it anyway:</p>
+<pre><code>→ assert {"s": {"iri": "urn:tiramemsu:v:httpClient"}, "p": {"iri": "urn:tiramemsu:v:timeoutMs"}, "o": 2000}
+← isError: {"code": "ReadOnly", "message": "assert writes, and this server is read-only"}</code></pre>
+<p>Routing still works in reviewer mode. A reviewer who checks out the feature branch reads what the agent learned on it, which is what <code>review-memory</code> needs.</p>
+
+<h2 id="resources">Saved answers as resources</h2>
+<p>Everything from here on is part of <code>tiramemsu-mcp</code> itself. It works with any MCP client, with or without the plugin. The examples ran against <code>tiramemsu-mcp</code> 0.16.0, with plain JSON-RPC lines on its standard input.</p>
+<p>A <a href="recall-review-recheck.html">saved answer</a> is a query whose result memory keeps, together with the statements it cited. Until now an agent had to call <code>saved_answers</code> or <code>check_answers</code> to learn about it. In 0.16.0 each saved answer is also an MCP resource that a client can list, read and subscribe to:</p>
+<pre><code>→ resources/list
+← {"resources": [{"uri": "tiramemsu://answers/retry-limit", "name": "retry-limit",
+                  "title": "Saved answer: retry-limit", "mimeType": "application/json",
+                  "description": "Saved answer \"retry-limit\": query, result, cited statements and status"}]}
+→ resources/templates/list
+← {"resourceTemplates": [
+     {"name": "saved-answer", "uriTemplate": "tiramemsu://answers/{name}", …},
+     {"name": "branch-saved-answer", "uriTemplate": "tiramemsu://branches/{branch}/answers/{name}",
+      "description": "A saved answer of a live fork, named by its label or UUID", …}]}</code></pre>
+<p><code>resources/list</code> lists only the main memory’s answers. A fork’s answers are reached through the second template, with the same label or UUID that the <code>branch</code> argument of a tool takes. Listing every fork would mean opening every fork file on each list.</p>
+<p>A read returns one JSON text item, <code>application/json</code>. It holds the record that <code>saved_answers</code> returns, plus one field, <code>pending</code>. Below, that text is shown decoded:</p>
+<pre><code>→ resources/read {"uri": "tiramemsu://answers/retry-limit"}
+← {"name": "retry-limit", "status": "fresh", "pending": false, "cursor": 1, "coverage": ["mutableView"],
+   "dependencies": [1], "result": {"rows": [{"n": 3}], "provenance": [[{"stmt": 1}]], …}, …}</code></pre>
+<p><code>pending: true</code> means a check could mark the answer. That is the case when the answer reads the moving “now” view and memory has moved past its cursor, or when the answer depends on the clock. Reading never runs the check, so <code>pending</code> says “may have changed”, not “has changed”. Any write moves the head, so <code>pending</code> turns on even when the write has nothing to do with the answer. Only <code>check_answers</code> says whether the answer is <code>recheck</code> or <code>stale</code>.</p>
+<p>The URI is parsed strictly. A different scheme, a dot segment or a slash inside a segment is refused, because the server serves one memory and no files:</p>
+<pre><code>→ resources/read {"uri": "file:///etc/passwd"}
+← {"error": {"code": -32602, "data": {"code": "PathNotAllowed"},
+             "message": "\"file:///etc/passwd\" is not a tiramemsu:// resource; this server serves no files"}}</code></pre>
+
+<h2 id="notify">Notifications and --watch-ms</h2>
+<p>The server now advertises <code>"resources": {"subscribe": true, "listChanged": true}</code>. It sends <code>notifications/resources/list_changed</code> when the set of answer names changes. It sends <code>notifications/resources/updated</code> for a subscribed answer when the answer turns pending, when its status changes, and when it is saved again or refreshed. A notification always comes after the response to the request that caused it, so a client never hears about a write before it sees the write’s result.</p>
+<p>Writes made by the server’s own session are noticed without any flag. Writes by another process, such as a second agent session or <code>tm</code>, are noticed only with <code>--watch-ms &lt;n&gt;</code>, which makes the server check the file every <code>n</code> milliseconds while no request arrives. It is off by default.</p>
+<p>Here is the merge from the previous section seen from a second session, a server started on the same file with <code>--watch-ms 200</code>. The session refreshes the answer, subscribes to it and reads it. Then, from another terminal, the person runs the <code>tm merge-back</code> command shown above:</p>
+<pre><code>→ refresh_answer {"name": "retry-limit"}
+← {"answer": {"status": "fresh", "dependencies": [1], "result": {"rows": [{"n": 3}]}, …}}
+→ resources/subscribe {"uri": "tiramemsu://answers/retry-limit"}
+← {}
+→ resources/read {"uri": "tiramemsu://answers/retry-limit"}
+← {"status": "fresh", "pending": false, "result": {"rows": [{"n": 3}]}, …}
+
+   (tm merge-back runs in another process)
+
+← notifications/resources/updated {"uri": "tiramemsu://answers/retry-limit"}
+→ check_answers {}
+← {"invalidations": [{"name": "retry-limit", "status": "stale", "cause": "supportRetracted", "t": 4,
+                      "event": {"eid": 1, "kind": "supersede", "op": "retract", "t": 4}}]}
+← notifications/resources/updated {"uri": "tiramemsu://answers/retry-limit"}
+→ refresh_answer {"name": "retry-limit"}
+← {"answer": {"status": "fresh", "dependencies": [17], "result": {"rows": [{"n": 5}]}, …}}
+← notifications/resources/updated {"uri": "tiramemsu://answers/retry-limit"}</code></pre>
+<p>The first notification arrived on its own, from the watch timer, with no request in flight. The client asked nothing, and still learned that the answer may be out of date. The check then said why: the statement the answer cited was superseded by the merge. After the refresh, the answer cites the merged statement and says 5.</p>
+<p>Detection only reads. The server never runs <code>check_answers</code> for you, so it works in read-only mode and leaves every invalidation for the agent’s own check to report. One session can hold up to 256 subscriptions.</p>
+
+<h2 id="prompts">Four prompts</h2>
+<p><code>prompts/list</code> offers four prompts that teach an agent the memory verbs. Any MCP client that supports prompts can show them to the user.</p>
+<table>
+<thead><tr><th>Prompt</th><th>Arguments</th><th>What it walks through</th></tr></thead>
+<tbody>
+<tr><td><code>record-what-you-learned</code></td><td><code>topic</code>, <code>source</code>, <code>branch</code></td><td>assert with a source layer, confirm repeats, supersede corrections, derive conclusions, checkpoint</td></tr>
+<tr><td><code>check-before-you-answer</code></td><td><code>question</code> (required), <code>branch</code></td><td>saved answers first, then recall, conflicts and a query with provenance, citing eids</td></tr>
+<tr><td><code>work-on-a-branch</code></td><td><code>label</code> (required)</td><td>find or make the fork, pass <code>branch</code> on every call, preview, then merge or request a merge</td></tr>
+<tr><td><code>review-a-merge</code></td><td><code>branch</code> (required)</td><td>the preview with its review reasons and digest, pending requests, conflicts on the fork</td></tr>
+</tbody>
+</table>
+<p>Each prompt is built when it is requested, from the tools the server lists under its flags. So a prompt never tells the agent to call a tool it cannot see. This is the text of <code>check-before-you-answer</code> on a default server:</p>
+<pre><code>→ prompts/get {"name": "check-before-you-answer", "arguments": {"question": "How many times does the HTTP client retry?"}}
+
+Before you answer, check what the Tiramemsu memory holds.
+
+Question: How many times does the HTTP client retry?
+
+Answer only from statements you found, cite the statement id (eid) of each fact you use, and say so when memory holds conflicting values or nothing at all.
+
+Steps:
+1. Call `saved_answers` with {}: see whether an answer to this question is already saved; reuse one only if its status is "fresh" and it is not "pending".
+2. Call `check_answers` with {}: if a saved answer is "pending", check it first: it may turn "recheck" or "stale".
+3. Call `recall` with {"expand":5,"text":"How many times does the HTTP client retry?"}: recall the facts about the question by words and meaning, with their layers.
+4. Call `conflicts` with {"s":{"iri":"urn:tiramemsu:v:&lt;subject&gt;"}}: for each subject you rely on, look at disagreeing values and the evidence for each.
+5. Call `query` with {"language":"sparql","provenance":true,"text":"&lt;SELECT ...&gt;"}: read exactly what you need, with provenance, so every row carries its eid.
+6. Call `save_answer` with {"name":"&lt;short name&gt;","text":"&lt;the query you used&gt;"}: if the question will come back, save the answer so later sessions can tell when it goes out of date.</code></pre>
+<p>On a read-only server, <code>prompts/list</code> offers only <code>check-before-you-answer</code> and <code>review-a-merge</code>, and the prompt above loses its two writing steps, <code>check_answers</code> and <code>save_answer</code>. The same goes for merging. Without <code>--allow-merge</code>, the last step of <code>work-on-a-branch</code> reads:</p>
+<pre><code>5. Call `request_merge_back` with {"branch":"feature-login","note":"&lt;what changed and why&gt;"}: ask a reviewer to merge the fork back; this server does not merge on its own.</code></pre>
+<p>With <code>--allow-merge</code>, the same step becomes:</p>
+<pre><code>5. Call `merge_back` with {"branch":"feature-login"}: if the preview is clean and has no review reasons, apply it; otherwise the server records a request.</code></pre>
+<p>With a <code>branch</code> argument, every memory step in <code>record-what-you-learned</code> and <code>check-before-you-answer</code> passes it, so a client without the plugin’s hooks can still keep work on a fork. The plugin’s <code>memory</code> skill teaches the same steps and points to these prompts, but does not depend on them.</p>
+
+<h2 id="limits">Limits</h2>
+<ul>
+  <li><strong>You need a Rust toolchain.</strong> The plugin never downloads the server, and no release publishes binaries yet.</li>
+  <li><strong>No Windows.</strong> The hooks are POSIX <code>sh</code> over <code>git</code> and <code>jq</code>.</li>
+  <li><strong>One memory per clone.</strong> The memory lives in <code>.git</code>, so it is not committed and not shared with your team. Sharing goes through bundles or <a href="forking-and-merging.html">peer sync</a>, not the plugin.</li>
+  <li><strong>Forks expire.</strong> A branch’s fork lives 90 days by default, and nothing can extend it. An expired fork can no longer be written. It can still be merged with <code>tm merge-back --allow-expired</code> until the server deletes its file, 24 hours later. <code>memory-status</code> warns 7 days ahead.</li>
+  <li><strong>Squash merges.</strong> A squash or rebase merge on the forge leaves no ancestry. The hook asks <code>gh</code> only after the local branch is deleted, so until then it does not report the fork. <code>memory-status</code> still lists it.</li>
+  <li><strong>32 forks.</strong> That is the default limit on live forks. A new <code>fork</code> beyond it fails with <code>ForkLimit</code>.</li>
+  <li><strong>No <code>--watch-ms</code> from the plugin.</strong> The plugin passes only the flags of its options. To get other flags, such as <code>--watch-ms</code> or different budgets, register <code>tiramemsu-mcp</code> by hand with <code>claude mcp add</code>, as in <a href="mcp-memory.html">the MCP guide</a>.</li>
+  <li><strong>Notifications say “may have changed”.</strong> They come from reading, not checking. The answer’s status changes only when someone calls <code>check_answers</code>.</li>
+</ul>
+<p>The hooks read git and write only the branch map. They never open, copy, delete or discard a memory file or a fork, and every change to memory goes through the server under the flags you chose. The plugin is in <a href="https://github.com/Volland/tiramemsu/tree/main/plugins/claude-code"><code>plugins/claude-code</code></a>, and its tests in <code>tests/run.sh</code> drive these same scripts against throwaway repositories with the real server.</p>
+
+<p><a href="mcp-memory.html">Next: give your agent a memory over MCP →</a></p>
+</article>
+
+<footer><div class="wrap">
+  <span>Tiramemsu · MIT OR Apache-2.0 · <a href="https://github.com/Volland/tiramemsu">github.com/Volland/tiramemsu</a></span>
+  <span><a href="https://bsky.app/profile/tiramemsu.com" rel="me">Bluesky @tiramemsu.com</a> · <a href="https://fosstodon.org/@vpavlyshyn" rel="me">Mastodon @vpavlyshyn@fosstodon.org</a></span>
+  <span><a href="../">Home</a> · <a href="./">All articles</a></span>
+  <span><a href="../impressum.html">Impressum</a> · <a href="../datenschutz.html">Datenschutz</a> · <a href="../agb.html">AGB</a></span>
+</div></footer>
+</body>
+</html>

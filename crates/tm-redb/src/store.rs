@@ -22,8 +22,8 @@ use tm_core::{
     Result, RetKind, Role, SystemClock,
 };
 use tm_store::{
-    store::duplicate, Backend, EmbeddingRow, Pattern, ReadStore, RowIter, Scope, StmtRow, TermRow,
-    TextDoc, VolatileRow, WriteStore, WriteTxn,
+    store::duplicate, Backend, EmbeddingRow, LeaseRow, Pattern, ReadStore, RowIter, Scope, StmtRow,
+    TermRow, TextDoc, VolatileRow, WriteStore, WriteTxn,
 };
 
 use crate::keys::{at, dec, enc, prefix_end, Prefix};
@@ -31,7 +31,7 @@ use crate::rows::*;
 use crate::tables::*;
 
 /// The layout version this build writes and reads.
-pub const LAYOUT: &str = "4";
+pub const LAYOUT: &str = "5";
 
 /// The layout of files written before file identity existed. They are upgraded in
 /// place on open: `lineage` (with `self`) and the merge-back/rebase tables are
@@ -44,6 +44,9 @@ const LAYOUT_2: &str = "2";
 
 /// Layout 3 (before the peer-sync tables). Upgraded in place on open.
 const LAYOUT_3: &str = "3";
+
+/// Layout 4 (before the `lease` table). Upgraded in place on open.
+const LAYOUT_4: &str = "4";
 
 /// When commits become durable (`OpenOptions::durability` in the facade).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -134,6 +137,7 @@ fn create_tables(w: &WriteTransaction) -> Result<()> {
     w.open_table(PRED_MULTI).map_err(st)?;
     w.open_table(PRED_STATS).map_err(st)?;
     w.open_table(VOLATILE).map_err(st)?;
+    w.open_table(LEASE).map_err(st)?;
     w.open_table(EMBEDDING).map_err(st)?;
     w.open_table(LINEAGE).map_err(st)?;
     w.open_table(MERGE_MAP).map_err(st)?;
@@ -172,12 +176,13 @@ fn insert_identity(w: &WriteTransaction) -> Result<()> {
     Ok(())
 }
 
-/// Upgrades layout 1, 2 or 3 to layout 4 in one write transaction: creates any
+/// Upgrades layout 1, 2, 3 or 4 to layout 5 in one write transaction: creates any
 /// missing tables (`lineage`, `merge_map`, `merge_cursor`, `merge_source`,
 /// `merge_source_tx`, `rebase_map`, `origin`, `origin_range`, `merged_from`,
-/// `sync_peer`), writes a `self` identity if absent, advances
+/// `sync_peer`, `seal_key`, `lease`), writes a `self` identity if absent, advances
 /// `meta.format_version` to `FORMAT_VERSION`, and sets `info.layout = LAYOUT`.
 // @tg: implements:: [[openspec:memory-fork#Every file has an identity]]
+// @tg: implements:: [[openspec:storage-format#Format 10 adds the lease table]] {note: "layout 4 to 5"}
 fn upgrade_layout(db: &Database, from_layout_1: bool) -> Result<()> {
     let w = db.begin_write().map_err(st)?;
     if from_layout_1 {
@@ -194,10 +199,11 @@ fn upgrade_layout(db: &Database, from_layout_1: bool) -> Result<()> {
     w.open_table(MERGED_FROM).map_err(st)?;
     w.open_table(SYNC_PEER).map_err(st)?;
     w.open_table(SEAL_KEY).map_err(st)?;
+    w.open_table(LEASE).map_err(st)?;
     {
         let mut meta = w.open_table(META).map_err(st)?;
         let found = meta.get("format_version").map_err(st)?.map(|v| v.value());
-        if matches!(found, Some(5..=8)) {
+        if matches!(found, Some(5..=9)) {
             meta.insert("format_version", FORMAT_VERSION).map_err(st)?;
         }
     }
@@ -262,7 +268,7 @@ impl RedbStore {
         match layout.as_deref() {
             Some(LAYOUT) => {}
             Some(LAYOUT_1) => upgrade_layout(&db, true)?,
-            Some(LAYOUT_2) | Some(LAYOUT_3) => upgrade_layout(&db, false)?,
+            Some(LAYOUT_2) | Some(LAYOUT_3) | Some(LAYOUT_4) => upgrade_layout(&db, false)?,
             other => {
                 return Err(Error::FormatVersion {
                     found: other.and_then(|l| l.parse().ok()).unwrap_or(-1),
@@ -731,6 +737,43 @@ fn volatile_rows<T: ReadableTable<&'static [u8], &'static [u8; 16]>>(
     Ok(out)
 }
 
+fn lease_value(row: LeaseRow) -> [u8; 24] {
+    let mut v = [0u8; 24];
+    v[0..8].copy_from_slice(&enc(row.holder));
+    v[8..16].copy_from_slice(&enc(row.claimed_at));
+    v[16..24].copy_from_slice(&enc(row.expires_at));
+    v
+}
+
+fn lease_row(v: &[u8; 24]) -> LeaseRow {
+    LeaseRow {
+        holder: at(v, 0),
+        claimed_at: at(v, 1),
+        expires_at: at(v, 2),
+    }
+}
+
+fn lease_get<T: ReadableTable<&'static [u8], &'static [u8; 24]>>(
+    t: &T,
+    s: i64,
+    k: i64,
+) -> Result<Option<LeaseRow>> {
+    Ok(t.get(key2(s, k).as_slice())
+        .map_err(st)?
+        .map(|v| lease_row(v.value())))
+}
+
+fn lease_rows<T: ReadableTable<&'static [u8], &'static [u8; 24]>>(
+    t: &T,
+) -> Result<Vec<(i64, i64, LeaseRow)>> {
+    let mut out = Vec::new();
+    for e in t.range(..).map_err(st)? {
+        let (k, v) = e.map_err(st)?;
+        out.push((at(k.value(), 0), at(k.value(), 1), lease_row(v.value())));
+    }
+    Ok(out)
+}
+
 fn embedding_rows<T: ReadableTable<&'static [u8], &'static [u8]>>(
     t: &T,
 ) -> Result<Vec<EmbeddingRow>> {
@@ -1043,7 +1086,11 @@ impl ReadStore for RedbRead {
     }
 
     fn seal_key_row(&self, subject: i64, generation: i64) -> Result<Option<tm_core::seal::KeyRow>> {
-        seal_row_get(&self.txn.open_table(SEAL_KEY).map_err(st)?, subject, generation)
+        seal_row_get(
+            &self.txn.open_table(SEAL_KEY).map_err(st)?,
+            subject,
+            generation,
+        )
     }
 
     fn seal_keys_all(&self) -> Result<Vec<tm_core::store::SealKeyRow>> {
@@ -1065,23 +1112,29 @@ impl ReadStore for RedbRead {
     }
 
     fn seal_key_latest(&self, subject: i64) -> Result<Option<(i64, bool)>> {
-        Ok(seal_generations(&self.txn.open_table(SEAL_KEY).map_err(st)?, subject)?
-            .last()
-            .map(|(g, _, d, _)| (*g, d.is_some())))
+        Ok(
+            seal_generations(&self.txn.open_table(SEAL_KEY).map_err(st)?, subject)?
+                .last()
+                .map(|(g, _, d, _)| (*g, d.is_some())),
+        )
     }
 
     fn seal_key_live(&self, subject: i64) -> Result<Option<(i64, Option<String>)>> {
-        Ok(seal_generations(&self.txn.open_table(SEAL_KEY).map_err(st)?, subject)?
-            .into_iter()
-            .find(|(_, _, d, _)| d.is_none())
-            .map(|(g, _, _, r)| (g, r)))
+        Ok(
+            seal_generations(&self.txn.open_table(SEAL_KEY).map_err(st)?, subject)?
+                .into_iter()
+                .find(|(_, _, d, _)| d.is_none())
+                .map(|(g, _, _, r)| (g, r)),
+        )
     }
 
     fn seal_key_generations(&self, subject: i64) -> Result<Vec<(i64, i64, Option<i64>)>> {
-        Ok(seal_generations(&self.txn.open_table(SEAL_KEY).map_err(st)?, subject)?
-            .into_iter()
-            .map(|(g, c, d, _)| (g, c, d))
-            .collect())
+        Ok(
+            seal_generations(&self.txn.open_table(SEAL_KEY).map_err(st)?, subject)?
+                .into_iter()
+                .map(|(g, c, d, _)| (g, c, d))
+                .collect(),
+        )
     }
 
     fn unseal(&self, lex: &str) -> Result<tm_core::Value> {
@@ -1090,6 +1143,14 @@ impl ReadStore for RedbRead {
 
     fn origins(&self) -> Result<Vec<tm_core::sync::OriginRow>> {
         origin_rows(&self.txn.open_table(ORIGIN).map_err(st)?)
+    }
+
+    fn lease(&self, s: i64, k: i64) -> Result<Option<LeaseRow>> {
+        lease_get(&self.txn.open_table(LEASE).map_err(st)?, s, k)
+    }
+
+    fn lease_all(&self) -> Result<Vec<(i64, i64, LeaseRow)>> {
+        lease_rows(&self.txn.open_table(LEASE).map_err(st)?)
     }
 
     fn origin_ranges(&self) -> Result<Vec<tm_core::sync::OriginRange>> {
@@ -1101,7 +1162,10 @@ impl ReadStore for RedbRead {
     }
 
     fn merged_from_rows(&self, eid: i64) -> Result<Vec<(u16, i64, i64)>> {
-        Ok(self.txn.open_table(MERGED_FROM).map_err(st)?
+        Ok(self
+            .txn
+            .open_table(MERGED_FROM)
+            .map_err(st)?
             .get(eid)
             .map_err(st)?
             .map(|v| {
@@ -1591,7 +1655,11 @@ impl ReadStore for RedbWriteSession<'_> {
     }
 
     fn seal_key_row(&self, subject: i64, generation: i64) -> Result<Option<tm_core::seal::KeyRow>> {
-        seal_row_get(&self.txn.open_table(SEAL_KEY).map_err(st)?, subject, generation)
+        seal_row_get(
+            &self.txn.open_table(SEAL_KEY).map_err(st)?,
+            subject,
+            generation,
+        )
     }
 
     fn seal_keys_all(&self) -> Result<Vec<tm_core::store::SealKeyRow>> {
@@ -1613,23 +1681,29 @@ impl ReadStore for RedbWriteSession<'_> {
     }
 
     fn seal_key_latest(&self, subject: i64) -> Result<Option<(i64, bool)>> {
-        Ok(seal_generations(&self.txn.open_table(SEAL_KEY).map_err(st)?, subject)?
-            .last()
-            .map(|(g, _, d, _)| (*g, d.is_some())))
+        Ok(
+            seal_generations(&self.txn.open_table(SEAL_KEY).map_err(st)?, subject)?
+                .last()
+                .map(|(g, _, d, _)| (*g, d.is_some())),
+        )
     }
 
     fn seal_key_live(&self, subject: i64) -> Result<Option<(i64, Option<String>)>> {
-        Ok(seal_generations(&self.txn.open_table(SEAL_KEY).map_err(st)?, subject)?
-            .into_iter()
-            .find(|(_, _, d, _)| d.is_none())
-            .map(|(g, _, _, r)| (g, r)))
+        Ok(
+            seal_generations(&self.txn.open_table(SEAL_KEY).map_err(st)?, subject)?
+                .into_iter()
+                .find(|(_, _, d, _)| d.is_none())
+                .map(|(g, _, _, r)| (g, r)),
+        )
     }
 
     fn seal_key_generations(&self, subject: i64) -> Result<Vec<(i64, i64, Option<i64>)>> {
-        Ok(seal_generations(&self.txn.open_table(SEAL_KEY).map_err(st)?, subject)?
-            .into_iter()
-            .map(|(g, c, d, _)| (g, c, d))
-            .collect())
+        Ok(
+            seal_generations(&self.txn.open_table(SEAL_KEY).map_err(st)?, subject)?
+                .into_iter()
+                .map(|(g, c, d, _)| (g, c, d))
+                .collect(),
+        )
     }
 
     fn unseal(&self, lex: &str) -> Result<tm_core::Value> {
@@ -1638,6 +1712,14 @@ impl ReadStore for RedbWriteSession<'_> {
 
     fn origins(&self) -> Result<Vec<tm_core::sync::OriginRow>> {
         origin_rows(&self.txn.open_table(ORIGIN).map_err(st)?)
+    }
+
+    fn lease(&self, s: i64, k: i64) -> Result<Option<LeaseRow>> {
+        lease_get(&self.txn.open_table(LEASE).map_err(st)?, s, k)
+    }
+
+    fn lease_all(&self) -> Result<Vec<(i64, i64, LeaseRow)>> {
+        lease_rows(&self.txn.open_table(LEASE).map_err(st)?)
     }
 
     fn origin_ranges(&self) -> Result<Vec<tm_core::sync::OriginRange>> {
@@ -1649,7 +1731,10 @@ impl ReadStore for RedbWriteSession<'_> {
     }
 
     fn merged_from_rows(&self, eid: i64) -> Result<Vec<(u16, i64, i64)>> {
-        Ok(self.txn.open_table(MERGED_FROM).map_err(st)?
+        Ok(self
+            .txn
+            .open_table(MERGED_FROM)
+            .map_err(st)?
             .get(eid)
             .map_err(st)?
             .map(|v| {
@@ -1905,6 +1990,19 @@ impl WriteStore for RedbWriteSession<'_> {
         Ok(had)
     }
 
+    fn put_lease(&mut self, s: i64, k: i64, row: LeaseRow) -> Result<()> {
+        let mut t = self.txn.open_table(LEASE).map_err(st)?;
+        t.insert(key2(s, k).as_slice(), &lease_value(row))
+            .map_err(st)?;
+        Ok(())
+    }
+
+    fn delete_lease(&mut self, s: i64, k: i64) -> Result<bool> {
+        let mut t = self.txn.open_table(LEASE).map_err(st)?;
+        let had = t.remove(key2(s, k).as_slice()).map_err(st)?.is_some();
+        Ok(had)
+    }
+
     fn insert_embedding(&mut self, row: &EmbeddingRow) -> Result<()> {
         let k = key2(row.model, row.eid);
         let t = Self::get_table_mut(self.txn, &mut self.embedding, EMBEDDING)?;
@@ -1950,8 +2048,11 @@ impl WriteStore for RedbWriteSession<'_> {
         if t.get(k.as_slice()).map_err(st)?.is_some() {
             return Err(duplicate("seal_key", format!("({subject}, {generation})")));
         }
-        t.insert(k.as_slice(), seal_row_value(created_t, None, key, provider_ref).as_slice())
-            .map_err(st)?;
+        t.insert(
+            k.as_slice(),
+            seal_row_value(created_t, None, key, provider_ref).as_slice(),
+        )
+        .map_err(st)?;
         Ok(())
     }
 
@@ -1993,16 +2094,24 @@ impl WriteStore for RedbWriteSession<'_> {
 
     fn insert_origin_range(&mut self, r: &tm_core::sync::OriginRange) -> Result<()> {
         let mut t = self.txn.open_table(ORIGIN_RANGE).map_err(st)?;
-        t.insert(origin_range_key(r).as_slice(), r.origin).map_err(st)?;
+        t.insert(origin_range_key(r).as_slice(), r.origin)
+            .map_err(st)?;
         Ok(())
     }
 
-    fn insert_merged_from(&mut self, eid: i64, origin: u16, origin_t: i64, instant: i64) -> Result<()> {
+    fn insert_merged_from(
+        &mut self,
+        eid: i64,
+        origin: u16,
+        origin_t: i64,
+        instant: i64,
+    ) -> Result<()> {
         let mut t = self.txn.open_table(MERGED_FROM).map_err(st)?;
         if t.get(eid).map_err(st)?.is_some() {
             return Err(duplicate("merged_from", eid.to_string()));
         }
-        t.insert(eid, (i64::from(origin), origin_t, instant)).map_err(st)?;
+        t.insert(eid, (i64::from(origin), origin_t, instant))
+            .map_err(st)?;
         Ok(())
     }
 
@@ -2014,8 +2123,14 @@ impl WriteStore for RedbWriteSession<'_> {
     ) -> Result<()> {
         let mut t = self.txn.open_table(SYNC_PEER).map_err(st)?;
         let (r0, s0) = t.get(uuid).map_err(st)?.map_or((0, 0), |v| v.value());
-        t.insert(uuid, (r0.max(received_to_t.unwrap_or(0)), s0.max(sent_to_t.unwrap_or(0))))
-            .map_err(st)?;
+        t.insert(
+            uuid,
+            (
+                r0.max(received_to_t.unwrap_or(0)),
+                s0.max(sent_to_t.unwrap_or(0)),
+            ),
+        )
+        .map_err(st)?;
         Ok(())
     }
 
@@ -2457,11 +2572,21 @@ impl ReadStore for RedbWrite {
     }
 
     fn unseal(&self, lex: &str) -> Result<tm_core::Value> {
-        self.inner.keys().unseal(&mut tm_core::seal::ReadKeys(self), lex)
+        self.inner
+            .keys()
+            .unseal(&mut tm_core::seal::ReadKeys(self), lex)
     }
 
     fn origins(&self) -> Result<Vec<tm_core::sync::OriginRow>> {
         origin_rows(&self.table(ORIGIN)?)
+    }
+
+    fn lease(&self, s: i64, k: i64) -> Result<Option<LeaseRow>> {
+        lease_get(&self.table(LEASE)?, s, k)
+    }
+
+    fn lease_all(&self) -> Result<Vec<(i64, i64, LeaseRow)>> {
+        lease_rows(&self.table(LEASE)?)
     }
 
     fn origin_ranges(&self) -> Result<Vec<tm_core::sync::OriginRange>> {
@@ -2473,7 +2598,8 @@ impl ReadStore for RedbWrite {
     }
 
     fn merged_from_rows(&self, eid: i64) -> Result<Vec<(u16, i64, i64)>> {
-        Ok(self.table(MERGED_FROM)?
+        Ok(self
+            .table(MERGED_FROM)?
             .get(eid)
             .map_err(st)?
             .map(|v| {
@@ -2704,6 +2830,19 @@ impl WriteStore for RedbWrite {
         Ok(had)
     }
 
+    fn put_lease(&mut self, s: i64, k: i64, row: LeaseRow) -> Result<()> {
+        self.table(LEASE)?
+            .insert(key2(s, k).as_slice(), &lease_value(row))
+            .map_err(st)?;
+        Ok(())
+    }
+
+    fn delete_lease(&mut self, s: i64, k: i64) -> Result<bool> {
+        let mut t = self.table(LEASE)?;
+        let had = t.remove(key2(s, k).as_slice()).map_err(st)?.is_some();
+        Ok(had)
+    }
+
     fn insert_embedding(&mut self, row: &EmbeddingRow) -> Result<()> {
         let k = key2(row.model, row.eid);
         let mut t = self.table(EMBEDDING)?;
@@ -2749,8 +2888,11 @@ impl WriteStore for RedbWrite {
         if t.get(k.as_slice()).map_err(st)?.is_some() {
             return Err(duplicate("seal_key", format!("({subject}, {generation})")));
         }
-        t.insert(k.as_slice(), seal_row_value(created_t, None, key, provider_ref).as_slice())
-            .map_err(st)?;
+        t.insert(
+            k.as_slice(),
+            seal_row_value(created_t, None, key, provider_ref).as_slice(),
+        )
+        .map_err(st)?;
         Ok(())
     }
 
@@ -2792,16 +2934,24 @@ impl WriteStore for RedbWrite {
 
     fn insert_origin_range(&mut self, r: &tm_core::sync::OriginRange) -> Result<()> {
         let mut t = self.table(ORIGIN_RANGE)?;
-        t.insert(origin_range_key(r).as_slice(), r.origin).map_err(st)?;
+        t.insert(origin_range_key(r).as_slice(), r.origin)
+            .map_err(st)?;
         Ok(())
     }
 
-    fn insert_merged_from(&mut self, eid: i64, origin: u16, origin_t: i64, instant: i64) -> Result<()> {
+    fn insert_merged_from(
+        &mut self,
+        eid: i64,
+        origin: u16,
+        origin_t: i64,
+        instant: i64,
+    ) -> Result<()> {
         let mut t = self.table(MERGED_FROM)?;
         if t.get(eid).map_err(st)?.is_some() {
             return Err(duplicate("merged_from", eid.to_string()));
         }
-        t.insert(eid, (i64::from(origin), origin_t, instant)).map_err(st)?;
+        t.insert(eid, (i64::from(origin), origin_t, instant))
+            .map_err(st)?;
         Ok(())
     }
 
@@ -2813,8 +2963,14 @@ impl WriteStore for RedbWrite {
     ) -> Result<()> {
         let mut t = self.table(SYNC_PEER)?;
         let (r0, s0) = t.get(uuid).map_err(st)?.map_or((0, 0), |v| v.value());
-        t.insert(uuid, (r0.max(received_to_t.unwrap_or(0)), s0.max(sent_to_t.unwrap_or(0))))
-            .map_err(st)?;
+        t.insert(
+            uuid,
+            (
+                r0.max(received_to_t.unwrap_or(0)),
+                s0.max(sent_to_t.unwrap_or(0)),
+            ),
+        )
+        .map_err(st)?;
         Ok(())
     }
 
@@ -3223,7 +3379,9 @@ fn origin_row(n: u16, v: &[u8]) -> Result<tm_core::sync::OriginRow> {
     })
 }
 
-fn origin_rows(t: &impl ReadableTable<u16, &'static [u8]>) -> Result<Vec<tm_core::sync::OriginRow>> {
+fn origin_rows(
+    t: &impl ReadableTable<u16, &'static [u8]>,
+) -> Result<Vec<tm_core::sync::OriginRow>> {
     let mut out = Vec::new();
     for e in t.iter().map_err(st)? {
         let (k, v) = e.map_err(st)?;
@@ -3275,7 +3433,9 @@ fn merged_from_all_rows(
     Ok(out)
 }
 
-fn sync_peer_rows(t: &impl ReadableTable<&'static str, (i64, i64)>) -> Result<Vec<(String, i64, i64)>> {
+fn sync_peer_rows(
+    t: &impl ReadableTable<&'static str, (i64, i64)>,
+) -> Result<Vec<(String, i64, i64)>> {
     let mut out = Vec::new();
     for e in t.iter().map_err(st)? {
         let (k, v) = e.map_err(st)?;
@@ -3294,10 +3454,19 @@ struct SealRow {
     provider_ref: Option<String>,
 }
 
-fn seal_row_value(created_t: i64, destroyed_t: Option<i64>, key: Option<&[u8]>, provider_ref: Option<&str>) -> Vec<u8> {
+fn seal_row_value(
+    created_t: i64,
+    destroyed_t: Option<i64>,
+    key: Option<&[u8]>,
+    provider_ref: Option<&str>,
+) -> Vec<u8> {
     let key = key.unwrap_or(&[]);
     let mut v = Vec::with_capacity(19 + key.len());
-    v.push(u8::from(destroyed_t.is_some()) | (u8::from(!key.is_empty()) << 1) | (u8::from(provider_ref.is_some()) << 2));
+    v.push(
+        u8::from(destroyed_t.is_some())
+            | (u8::from(!key.is_empty()) << 1)
+            | (u8::from(provider_ref.is_some()) << 2),
+    );
     v.extend_from_slice(&created_t.to_be_bytes());
     v.extend_from_slice(&destroyed_t.unwrap_or(0).to_be_bytes());
     v.extend_from_slice(&(key.len() as u16).to_be_bytes());

@@ -82,11 +82,19 @@
   </div>
   <h3 class="group">For agents and operations</h3>
   <div class="grid four">
-    <div class="card"><span class="tag">Agents</span><h3>An MCP server</h3><p><code>tiramemsu-mcp</code> gives Claude Code, Claude Desktop or any MCP client typed memory tools, from <code>assert</code> to <code>recall</code>, with a read-only mode.</p></div>
+    <div class="card"><span class="tag">Agents</span><h3>An MCP server</h3><p><code>tiramemsu-mcp</code> gives Claude Code, Claude Desktop or any MCP client typed memory tools, from <code>assert</code> to <code>recall</code>, with a read-only mode. Saved answers are resources a client can subscribe to, and four prompts teach the tools. <a href="articles/mcp-memory.html">Set it up</a>.</p></div>
     <div class="card"><span class="tag">Shell</span><h3>The <code>tm</code> command</h3><p>Create, inspect, query (table, JSON, CSV, N-Triples, any time view), import and export RDF, convert between engines, compact and benchmark.</p></div>
     <div class="card"><span class="tag">Budgets</span><h3>Deadlines and cancellation</h3><p>Bound any call by time, rows, bytes or the wait for a reader. Over a limit is a typed error, never a silent prefix.</p></div>
     <div class="card"><span class="tag">Bulk and portable</span><h3>Large loads, fact bundles</h3><p>Import sessions commit in chunks. Export a fact with its layers and evidence, and import it into another memory idempotently.</p></div>
   </div>
+  <h3 class="group">Plug into your agent <span class="tag">new in 0.16</span></h3>
+  <div class="grid">
+    <div class="card"><span class="tag">LangGraph</span><h3>A store and a checkpointer</h3><p><code>tiramemsu-langgraph</code>: a <code>BaseStore</code> with hybrid search and a checkpointer that passes LangGraph’s conformance suite. Deletes are retractions, and <code>store_view</code> reads memory as of any checkpoint. <a href="articles/langgraph-memory.html">Read the article</a>.</p></div>
+    <div class="card"><span class="tag">CrewAI · LlamaIndex</span><h3>Framework memory that never forgets</h3><p><code>tiramemsu-memory</code>: CrewAI storage, a LlamaIndex chat store and a memory block. Forget becomes a retraction with a reason, and every hit carries its evidence. <a href="articles/framework-memory.html">Read the article</a>.</p></div>
+    <div class="card"><span class="tag">Ingest</span><h3>Conversations to checked writes</h3><p><code>tiramemsu-ingest</code>: your model proposes facts, rules check the vocabulary, the quote and the time, and nothing is written until you apply the plan, into the memory or a fork. <a href="articles/ingest-memory.html">Read the article</a>.</p></div>
+    <div class="card"><span class="tag">Claude Code</span><h3>Memory that follows git branches</h3><p>A plugin keeps one memory per repository, gives each feature branch its own fork and offers the merge-back when the branch is merged. <a href="articles/claude-code-plugin.html">Read the article</a>.</p></div>
+  </div>
+
   <h3 class="group">Run anywhere</h3>
   <div class="grid four">
     <div class="card"><span class="tag">Engines</span><h3>SQLite or redb</h3><p>Choose when you create a file; opening detects it. Both hold the same ids, clocks and history, and <code>tm convert</code> replays one into the other. <a href="articles/two-engines.html">Which to pick</a>.</p></div>

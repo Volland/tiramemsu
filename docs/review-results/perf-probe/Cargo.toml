@@ -1,0 +1,16 @@
+[package]
+name = "perf-probe"
+version = "0.0.0"
+edition = "2021"
+
+[dependencies]
+tiramemsu = { path = "../../../crates/tiramemsu", features = ["sparql", "cypher", "redb"] }
+tm-bench = { path = "../../../crates/tm-bench" }
+tm-store = { path = "../../../crates/tm-store" }
+tm-redb = { path = "../../../crates/tm-redb" }
+rusqlite = { version = "0.40", features = ["bundled"] }
+
+[profile.release]
+debug = 1
+
+[workspace]

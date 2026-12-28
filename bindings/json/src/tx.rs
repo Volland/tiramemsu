@@ -3,12 +3,15 @@
 use serde_json::{json, Value as J};
 use std::collections::HashMap;
 use tiramemsu::{
-    AssertOpts, Asserted, BulkImport, Bundle, BundleFormat, Db, Eid, Error, ImportProgress,
-    ObjectId, OnExisting, Patch, PatchField, QueryBudget, Tx, TxCypher, TxOptions, TxReport, Valid,
+    AssertOpts, Asserted, BulkImport, Bundle, BundleFormat, Db, Eid, Error, ImportProgress, Lease,
+    LeaseClaim, ObjectId, OnExisting, Patch, PatchField, QueryBudget, Tx, TxCypher, TxOptions,
+    TxReport, Valid,
 };
 
 use crate::read::{report_json, run};
-use crate::value::{eid_from_json, into_core, params_from_json, time_from_json, value_from_json};
+use crate::value::{
+    eid_from_json, into_core, params_from_json, time_from_json, value_from_json, value_to_json,
+};
 use crate::{arg, tx_options, BindError, Res};
 
 /// `{"ops": [...], "options": {...}}` as one transaction; returns the report with
@@ -165,9 +168,7 @@ fn resolve(j: &J, refs: &Refs) -> Res<tiramemsu::Value> {
 /// The object of a statement as a value, not yet interned: a sensitive predicate seals
 /// it under its subject's key instead of storing the plaintext in the dictionary.
 fn object(op: &J, refs: &Refs) -> Res<tiramemsu::Value> {
-    let j = op
-        .get("o")
-        .ok_or_else(|| arg("`o` is required"))?;
+    let j = op.get("o").ok_or_else(|| arg("`o` is required"))?;
     resolve(j, refs)
 }
 
@@ -176,6 +177,100 @@ fn term(tx: &mut Tx<'_>, op: &J, key: &str, refs: &Refs) -> Res<ObjectId> {
         .get(key)
         .ok_or_else(|| arg(format!("`{key}` is required")))?;
     Ok(tx.encode(resolve(j, refs)?)?)
+}
+
+/// A required term argument as a value, not yet interned: the volatile and lease
+/// operations apply their own subject and key rules.
+fn value_arg(op: &J, key: &str, refs: &Refs) -> Res<tiramemsu::Value> {
+    resolve(
+        op.get(key)
+            .ok_or_else(|| arg(format!("`{key}` is required")))?,
+        refs,
+    )
+}
+
+/// A required caller instant: the bridge reads no clock.
+fn instant_arg(op: &J, key: &str) -> Res<i64> {
+    time_from_json(op.get(key).unwrap_or(&J::Null))?.ok_or_else(|| {
+        arg(format!(
+            "`{key}` is required: epoch milliseconds or an RFC 3339 time"
+        ))
+    })
+}
+
+/// A lease as `{"holder", "claimedAt", "expiresAt"}`.
+pub(crate) fn lease_json(
+    decode: &mut dyn FnMut(ObjectId) -> Result<tiramemsu::Value, Error>,
+    l: &Lease,
+) -> Res<J> {
+    Ok(json!({
+        "holder": value_to_json(&decode(l.holder)?),
+        "claimedAt": l.claimed_at,
+        "expiresAt": l.expires_at,
+    }))
+}
+
+/// The volatile and lease ops of an op list.
+// @tg: implements:: [[openspec:volatile-state#Volatile values and leases are bridge operations]]
+fn volatile_op(tx: &mut Tx<'_>, name: &str, op: &J, refs: &Refs) -> Res<J> {
+    Ok(match name {
+        "setVolatile" => {
+            let (s, key, value) = (
+                value_arg(op, "s", refs)?,
+                value_arg(op, "key", refs)?,
+                value_arg(op, "value", refs)?,
+            );
+            tx.set_volatile(s, key, value)?;
+            J::Null
+        }
+        "clearVolatile" => {
+            let (s, key) = (value_arg(op, "s", refs)?, value_arg(op, "key", refs)?);
+            tx.clear_volatile(s, key)?;
+            J::Null
+        }
+        "claimLease" => claim_lease(tx, op, refs)?,
+        "releaseLease" => {
+            let (s, key, holder) = (
+                value_arg(op, "s", refs)?,
+                value_arg(op, "key", refs)?,
+                value_arg(op, "holder", refs)?,
+            );
+            json!({ "released": tx.release_lease(s, key, holder)? })
+        }
+        "pruneLeases" => json!({ "pruned": tx.prune_leases(instant_arg(op, "at")?)? }),
+        _ => unreachable!("dispatched by apply"),
+    })
+}
+
+/// `claimLease`: `{"granted", "lease"}`; with `require: true` a held claim aborts the
+/// transaction with `LeaseHeld`.
+// @tg: implements:: [[openspec:volatile-state#A required claim aborts its transaction]]
+fn claim_lease(tx: &mut Tx<'_>, op: &J, refs: &Refs) -> Res<J> {
+    let (s, key, holder) = (
+        value_arg(op, "s", refs)?,
+        value_arg(op, "key", refs)?,
+        value_arg(op, "holder", refs)?,
+    );
+    let (at, until) = (instant_arg(op, "at")?, instant_arg(op, "until")?);
+    let require = match op.get("require") {
+        None | Some(J::Null) => false,
+        Some(J::Bool(b)) => *b,
+        Some(_) => return Err(arg("`require` must be a boolean")),
+    };
+    let (granted, lease) = match tx.claim_lease(s, key, holder, at, until)? {
+        LeaseClaim::Granted(l) => (true, l),
+        LeaseClaim::Held(l) => (false, l),
+    };
+    if !granted && require {
+        return Err(Error::LeaseHeld {
+            holder: tx.decode(lease.holder)?,
+            claimed_at: lease.claimed_at,
+            expires_at: lease.expires_at,
+        }
+        .into());
+    }
+    let lease = lease_json(&mut |id| tx.decode(id), &lease)?;
+    Ok(json!({ "granted": granted, "lease": lease }))
 }
 
 /// The `model` of an embedding op: an IRI term, or a plain string read as an IRI.
@@ -328,13 +423,17 @@ fn apply(tx: &mut Tx<'_>, ops: &[J]) -> Res<(Vec<J>, HashMap<String, Eid>)> {
             "eraseSubject" => {
                 // destroys the subject's sealing key: its sealed values read as `sys:Erased`
                 let subject = resolve(
-                    op.get("subject").ok_or_else(|| arg("`subject` is required"))?,
+                    op.get("subject")
+                        .ok_or_else(|| arg("`subject` is required"))?,
                     &refs,
                 )?;
                 match tx.lookup(&subject)? {
                     Some(id) => json!(tx.erase_subject(id)?),
                     None => json!(false),
                 }
+            }
+            "setVolatile" | "clearVolatile" | "claimLease" | "releaseLease" | "pruneLeases" => {
+                volatile_op(tx, name, op, &refs)?
             }
             "retract" => json!(tx.retract(eid(op, "eid", &refs)?)?),
             "retractMatching" => {

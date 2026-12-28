@@ -213,6 +213,8 @@ The first design gave an agent a `fork` tool and no way to read or write the for
 
 Rejected: a session-wide current branch (two identical calls would write to different memories) and one server per branch (an agent cannot start servers).
 
+The Claude Code plugin is the client that picks the label: its hook adds `branch` to each call from the checked-out git branch, so the choice stays per call ([[plugins#Routing By Hook Per Call From The Git Branch]]).
+
 ## A Fork Can Start From A Checkpoint
 
 D82 (accepted): `fork` with `at` clones the present and reverts the clone to the checkpoint in its first transaction, the fork's base `base_t`. Merge-back and rebase read the fork's work from the base, so the rewind is never merged.

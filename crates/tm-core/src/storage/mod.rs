@@ -17,8 +17,9 @@ use crate::exec::{Executor, Host, HostOptions, SqlValue};
 /// adds the append-only `embedding` table of vector recall ([`DDL_EMBEDDING`]); format 6
 /// adds the `lineage` table with the file's UUID ([`DDL_LINEAGE`]); format 7 adds
 /// `merge_map`, `merge_cursor`, `merge_source` and `rebase_map` ([`DDL_MERGE_BACK`]);
-/// format 8 adds the `seal_key` table of crypto-shredding ([`DDL_SEAL`]).
-pub const FORMAT_VERSION: i64 = 9;
+/// format 8 adds the `seal_key` table of crypto-shredding ([`DDL_SEAL`]); format 9
+/// the peer-sync tables ([`DDL_SYNC`]); format 10 the `lease` table ([`DDL_LEASE`]).
+pub const FORMAT_VERSION: i64 = 10;
 
 /// The format-1 DDL: tables, indexes, the `event` view and the invariant triggers.
 // @lat: [[storage#Schema]]
@@ -32,7 +33,8 @@ pub const DDL_SAVED_ANSWERS: &str = include_str!("ddl_saved_answers.sql");
 pub const DDL_DATE_GUARDS: &str = include_str!("ddl_date_guards.sql");
 
 /// The guard `erase_subject` lifts for its own transaction and puts back.
-pub const EMBEDDING_NO_DELETE: &str = "CREATE TRIGGER embedding_no_delete BEFORE DELETE ON embedding \
+pub const EMBEDDING_NO_DELETE: &str =
+    "CREATE TRIGGER embedding_no_delete BEFORE DELETE ON embedding \
 BEGIN SELECT RAISE(ABORT, 'tiramemsu: embeddings are never deleted'); END";
 
 /// The format-5 DDL: the `embedding` table and its never-forget triggers.
@@ -54,6 +56,10 @@ pub const DDL_SEAL: &str = include_str!("ddl_seal.sql");
 /// The format-9 DDL: the origin registry, inherited ranges, `merged_from` and `sync_peer`.
 // @lat: [[branching#Two Merge Modes]]
 pub const DDL_SYNC: &str = include_str!("ddl_sync.sql");
+
+/// The format-10 DDL: the `lease` table of expiring claims.
+// @lat: [[storage#Leases]]
+pub const DDL_LEASE: &str = include_str!("ddl_lease.sql");
 
 /// Names reserved by format 1 for later milestones (never created by format 1).
 /// `seal_key` is created by format 8.

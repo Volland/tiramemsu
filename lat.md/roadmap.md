@@ -33,7 +33,7 @@ The releases after 0.4.0 are proposed in `docs/feature-roadmap.md` (see [[projec
 
 Eleven OpenSpec proposals (2026-10-10) cover the releases after 0.4.0 in `docs/feature-roadmap.md`. Vector and hybrid recall are implemented and archived (`openspec/changes/archive/2026-10-11-*`); libSQL is deferred (2026-10-11); the rest are open.
 
-Six more (2026-10-27) add the redb backend and its native runner ([[backends]]). Four more (2026-10-28) add Datalog ([[datalog]]). Four more (2026-10-31) add ELPI on lean-elpi 0.4 ([[elpi#Prerequisite And Four Changes]]): all four are built, archived and released in 0.12.0.
+Six more (2026-10-27) add the redb backend and its native runner ([[backends]]). Four more (2026-10-28) add Datalog ([[datalog]]). Four more (2026-10-31) add ELPI on lean-elpi 0.4 ([[elpi#Prerequisite And Four Changes]]): all four are built, archived and released in 0.12.0. Seven more (2026-12-26) plan 0.16: framework adapters, MCP prompts and resources, ingestion and quickstarts; `add-mcp-prompts-resources` ([[mcp-surfaces]]), `add-claude-code-plugin` ([[plugins]]), `add-vercel-ai-memory-provider` ([[ai-sdk]]), `add-langgraph-store` ([[langgraph]]) `add-python-framework-memory` ([[integrations]]), `add-ingest-companion` ([[ingest]]) and `add-quickstart-templates` ([[templates]]) are archived and released in 0.16.0 (2026-12-27).
 
 | Release | Change | Delivers |
 |---|---|---|
@@ -67,6 +67,14 @@ Six more (2026-10-27) add the redb backend and its native runner ([[backends]]).
 | — | `add-elpi-programs` (archived) | `tm-elpi-store`: program nodes with includes, delta-seeded enforcement at commit ([[elpi#Two Constraint Entry Points]]) |
 | — | `add-elpi-materialization` (archived) | Program-stated support through the shared materialize path, reconciliation ([[elpi#Reconciled Materialization]]) |
 | — | `add-elpi-query-calls` (archived) | ELPI goals from SPARQL `SERVICE` and Cypher `CALL` ([[elpi#Own Calls]]) |
+| 0.15 | `add-volatile-surfaces` (archived) | Volatile values and leases on the bridge, Node, Python, MCP and `tm` ([[volatile-surfaces]]) |
+| 0.16 | `add-mcp-prompts-resources` | MCP prompts, and saved answers as resources with a `pending` flag (0.16.0) |
+| 0.16 | `add-claude-code-plugin` | A Claude Code plugin: one memory per repository, a fork per git branch (0.16.0) |
+| 0.16 | `add-vercel-ai-memory-provider` | `@tiramemsu/ai-sdk`: memory tools for the Vercel AI SDK, with opt-in middleware (0.16.0) |
+| 0.16 | `add-langgraph-store` | `tiramemsu-langgraph`: a LangGraph `BaseStore` and checkpointer (0.16.0) |
+| 0.16 | `add-python-framework-memory` | `tiramemsu-memory` with CrewAI and LlamaIndex extras (0.16.0) |
+| 0.16 | `add-ingest-companion` | `tiramemsu-ingest`: extraction plans, dry run by default, `StalePlan` on apply (0.16.0) |
+| 0.16 | `add-quickstart-templates` | Four quick-start templates in `quickstarts/` and four hero demos with recordings, tested in CI (0.16.0) |
 
 ```plantuml
 @startuml milestones

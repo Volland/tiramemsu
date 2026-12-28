@@ -1,0 +1,55 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tiramemsu-langgraph"
+version = "0.16.0"
+description = "LangGraph store and checkpointer on tiramemsu: every earlier value stays readable, deletes are retractions, search is hybrid recall with evidence."
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+requires-python = ">=3.10"
+authors = [{ name = "Volodymyr Pavlyshyn", email = "pavlyshyn@tiramemsu.com" }]
+keywords = ["langgraph", "memory", "agents", "bitemporal", "knowledge-graph", "checkpointer"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Topic :: Database",
+  "Typing :: Typed",
+]
+dependencies = [
+  "tiramemsu>=0.16.0,<0.17",
+  "langgraph-checkpoint>=4,<5",
+]
+
+[project.optional-dependencies]
+# `langgraph` is needed for thread forks (it reads the running graph's thread id).
+forks = ["langgraph>=1,<2"]
+test = [
+  "langgraph>=1,<2",
+  "langgraph-checkpoint-conformance>=0.0.3",
+  "langgraph-checkpoint-sqlite>=3",
+  "pytest>=8",
+  "pytest-asyncio>=0.24",
+  "mypy>=1.10",
+]
+
+[project.urls]
+Homepage = "https://github.com/Volland/tiramemsu"
+Source = "https://github.com/Volland/tiramemsu/tree/main/integrations/langgraph"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tiramemsu_langgraph"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/tiramemsu_langgraph", "tests", "README.md", "pyproject.toml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.mypy]
+strict = true
+files = ["src"]

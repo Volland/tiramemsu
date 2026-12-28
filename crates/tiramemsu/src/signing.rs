@@ -85,7 +85,9 @@ fn canonical(j: &J, out: &mut String) -> Result<()> {
             }
             out.push_str(&n.to_string());
         }
-        J::String(s) => out.push_str(&serde_json::to_string(s).map_err(|e| invalid(e.to_string()))?),
+        J::String(s) => {
+            out.push_str(&serde_json::to_string(s).map_err(|e| invalid(e.to_string()))?)
+        }
         J::Array(a) => {
             out.push('[');
             for (i, x) in a.iter().enumerate() {
@@ -173,7 +175,10 @@ impl SignedBundle {
     pub fn check(&self, policy: &TrustPolicy) -> Result<String> {
         let id = self.verify()?;
         if !policy.trusted.is_empty()
-            && !policy.trusted.iter().any(|k| k.to_bytes() == self.public_key)
+            && !policy
+                .trusted
+                .iter()
+                .any(|k| k.to_bytes() == self.public_key)
         {
             return Err(Error::UntrustedSigner { key_id: id });
         }
@@ -204,9 +209,13 @@ impl SignedBundle {
     /// the hash-free hex of the public key; the bundle's own errors otherwise.
     pub fn from_json(j: &J) -> Result<SignedBundle> {
         if j.get("format").and_then(J::as_str) != Some(SIGNED_BUNDLE_FORMAT) {
-            return Err(invalid(format!("the format must be {SIGNED_BUNDLE_FORMAT}")));
+            return Err(invalid(format!(
+                "the format must be {SIGNED_BUNDLE_FORMAT}"
+            )));
         }
-        let sig = j.get("signature").ok_or_else(|| invalid("`signature` is missing"))?;
+        let sig = j
+            .get("signature")
+            .ok_or_else(|| invalid("`signature` is missing"))?;
         if sig.get("alg").and_then(J::as_str) != Some(ALG) {
             return Err(invalid("only Ed25519 is supported"));
         }
@@ -215,7 +224,9 @@ impl SignedBundle {
                 .get(name)
                 .and_then(J::as_str)
                 .ok_or_else(|| invalid(format!("`{name}` is missing")))?;
-            let b = B64.decode(s).map_err(|_| invalid(format!("`{name}` is not base64url")))?;
+            let b = B64
+                .decode(s)
+                .map_err(|_| invalid(format!("`{name}` is not base64url")))?;
             if b.len() != len {
                 return Err(invalid(format!("`{name}` must be {len} bytes")));
             }
@@ -230,7 +241,10 @@ impl SignedBundle {
         if sig.get("keyId").and_then(J::as_str) != Some(&key_id(&public_key)) {
             return Err(invalid("`keyId` does not belong to `publicKey`"));
         }
-        let bundle = Bundle::from_json(j.get("bundle").ok_or_else(|| invalid("`bundle` is missing"))?)?;
+        let bundle = Bundle::from_json(
+            j.get("bundle")
+                .ok_or_else(|| invalid("`bundle` is missing"))?,
+        )?;
         Ok(SignedBundle {
             bundle,
             public_key,

@@ -65,6 +65,8 @@ class Tx {
   meta(p, o)
   set_volatile(s, key, value)
   clear_volatile(s, key)
+  claim_lease(s, key, holder, at, until) : LeaseClaim
+  release_lease(s, key, holder) : bool
   new_bnode() : BNodeId
 }
 class TxOptions {

@@ -18,8 +18,8 @@ use tm_core::{
 };
 
 use crate::store::{
-    duplicate, Backend, EmbeddingRow, Pattern, ReadStore, RowIter, Scope, StmtRow, TermRow,
-    TextDoc, VolatileRow, WriteStore, WriteTxn,
+    duplicate, Backend, EmbeddingRow, LeaseRow, Pattern, ReadStore, RowIter, Scope, StmtRow,
+    TermRow, TextDoc, VolatileRow, WriteStore, WriteTxn,
 };
 
 type Key4 = (i64, i64, i64, i64);
@@ -101,6 +101,7 @@ struct State {
     log_ret: BTreeSet<(i64, i64)>,
     pred_multi: BTreeSet<i64>,
     volatile: BTreeMap<(i64, i64), VolatileRow>,
+    leases: BTreeMap<(i64, i64), LeaseRow>,
     embeddings: BTreeMap<(i64, i64), EmbeddingRow>,
     lineage: BTreeMap<&'static str, LineageRow>,
     merge_map: BTreeMap<(String, MapKind, i64), i64>,
@@ -225,6 +226,19 @@ macro_rules! read_impl {
 
             fn volatile(&self, s: i64, key: i64) -> Result<Option<VolatileRow>> {
                 Ok(self.$state().volatile.get(&(s, key)).copied())
+            }
+
+            fn lease(&self, s: i64, key: i64) -> Result<Option<LeaseRow>> {
+                Ok(self.$state().leases.get(&(s, key)).copied())
+            }
+
+            fn lease_all(&self) -> Result<Vec<(i64, i64, LeaseRow)>> {
+                Ok(self
+                    .$state()
+                    .leases
+                    .iter()
+                    .map(|((s, k), l)| (*s, *k, *l))
+                    .collect())
             }
 
             fn volatile_all(&self) -> Result<Vec<(i64, i64, VolatileRow)>> {
@@ -654,6 +668,15 @@ impl WriteStore for MemWriter {
         Ok(self.state.volatile.remove(&(s, key)).is_some())
     }
 
+    fn put_lease(&mut self, s: i64, key: i64, row: LeaseRow) -> Result<()> {
+        self.state.leases.insert((s, key), row);
+        Ok(())
+    }
+
+    fn delete_lease(&mut self, s: i64, key: i64) -> Result<bool> {
+        Ok(self.state.leases.remove(&(s, key)).is_some())
+    }
+
     fn insert_embedding(&mut self, row: &EmbeddingRow) -> Result<()> {
         let k = (row.model, row.eid);
         if self.state.embeddings.contains_key(&k) {
@@ -690,7 +713,12 @@ impl WriteStore for MemWriter {
         }
         self.state.seal_keys.insert(
             (subject, generation),
-            (created_t, None, key.map(<[u8]>::to_vec), provider_ref.map(str::to_string)),
+            (
+                created_t,
+                None,
+                key.map(<[u8]>::to_vec),
+                provider_ref.map(str::to_string),
+            ),
         );
         Ok(())
     }
@@ -720,20 +748,33 @@ impl WriteStore for MemWriter {
     }
 
     fn insert_origin(&mut self, row: &tm_core::sync::OriginRow) -> Result<()> {
-        self.state.origins.entry(row.n).or_insert_with(|| row.clone());
+        self.state
+            .origins
+            .entry(row.n)
+            .or_insert_with(|| row.clone());
         Ok(())
     }
 
     fn insert_origin_range(&mut self, r: &tm_core::sync::OriginRange) -> Result<()> {
-        self.state.origin_ranges.insert((r.kind as u8, r.hi, r.origin));
+        self.state
+            .origin_ranges
+            .insert((r.kind as u8, r.hi, r.origin));
         Ok(())
     }
 
-    fn insert_merged_from(&mut self, eid: i64, origin: u16, origin_t: i64, instant: i64) -> Result<()> {
+    fn insert_merged_from(
+        &mut self,
+        eid: i64,
+        origin: u16,
+        origin_t: i64,
+        instant: i64,
+    ) -> Result<()> {
         if self.state.merged_from.contains_key(&eid) {
             return Err(duplicate("merged_from", eid.to_string()));
         }
-        self.state.merged_from.insert(eid, (origin, origin_t, instant));
+        self.state
+            .merged_from
+            .insert(eid, (origin, origin_t, instant));
         Ok(())
     }
 
@@ -743,7 +784,11 @@ impl WriteStore for MemWriter {
         received_to_t: Option<i64>,
         sent_to_t: Option<i64>,
     ) -> Result<()> {
-        let e = self.state.sync_peers.entry(uuid.to_string()).or_insert((0, 0));
+        let e = self
+            .state
+            .sync_peers
+            .entry(uuid.to_string())
+            .or_insert((0, 0));
         e.0 = e.0.max(received_to_t.unwrap_or(0));
         e.1 = e.1.max(sent_to_t.unwrap_or(0));
         Ok(())

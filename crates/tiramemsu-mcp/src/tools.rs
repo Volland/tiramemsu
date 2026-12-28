@@ -925,6 +925,85 @@ what would be written and writes nothing.",
             ("dryRun", Schema::Flag("Report what would be written and write nothing."), false),
         ],
     },
+    Tool {
+        name: "set_volatile",
+        title: "Set a volatile value",
+        description: "Upsert the volatile value of (s, key): high-churn state such as lastSeen or a counter. \
+A volatile value is not a statement: it has no id, no history and no layers, and only the present (now) \
+view sees it, as a property of s. Use a fact (assert) for anything you may ever ask why or as of when about.",
+        writes: true,
+        idempotent: true,
+        args: &[
+            ("s", Schema::Term, true),
+            ("key", Schema::Term, true),
+            ("value", Schema::Term, true),
+        ],
+    },
+    Tool {
+        name: "clear_volatile",
+        title: "Clear a volatile value",
+        description: "Remove the volatile value of (s, key). Nothing is kept: volatile values have no history.",
+        writes: true,
+        idempotent: true,
+        args: &[("s", Schema::Term, true), ("key", Schema::Term, true)],
+    },
+    Tool {
+        name: "claim_lease",
+        title: "Claim a lease",
+        description: "Claim the exclusive lease on (s, key) for holder, e.g. a task or a mailbox entry, until \
+it expires. Granted when nobody holds it, when holder already holds it (a renewal) or when the current \
+lease has expired; otherwise granted is false, the result names the live holder and nothing is written. \
+Give until or ttlMs. at is the claim instant; omitted, the server's clock is used and reported back. The \
+server cuts a lease longer than its maximum (capped: true). With require, a held claim is an error \
+(LeaseHeld) instead of granted: false.",
+        writes: true,
+        idempotent: false,
+        args: &[
+            ("s", Schema::Term, true),
+            ("key", Schema::Term, true),
+            ("holder", Schema::Term, true),
+            ("at", Schema::Time, false),
+            ("until", Schema::Time, false),
+            ("ttlMs", Schema::Count("Lease length in milliseconds from at, instead of until."), false),
+            ("require", Schema::Flag("Fail with LeaseHeld when another holder's lease is live."), false),
+        ],
+    },
+    Tool {
+        name: "release_lease",
+        title: "Release a lease",
+        description: "Release holder's own lease on (s, key), live or expired. released is false when there is \
+no lease or another holder has it; a lease of someone else is never removed.",
+        writes: true,
+        idempotent: true,
+        args: &[
+            ("s", Schema::Term, true),
+            ("key", Schema::Term, true),
+            ("holder", Schema::Term, true),
+        ],
+    },
+    Tool {
+        name: "prune_leases",
+        title: "Prune expired leases",
+        description: "Delete every lease not live at at (default: the server's clock, reported back). Live \
+leases stay. Returns how many were pruned.",
+        writes: true,
+        idempotent: true,
+        args: &[("at", Schema::Time, false)],
+    },
+    Tool {
+        name: "leases",
+        title: "List live leases",
+        description: "The leases live at at (default: the server's clock, reported back), each with its \
+subject, key, holder, claim instant and expiry (epoch milliseconds). Give s and key to read one lease, or \
+either to filter. Leases have no history: only the present is shown.",
+        writes: false,
+        idempotent: true,
+        args: &[
+            ("at", Schema::Time, false),
+            ("s", Schema::Term, false),
+            ("key", Schema::Term, false),
+        ],
+    },
 ];
 
 #[cfg(feature = "elpi")]
@@ -956,6 +1035,124 @@ const ACCESS: &str =
     "How stored atoms are read: auto (default), probe (index lookups) or load (scan once).";
 #[cfg(feature = "datalog")]
 const PARALLEL: &str = "Deltas larger than this run in parallel (default 4096; 0: never).";
+
+/// A caller instant, or the server's clock when it is omitted: the core never reads a
+/// clock to judge a lease, this adapter supplies one for agents that have none.
+fn instant_or_now(j: Option<J>) -> Result<i64, ToolError> {
+    match j {
+        None => Ok(crate::branches::now_ms()),
+        Some(j) => {
+            tiramemsu_json::time_from_json(&j)?.ok_or_else(|| ToolError::arg("a time is required"))
+        }
+    }
+}
+
+/// The volatile and lease tools.
+fn volatile(
+    config: &Config,
+    name: &str,
+    get: &dyn Fn(&str) -> Option<J>,
+    read: impl Fn(&str, Map<String, J>) -> Result<(J, J), ToolError>,
+    transact: impl Fn(J) -> Result<J, ToolError>,
+) -> Result<J, ToolError> {
+    let term = |k: &str| get(k).unwrap_or(J::Null);
+    match name {
+        "set_volatile" => {
+            let r = transact(
+                json!([{ "op": "setVolatile", "s": term("s"), "key": term("key"),
+                                      "value": term("value") }]),
+            )?;
+            Ok(json!({ "t": r["t"] }))
+        }
+        "clear_volatile" => {
+            let r =
+                transact(json!([{ "op": "clearVolatile", "s": term("s"), "key": term("key") }]))?;
+            Ok(json!({ "t": r["t"] }))
+        }
+        "claim_lease" => {
+            let at = instant_or_now(get("at"))?;
+            let until = match (get("until"), get("ttlMs")) {
+                (Some(u), None) => instant_or_now(Some(u))?,
+                (None, Some(ttl)) => {
+                    let ttl = ttl
+                        .as_u64()
+                        .ok_or_else(|| ToolError::arg("`ttlMs` must be a non-negative integer"))?;
+                    at.saturating_add(i64::try_from(ttl).unwrap_or(i64::MAX))
+                }
+                (Some(_), Some(_)) => {
+                    return Err(ToolError::arg("give `until` or `ttlMs`, not both"))
+                }
+                (None, None) => return Err(ToolError::arg("`until` or `ttlMs` is required")),
+            };
+            let max = at.saturating_add(i64::try_from(config.max_lease_ttl_ms).unwrap_or(i64::MAX));
+            let capped = until > max;
+            // always a required claim: a held one aborts its transaction, so an agent
+            // polling a busy lease leaves no transaction or term behind
+            let op = json!({ "op": "claimLease", "s": term("s"), "key": term("key"),
+                             "holder": term("holder"), "at": at, "until": until.min(max),
+                             "require": true });
+            match transact(json!([op])) {
+                Ok(r) => {
+                    let c = &r["results"][0];
+                    Ok(
+                        json!({ "granted": c["granted"], "lease": c["lease"], "at": at,
+                               "capped": capped, "t": r["t"] }),
+                    )
+                }
+                Err(e) if e.code == "LeaseHeld" && get("require") != Some(J::Bool(true)) => {
+                    let d = &e.details;
+                    Ok(
+                        json!({ "granted": false, "at": at, "capped": capped, "lease": {
+                        "holder": d.get("holder"), "claimedAt": d.get("claimedAt"),
+                        "expiresAt": d.get("expiresAt") } }),
+                    )
+                }
+                Err(e) => Err(e),
+            }
+        }
+        "release_lease" => {
+            let r = transact(
+                json!([{ "op": "releaseLease", "s": term("s"), "key": term("key"),
+                                      "holder": term("holder") }]),
+            )?;
+            Ok(json!({ "released": r["results"][0]["released"], "t": r["t"] }))
+        }
+        "prune_leases" => {
+            let at = instant_or_now(get("at"))?;
+            let r = transact(json!([{ "op": "pruneLeases", "at": at }]))?;
+            Ok(json!({ "pruned": r["results"][0]["pruned"], "at": at, "t": r["t"] }))
+        }
+        "leases" => {
+            let at = instant_or_now(get("at"))?;
+            let mut c = Map::new();
+            c.insert("at".into(), json!(at));
+            let (s, key) = (get("s"), get("key"));
+            let leases = if let (Some(s), Some(k)) = (&s, &key) {
+                c.insert("s".into(), s.clone());
+                c.insert("key".into(), k.clone());
+                match read("lease", c)?.0 {
+                    J::Null => vec![],
+                    mut l => {
+                        l["s"] = s.clone();
+                        l["key"] = k.clone();
+                        vec![l]
+                    }
+                }
+            } else {
+                let all = read("leases", c)?.0;
+                all.as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|l| s.as_ref().is_none_or(|s| &l["s"] == s))
+                    .filter(|l| key.as_ref().is_none_or(|k| &l["key"] == k))
+                    .collect()
+            };
+            Ok(json!({ "at": at, "leases": leases }))
+        }
+        _ => unreachable!("dispatched by run"),
+    }
+}
 
 fn tool(name: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|t| t.name == name)
@@ -1268,6 +1465,9 @@ fn run(db: &Database, config: &Config, t: &Tool, args: &J) -> Result<J, ToolErro
             let r = transact(json!([J::Object(op)]))?;
             Ok(json!({ "model": get("model"), "new": r["results"][0]["new"], "t": r["t"] }))
         }
+        // @tg: implements:: [[openspec:volatile-state#MCP tools claim and release leases]]
+        "set_volatile" | "clear_volatile" | "claim_lease" | "release_lease" | "prune_leases"
+        | "leases" => volatile(config, t.name, &get, read, transact),
         "drop_embedding_model" => {
             let mut op = Map::new();
             op.insert("op".into(), json!("dropEmbeddingModel"));
@@ -1739,6 +1939,7 @@ mod tests {
         if cfg!(feature = "elpi") {
             expected.extend(["elpi_query", "elpi_check"]);
         }
+        expected.push("leases");
         assert_eq!(names, expected);
         assert!(ro
             .iter()

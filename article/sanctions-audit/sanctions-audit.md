@@ -425,4 +425,6 @@ LEANELPI_DIST=/path/to/lean-elpi/dist \
 
 Ten tests, one per section: the decision record, two clocks and three answers, when we learned it, the look-back, the guard, what if, the rule properties, the false positive, the rule change, and the citation limit above. The [ELPI guide](https://volland.github.io/tiramemsu/elpi/) covers every call. *Validators that ask "what if"* covers `=>`, `pi` and commit guards in more depth, and *λProlog in a bitemporal memory* tells the engineering story behind them.
 
+Without Rust, the [sanctions-screening template](https://github.com/Volland/tiramemsu/tree/main/quickstarts/sanctions-screening) runs four of these sections from the Python package with one line, `uv run` and the file's URL: the decision record, the two clocks, the look-back and the guard, with the policy written in Datalog instead of ELPI.
+
 A regulator's questions are about time: what was true, what you knew, and when. If your database has only one clock, answering them is forensic work. With two clocks and the rules in the same store, each answer is a query you can run again.

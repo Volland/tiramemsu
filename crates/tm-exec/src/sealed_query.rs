@@ -85,13 +85,15 @@ impl SealedData for SqlData<'_> {
     }
 
     fn unseal(&mut self, keys: &SealKeys, id: i64) -> Result<Option<Value>> {
-        let lex = self
-            .0
-            .first_row("SELECT lex FROM term WHERE id = ?1", &[SqlValue::Integer(id >> 4)])?;
+        let lex = self.0.first_row(
+            "SELECT lex FROM term WHERE id = ?1",
+            &[SqlValue::Integer(id >> 4)],
+        )?;
         let Some(lex) = lex.as_ref().and_then(|r| r[0].as_str().map(str::to_string)) else {
             return Ok(None);
         };
-        keys.unseal(&mut tm_core::seal::SqlKeys(self.0), &lex).map(Some)
+        keys.unseal(&mut tm_core::seal::SqlKeys(self.0), &lex)
+            .map(Some)
     }
 }
 
@@ -122,10 +124,10 @@ impl SealedData for StoreData<'_> {
 
     fn sealed_objects(&mut self, p: i64, s: Option<i64>) -> Result<Vec<i64>> {
         let mut out = std::collections::BTreeSet::new();
-        for r in self
-            .0
-            .scan(tm_core::store::Pattern::new(s, Some(p), None), tm_core::store::Scope::All)?
-        {
+        for r in self.0.scan(
+            tm_core::store::Pattern::new(s, Some(p), None),
+            tm_core::store::Scope::All,
+        )? {
             let o = r?.o;
             if (o & 15) == Tag::Sealed as i64 {
                 out.insert(o);
@@ -220,10 +222,11 @@ impl Rewriter<'_> {
     /// Turns the conjuncts `?v = const` of `f` into sealed matches when `?v` is the
     /// object of a sensitive pattern under `f`, and drops them from the condition.
     fn equalities(&mut self, f: &mut tm_ir::op::Filter) -> Result<()> {
-        let conjuncts: Vec<Expr> = match std::mem::replace(&mut f.cond, Expr::Const(Value::Bool(true))) {
-            Expr::And(xs) => xs,
-            x => vec![x],
-        };
+        let conjuncts: Vec<Expr> =
+            match std::mem::replace(&mut f.cond, Expr::Const(Value::Bool(true))) {
+                Expr::And(xs) => xs,
+                x => vec![x],
+            };
         let mut keep = Vec::new();
         for c in conjuncts {
             let eq = match &c {
@@ -392,7 +395,9 @@ fn sub_exprs_mut(e: &mut Expr) -> Vec<&mut Expr> {
         Expr::Var(_) | Expr::Const(_) | Expr::Param(_) | Expr::Bound(_) | Expr::Exists(..) => {
             Vec::new()
         }
-        Expr::Cmp(_, a, b) | Expr::SameTerm(a, b) | Expr::Arith(_, a, b) => vec![&mut **a, &mut **b],
+        Expr::Cmp(_, a, b) | Expr::SameTerm(a, b) | Expr::Arith(_, a, b) => {
+            vec![&mut **a, &mut **b]
+        }
         Expr::And(v) | Expr::Or(v) | Expr::Coalesce(v) | Expr::List(v) | Expr::Func(_, v) => {
             v.iter_mut().collect()
         }

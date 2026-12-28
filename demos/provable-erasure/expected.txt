@@ -1,0 +1,10 @@
+1 v:email is sensitive; ada's email 'ada@example.org' is sealed with ada's key, tx 1
+2 bundle of ada worksAt acme (statement 6) withholds sealed statements [7]
+3 vector recall near ada's bio: 1 hit
+4 erase ada, reason 'erasure request 2026-114', tx 2
+5 ada's email now reads sys:Erased; statements about ada: 3, as before
+6 ada's key: live False
+7 text recall 'ada@example.org': 0 hits
+8 vector recall near ada's bio: 0 hits
+9 bundle of statement 6 still withholds [7]
+10 byte scan of erase.db, erase.db-shm, erase.db-wal for both email addresses: 0 matches

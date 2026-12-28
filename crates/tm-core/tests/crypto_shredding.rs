@@ -8,8 +8,13 @@ use tm_core::*;
 
 fn mark_sensitive(db: &mut TestDb, name: &str) {
     db.tx(|tx| {
-        tx.assert(iri(name), sys("sensitive"), Value::Bool(true), Valid::ALWAYS)
-            .map(|_| ())
+        tx.assert(
+            iri(name),
+            sys("sensitive"),
+            Value::Bool(true),
+            Valid::ALWAYS,
+        )
+        .map(|_| ())
     });
 }
 
@@ -222,7 +227,8 @@ fn no_key_or_plaintext_is_left_in_the_file() {
     mark_sensitive(&mut db, "email");
     let plaintext = "erase-me-please@example.org";
     assert_email(&mut db, "alice", plaintext);
-    let key: Vec<u8> = db.raw()
+    let key: Vec<u8> = db
+        .raw()
         .query_row("SELECT key FROM seal_key", [], |r| r.get(0))
         .unwrap();
     assert_eq!(key.len(), 64);
@@ -231,8 +237,14 @@ fn no_key_or_plaintext_is_left_in_the_file() {
         .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
         .unwrap();
     let bytes = std::fs::read(&db.path).unwrap();
-    assert!(contains(&bytes, &key), "the key is in the file before erasure");
-    assert!(!contains(&bytes, plaintext.as_bytes()), "plaintext is never stored");
+    assert!(
+        contains(&bytes, &key),
+        "the key is in the file before erasure"
+    );
+    assert!(
+        !contains(&bytes, plaintext.as_bytes()),
+        "plaintext is never stored"
+    );
 
     db.tx(|tx| tx.erase_subject(iri("alice")).map(|_| ()));
     db.raw()
@@ -244,8 +256,14 @@ fn no_key_or_plaintext_is_left_in_the_file() {
     let wal = std::fs::read(wal).unwrap_or_default();
     let bytes = std::fs::read(&db.path).unwrap();
     for (name, hay) in [("database", &bytes), ("wal", &wal)] {
-        assert!(!contains(hay, &key), "the destroyed key survives in the {name}");
-        assert!(!contains(hay, plaintext.as_bytes()), "plaintext in the {name}");
+        assert!(
+            !contains(hay, &key),
+            "the destroyed key survives in the {name}"
+        );
+        assert!(
+            !contains(hay, plaintext.as_bytes()),
+            "plaintext in the {name}"
+        );
     }
 }
 

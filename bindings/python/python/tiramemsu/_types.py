@@ -32,6 +32,13 @@ class TiramemsuError(Exception):
         """With code ``ConstraintViolated``: the violations the transaction would have
         introduced, each ``{"program", "constraint", "severity", "bindings", "eids",
         "valid"}``."""
+        self.holder: Any = None
+        """With code ``LeaseHeld``: the holder of the live lease that refused a required
+        claim."""
+        self.claimed_at: Optional[int] = None
+        """With code ``LeaseHeld``: the caller instant of the live lease's latest claim."""
+        self.expires_at: Optional[int] = None
+        """With code ``LeaseHeld``: the caller instant the live lease expires at."""
 
     @classmethod
     def _from_json(cls, text: str) -> "TiramemsuError":
@@ -48,6 +55,12 @@ class TiramemsuError(Exception):
             err.constraint = d["constraint"]
         if isinstance(d.get("violations"), list):
             err.violations = [constraint_violation_from_json(v) for v in d["violations"]]
+        if "holder" in d:
+            err.holder = term_from_json(d["holder"])
+        if isinstance(d.get("claimedAt"), int):
+            err.claimed_at = d["claimedAt"]
+        if isinstance(d.get("expiresAt"), int):
+            err.expires_at = d["expiresAt"]
         return err
 
     def __str__(self) -> str:

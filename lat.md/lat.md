@@ -26,3 +26,11 @@ This directory defines the high-level concepts, business logic, and architecture
 - [[derived-beliefs]] — Decisions D45–D52: derived beliefs with `sys:derivedFrom` support links, the support cascade, supersede, bundles and derived upsert
 - [[checkpoints]] — Decisions D54–D60: tags on transactions, the net diff, revert as a compensating transaction, revert preview, and opt-in agent revert
 - [[branching]] — Decisions D61–D77 (proposed): forks as copy-on-write files with lineage, squash merge-back into the parent, rebase by re-fork and replay, peer sync with parent-assigned origins
+- [[templates]] — Decisions Q1–Q16: quick-start templates in quickstarts/ and hero demos, Python and Node.js, Datalog sanctions guard, one-line starts, CI against the workspace, offline embeddings, quoted regions, VHS recordings
+- [[ingest]] — Decisions I1–I14: the ingest companion, model as a callable, rules choose each write, conflicts as items, label resolution, layers and transaction metadata, dry-run preview, revalidated apply, fork review, run records
+- [[integrations]] — Decisions M1–M12: CrewAI and LlamaIndex memory, records as nodes, scopes as named graphs, removal as retraction with a reason, evidence in metadata, volatile access time
+- [[langgraph]] — Decisions G1–G13: the LangGraph store and checkpointer, namespaces as named graphs, a statement per field, deletes as retractions, checkpoints tied to transactions
+- [[ai-sdk]] — Decisions A1–A11: the Vercel AI SDK package, tools over assert, supersede and retract, a text layer per fact, scopes as named graphs
+- [[plugins]] — Decisions C1–C8: the Claude Code plugin, one memory per repository, a fork per git branch routed by hook, merge-back by skill
+- [[mcp-surfaces]] — Decisions P1–P5: saved answers as MCP resources, notifications by reading, prompts built from the listed tools
+- [[volatile-surfaces]] — Decisions V1–V7: volatile values and leases on the bridge, Node, Python, MCP and `tm`; who supplies the clock; why single claims abort when held

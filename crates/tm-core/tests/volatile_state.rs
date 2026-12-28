@@ -15,6 +15,9 @@ fn values(db: &mut TestDb, spec: ViewSpec, s: &str, key: &str) -> Vec<ObjectId> 
     db.read(|e| read::values(e, &spec, s, k))
 }
 
+// @tg: verifies:: [[openspec:volatile-state#Volatile values are upserted per subject and key#Overwrite a counter]]
+// @tg: verifies:: [[openspec:volatile-state#Volatile values are upserted per subject and key#Failed transaction discards the volatile write]]
+// @tg: verifies:: [[openspec:volatile-state#Volatile values are upserted per subject and key#Clear a value]]
 host_test! {
     /// Volatile values are upserted per subject and key — overwrite, failure, clear.
     fn upserts_and_clears(db) {
@@ -53,6 +56,7 @@ host_test! {
     }
 }
 
+// @tg: verifies:: [[openspec:volatile-state#Volatile values are not statements#Not visible as a triple]]
 host_test! {
     /// Volatile values are not statements.
     fn not_statements(db) {
@@ -67,6 +71,10 @@ host_test! {
     }
 }
 
+// @tg: verifies:: [[openspec:volatile-state#Volatile values are visible only in the now view#Now view reads the volatile value]]
+// @tg: verifies:: [[openspec:volatile-state#Volatile values are visible only in the now view#Absent under time travel]]
+// @tg: verifies:: [[openspec:volatile-state#Volatile values are visible only in the now view#Statement wins over volatile]]
+// @tg: verifies:: [[openspec:volatile-state#Volatile values are visible only in the now view#Speculation sees its own volatile writes]]
 host_test! {
     /// Volatile values are visible only in the now view.
     fn visible_only_now(db) {

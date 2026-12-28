@@ -1,0 +1,20 @@
+1 registry feed: three ownership statements with shares, tx 1
+2 compliance: screening policy and payment guard stored, guard enforced, tx 2
+3 screen halcyon on 3 March: clear
+4 pay1042 to halcyon released, tx 4
+5 sanctions feed: vale designated, valid from 1 March, recorded at tx 5
+6 as of tx 4, valid on 3 March: halcyon clear
+7 now, valid on 3 March: halcyon blocked
+8 now, valid on 15 February: halcyon clear
+9 look-back: pay1042 paid halcyon while it was blocked, evidence [3, 4, 5, 6, 19, 22]
+10 evidence 3: vale owns brightwater
+10 evidence 4: statement 3 share 55
+10 evidence 5: brightwater owns halcyon
+10 evidence 6: statement 5 share 60
+10 evidence 19: pay1042 paidTo halcyon
+10 evidence 22: vale designatedBy eu-list
+11 the same look-back as of tx 4: 0 violations
+12 pay1077 to halcyon refused: ConstraintViolated by sanctions, evidence [3, 4, 5, 6, 22]
+13 payments recorded: 2
+14 pay1078 to an unrelated supplier committed, tx 6
+15 decision record for tx 4: payments, 'screened clear', rule '% screening policy v1' with 2 rules

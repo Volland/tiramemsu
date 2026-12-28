@@ -1,15 +1,16 @@
 //! Parsing and analysing a rule set: the predicates its bodies read (for
-//! pruning), the virtual predicates it uses, the monotonicity check and the
-//! `time:localTime` rewrite.
+//! pruning), the virtual predicates it uses and the monotonicity check.
+//! The rules run as written: `time:localTime` reads the run's pinned clock
+//! through eyeron's `ReasonerOptions::now`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eyeron::{Document, Graph, PreparedReasoner, Rule, Term as NTerm, Triple};
+use eyeron::{Graph, PreparedReasoner, Rule, Term as NTerm};
 use tm_core::{Error, Result};
 
 use crate::vocab::{
     builtin_name, is_builtin, LIST_MAP, LOG_COLLECT_ALL_IN, LOG_FOR_ALL_IN, LOG_NOT_INCLUDES,
-    PRELUDE, TIME_LOCAL_TIME, TM, TM_CONTENT, TM_NOW, TM_RUN, TM_SEGMENT_FROM, TM_SEGMENT_TO,
+    PRELUDE, TIME_LOCAL_TIME, TM, TM_CONTENT, TM_NOW, TM_SEGMENT_FROM, TM_SEGMENT_TO,
     TM_VALID_FROM, TM_VALID_TO,
 };
 
@@ -70,7 +71,7 @@ pub(crate) struct Virtuals {
 #[derive(Clone, Debug)]
 pub struct RuleSet {
     text: String,
-    /// The rules as run: `time:localTime` rewritten to `tm:run tm:now`.
+    /// The rules as parsed, run unchanged.
     pub(crate) rules: Vec<Rule>,
     pub(crate) program: PreparedReasoner,
     pub(crate) prefixes: BTreeMap<String, String>,
@@ -137,25 +138,6 @@ impl BodyUse {
     }
 }
 
-/// `time:localTime` premises read the run's pinned clock (design N7).
-fn rewrite_graph(g: &Graph) -> Graph {
-    g.map_triples(|t| {
-        if matches!(&t.p, NTerm::Iri(p) if p == TIME_LOCAL_TIME) {
-            Triple::new(NTerm::iri(TM_RUN), NTerm::iri(TM_NOW), rewrite_term(&t.o))
-        } else {
-            Triple::new(rewrite_term(&t.s), rewrite_term(&t.p), rewrite_term(&t.o))
-        }
-    })
-}
-
-fn rewrite_term(t: &NTerm) -> NTerm {
-    match t {
-        NTerm::Formula(g) => NTerm::Formula(rewrite_graph(g)),
-        NTerm::List(items) => NTerm::List(items.iter().map(rewrite_term).collect()),
-        other => other.clone(),
-    }
-}
-
 /// The 1-based line of a byte offset.
 fn line_of(text: &str, offset: usize) -> usize {
     1 + text
@@ -185,7 +167,7 @@ impl RuleSet {
         Ok(RuleSet::from_document(n3.to_string(), doc))
     }
 
-    fn from_document(text: String, doc: Document) -> RuleSet {
+    fn from_document(text: String, doc: eyeron::Document) -> RuleSet {
         let mut preds = BTreeSet::new();
         let mut variable_predicate = false;
         let mut prune = true;
@@ -207,7 +189,7 @@ impl RuleSet {
             virtuals.content |= has(TM_CONTENT);
             virtuals.valid_from |= has(TM_VALID_FROM);
             virtuals.valid_to |= has(TM_VALID_TO);
-            virtuals.run |= [TIME_LOCAL_TIME, TM_NOW, TM_SEGMENT_FROM, TM_SEGMENT_TO]
+            virtuals.run |= [TM_NOW, TM_SEGMENT_FROM, TM_SEGMENT_TO]
                 .into_iter()
                 .any(has);
             // validity read about a statement whose content the rule does not
@@ -258,19 +240,9 @@ impl RuleSet {
             predicates: predicates.clone(),
             variable_predicate,
         };
-        let rules: Vec<Rule> = doc
-            .rules
-            .iter()
-            .map(|r| Rule {
-                premise: rewrite_graph(&r.premise),
-                ..r.clone()
-            })
-            .collect();
+        let rules = doc.rules.clone();
         let prefixes = doc.prefixes.clone();
-        let program = PreparedReasoner::new(Document {
-            rules: rules.clone(),
-            ..doc
-        });
+        let program = PreparedReasoner::new(doc);
         RuleSet {
             text,
             rules,
@@ -359,8 +331,6 @@ mod tests {
                 builtin: "time:localTime".into()
             }
         );
-        // rewritten to the pinned clock
-        assert_eq!(rs.rules[1].premise.triples[0].p, NTerm::iri(TM_NOW));
         let rs = RuleSet::parse("{ ?x a v:A } => { ?x a v:B } .").unwrap();
         assert_eq!(rs.info().monotonicity, Monotonicity::Monotonic);
         assert_eq!(rs.info().rules, 1);

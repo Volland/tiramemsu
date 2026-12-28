@@ -1,6 +1,6 @@
 ---
 type: Decision
-openspec: [n3-reasoning, n3-rule-sets, n3-materialization]
+openspec: [n3-reasoning, n3-rule-sets, n3-materialization, eyeron-dependency]
 ---
 # Reasoning
 
@@ -18,11 +18,11 @@ Rejected: materialize only (no way to ask without writing) and read-only only (c
 
 ## Eyeron From Crates.io
 
-N2: eyeron comes from crates.io (0.8.25) with `default-features = false`, so its `ureq` client is left out and `tm-n3` is publishable.
+N2: eyeron comes from crates.io (0.9.4) with `default-features = false`, so its `ureq` client is left out and `tm-n3` is publishable.
 
 - motivated_by:: [[constraints#Publishable Crates]] {weight: primary, since: "2026-10-28"}
 
-Until eyeron was published the workspace pinned a git commit, and Cargo refuses to publish a crate with any git dependency, optional ones included. Published 0.8.25 has the `cli` feature gating `ureq`; `default-features = false` matters because the 0.9.0 linux-aarch64 wheel failed to cross-compile `ring`, which only eyeron's HTTP client pulled in. The published release has no `ReasonerOptions::now`, so the `time:localTime` rewrite stays. Vendoring was rejected: it would make this project the maintainer of a fast-moving reasoner.
+Until eyeron was published the workspace pinned a git commit, and Cargo refuses to publish a crate with any git dependency, optional ones included. Since 0.8.25 the `cli` feature gates `ureq`; `default-features = false` matters because the 0.9.0 linux-aarch64 wheel failed to cross-compile `ring`, which only eyeron's HTTP client pulled in. A test runs `cargo tree -e normal -p tm-n3` and fails on any HTTP client or `ring`. Since 0.9.4 eyeron takes the clock as `ReasonerOptions::now`, so the `time:localTime` rewrite is gone (see [[reasoning#Pinned Clock]]). 0.9 also trips an inference fuse on a negative cycle through `log:notIncludes` and reports the new `SchedulingSearch` limit, surfaced as `Limit::SchedulingSearch` (`schedulingSearch` in JSON). Vendoring was rejected: it would make this project the maintainer of a fast-moving reasoner.
 
 ## Optional Crate
 
@@ -64,7 +64,9 @@ N7: `now` is the view's transaction-time instant, fixed for the whole run; `time
 
 - motivated_by:: [[constraints#Never Forget]] {weight: secondary, since: "2026-10-28"}
 
-Each segment also offers its bounds as `tm:run tm:segmentFrom` and `tm:segmentTo`, keeping the two time axes apart. Until eyeron accepts a `now` option, `tm-n3` rewrites `time:localTime` premises.
+Each segment also offers its bounds as `tm:run tm:segmentFrom` and `tm:segmentTo`, keeping the two time axes apart. `tm-n3` passes `now` to eyeron as `ReasonerOptions::now` and runs the stored rules unchanged; `tm:run tm:now` names the same instant. eyeron prints it as `2026-01-01T00:00:00.000+00:00`, the same value as the `Z` form `tm:now` uses.
+
+Backward explanation of premises (eyeron's `explain_backward`) runs outside a run and reads the wall clock; it only decides which loaded facts a proof names, and builtins are never premises.
 
 ## Stored Rule Sets
 

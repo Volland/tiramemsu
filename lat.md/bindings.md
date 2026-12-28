@@ -1,3 +1,6 @@
+---
+openspec: [ai-sdk-memory, langgraph-store, langgraph-checkpointer, framework-memory, crewai-memory, llamaindex-memory, memory-ingest]
+---
 # Bindings
 
 The Node.js and Python packages are thin wrappers over one Rust JSON bridge, so both behave the same and a new facade feature reaches both through a single change. The layout follows oxilite's bindings.
@@ -173,6 +176,20 @@ A term is a JSON value: a string is a plain string, a number is an integer or a 
 
 What JSON cannot hold exactly comes back as `{"lex", "datatype"}`: integers beyond 2^53 use `{"$int"}`, and whole doubles, dates, date-times and decimals keep their canonical lexical form. So a value read from a result can be written back unchanged. The conversion is [[bindings/json/src/value.rs#value_to_json]] and its inverse `value_from_json`. Cypher results use the core's own `CypherValue::to_json`.
 
+### Volatile Values And Leases
+
+The volatile and lease calls of [[storage#Volatile Table]] and [[storage#Leases]], with op names that follow the Rust methods. Instants are epoch milliseconds or RFC 3339 text and are required: the bridge reads no clock.
+
+The transaction ops are `setVolatile` (`s`, `key`, `value`) and `clearVolatile` (`s`, `key`), both → `null`; `claimLease` (`s`, `key`, `holder`, `at`, `until`, `require`) → `{"granted", "lease": {"holder", "claimedAt", "expiresAt"}}`; `releaseLease` (`s`, `key`, `holder`) → `{"released"}`; and `pruneLeases` (`at`) → `{"pruned"}`. Volatile values are not interned as triples. The reads are `lease` (`s`, `key`, `at`) → a lease or `null`, and `leases` (`at`) → `{"leases": [{"s", "key", "holder", "claimedAt", "expiresAt"}]}`, both in a now view only. They are in [[bindings/json/src/tx.rs#volatile_op]] and [[bindings/json/src/tx.rs#claim_lease]].
+
+`require: true` turns a held claim into the error `LeaseHeld` with `holder`, `claimedAt` and `expiresAt`, so the whole op list rolls back: claim and work commit together or not at all.
+
+The wrappers:
+
+- **Node:** `Tx.setVolatile`, `clearVolatile`, `claimLease(s, key, holder, at, until, {require})`, `releaseLease` and `pruneLeases`; `View.lease` and `leases`; `Database.claimLease` for a claim on its own.
+- **Python:** `TxBuilder.set_volatile`, `clear_volatile`, `claim_lease(…, require=)`, `release_lease` and `prune_leases`; `View.lease` and `leases`; `Database.claim_lease`.
+- `Database.claimLease` / `claim_lease` always claim with `require` and turn `LeaseHeld` back into `granted: false`, so a held claim commits no transaction. `TiramemsuError` carries `holder`, `claimedAt` / `claimed_at` and `expiresAt` / `expires_at`.
+
 ### Errors
 
 Every failure has a code: the name of the core `Error` variant (`Parse`, `NotLive`, `UniqueViolation`, `DeadlineExceeded`, `Cancelled`, `PoolTimeout`, `ResultLimitExceeded`, ...), or `InvalidArgument` when the bridge rejected the call itself.
@@ -215,6 +232,30 @@ Text recall: `Database(text_index=True)`, `View.text_search(text, mode=, graphs=
 
 A `datetime` is written as an `xsd:dateTime` literal (a naive one is taken as UTC) and a `date` as `xsd:date`, and both are read back as the same Python types. `supersede` tells an omitted bound from `None`, which clears it. Wheels and the sdist are built by `.github/workflows/python-wheels.yml`; see `docs/python-publishing.md`.
 
+## Vercel AI SDK
+
+`@tiramemsu/ai-sdk` (`integrations/ai-sdk/`) is a TypeScript package over `@tiramemsu/node`: AI SDK tools, the same operations as direct calls, and an opt-in middleware. It adds nothing to the core, the bridge or the binding.
+
+[[integrations/ai-sdk/src/memory.ts#TiramemsuMemory]] maps `remember` to `assert` with `onExisting` confirmation, layers and graph membership; `correct_memory` to `supersede`; `forget_memory` to `retract`, each with `sys:reason`; and `recall_memory` to `View.recall` over the scope's graphs. `ai` 7 is a peer dependency. Its tests (vitest, a real file, AI SDK mock models) run in the CI `node` job, and the release workflow stages it after `@tiramemsu/node`, pinned to the same version. The decisions are in [[ai-sdk]].
+
+## Framework Memory
+
+`tiramemsu-memory` (`integrations/memory/`) is a pure-Python package over `tiramemsu` with the extras `crewai` and `llamaindex`. It adds nothing to the core, the bridge or the binding.
+
+[[integrations/memory/src/tiramemsu_memory/records.py#RecordStore]] is the shared encoding: a record is a node with one statement per field, each a member of its scope's graph. Removal is a retraction with `sys:reason` and `sys:author`, and a change is a supersede. [[integrations/memory/src/tiramemsu_memory/crewai.py#TiramemsuStorage]] implements CrewAI's `StorageBackend`. [[integrations/memory/src/tiramemsu_memory/llamaindex.py#TiramemsuChatStore]] and [[integrations/memory/src/tiramemsu_memory/llamaindex.py#TiramemsuMemoryBlock]] are LlamaIndex's chat store and a long-term memory block. Its tests run real CrewAI and LlamaIndex objects in the CI `python` job; a weekly workflow tests the newest frameworks, and `tiramemsu-memory.yml` publishes it on its own tag. The decisions are in [[integrations]].
+
+## Ingest Companion
+
+`tiramemsu-ingest` (`integrations/ingest/`) is a pure-Python companion over `tiramemsu` that turns conversations and documents into memory writes with a model the caller passes as a function. It depends on no model provider package.
+
+[[integrations/ingest/src/tiramemsu_ingest/ingest.py#ingest]] extracts candidate facts per chunk, validates them ([[integrations/ingest/src/tiramemsu_ingest/model.py#validate]]), resolves names against labels ([[integrations/ingest/src/tiramemsu_ingest/resolve.py#Resolver]]) and plans each fact by rule. [[integrations/ingest/src/tiramemsu_ingest/plan.py#IngestPlan]] holds the items, the bridge ops and their dry-run preview; conflicts wait for the caller, `apply()` writes one transaction or raises `StalePlan`, and `apply(into_fork=)` writes into a fork for review. Run records replay through `RecordedModel`. Tests use a scripted model with sockets disabled in the CI `python` job, and `tiramemsu-ingest.yml` publishes it on its own tag. The decisions are in [[ingest]].
+
+## LangGraph
+
+`tiramemsu-langgraph` (`integrations/langgraph/`) is a pure-Python package over `tiramemsu`: a LangGraph store and checkpointer on one file. It adds nothing to the core, the bridge or the binding.
+
+[[integrations/langgraph/src/tiramemsu_langgraph/store.py#TiramemsuStore]] maps a namespace to a named graph, a put to the diff of its fields (supersede, retract, assert), a delete to `retract_matching` with `sys:reason`, and a search with a query to `View.recall` over index statements. [[integrations/langgraph/src/tiramemsu_langgraph/saver.py#TiramemsuSaver]] keeps checkpoints, channel values and pending writes as statements, one transaction per `put`, and reads the store as of a checkpoint's transaction. It passes LangGraph's checkpointer conformance suite. Its pytest suite (real files, LangGraph graphs, the conformance suite and the README's examples) runs in the CI `python` job, and `python-wheels.yml` publishes it after `tiramemsu`. The decisions are in [[langgraph]].
+
 ## WebAssembly
 
 `tiramemsu-wasm` (`bindings/wasm`) serves the JSON bridge from a Web Worker on the `tm-wasm` host ([[architecture#WebAssembly Host]]); it is built with wasm-bindgen and not published.
@@ -228,3 +269,5 @@ Operations and errors are those of the Node.js `call`: results are JSON text, an
 Each binding runs the same story as the time-travel article against a real file, so the two packages and the article cannot drift apart.
 
 The story is: Alice at Acme from 2020, corrected to end in 2024, then at Globex from March 2024, queried as of a transaction, valid at a date, both, and as history. Rust tests of the bridge itself are in `bindings/json/tests/bridge.rs`, and they are the reference the wrapper tests are written against.
+
+The quick-start templates and hero demos are a second layer of tests over both packages: CI runs each one in a fresh directory against the packages built from the commit and compares its output with its `expected.txt` ([[templates#CI Against The Workspace]]). A binding change that alters a template's output fails there before a user meets it.

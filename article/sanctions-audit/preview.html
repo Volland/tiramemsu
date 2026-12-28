@@ -620,6 +620,11 @@ guide</a> covers every call. <em>Validators that ask “what if”</em>
 covers <code>=&gt;</code>, <code>pi</code> and commit guards in more
 depth, and <em>λProlog in a bitemporal memory</em> tells the engineering
 story behind them.</p>
+<p>Without Rust, the <a href="https://github.com/Volland/tiramemsu/tree/main/quickstarts/sanctions-screening">sanctions-screening
+template</a> runs four of these sections from the Python package with
+one line, <code>uv run</code> and the file’s URL: the decision record,
+the two clocks, the look-back and the guard, with the policy written in
+Datalog instead of ELPI.</p>
 <p>A regulator’s questions are about time: what was true, what you knew,
 and when. If your database has only one clock, answering them is
 forensic work. With two clocks and the rules in the same store, each

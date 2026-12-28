@@ -2119,21 +2119,41 @@ fn peers_exchange_change_sets_through_the_bridge() {
 
 fn peers_round_trip(backend: &str) {
     let dir = tempfile::tempdir().unwrap();
-    let p = Database::open(dir.path().join("m.db").to_str().unwrap(), &json!({ "backend": backend })).unwrap();
-    p.call("transact", &json!({ "ops": [{ "op": "assert", "s": v("a"), "p": v("p"), "o": "base" }] }))
-        .unwrap();
+    let p = Database::open(
+        dir.path().join("m.db").to_str().unwrap(),
+        &json!({ "backend": backend }),
+    )
+    .unwrap();
+    p.call(
+        "transact",
+        &json!({ "ops": [{ "op": "assert", "s": v("a"), "p": v("p"), "o": "base" }] }),
+    )
+    .unwrap();
     let a_path = dir.path().join("a.db");
     let a_s = a_path.to_str().unwrap();
     p.call("fork", &json!({ "path": a_s })).unwrap();
     let made = p.call("makePeer", &json!({ "path": a_s })).unwrap();
-    assert_eq!((made["origin"].as_u64(), made["new"].as_bool()), (Some(2), Some(true)));
+    assert_eq!(
+        (made["origin"].as_u64(), made["new"].as_bool()),
+        (Some(2), Some(true))
+    );
     assert_eq!(p.call("origin", &J::Null).unwrap(), 1);
-    assert_eq!(p.call("origins", &J::Null).unwrap().as_array().unwrap().len(), 2);
+    assert_eq!(
+        p.call("origins", &J::Null)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 
     let a = Database::open(a_s, &J::Null).unwrap();
     assert_eq!(a.call("origin", &J::Null).unwrap(), 2);
-    a.call("transact", &json!({ "ops": [{ "op": "assert", "s": v("x"), "p": v("p"), "o": "from-a" }] }))
-        .unwrap();
+    a.call(
+        "transact",
+        &json!({ "ops": [{ "op": "assert", "s": v("x"), "p": v("p"), "o": "from-a" }] }),
+    )
+    .unwrap();
     let cs = a.call("exportChanges", &json!({})).unwrap();
     assert_eq!(cs["format"], "tiramemsu-changeset/1");
     assert_eq!(cs["origin"], 2);
@@ -2142,19 +2162,30 @@ fn peers_round_trip(backend: &str) {
     assert_eq!(preview["wouldCommit"], true);
     assert_eq!(preview["merge"]["inserted"].as_array().unwrap().len(), 1);
     let done = p.call("merge", &json!({ "changeSet": cs })).unwrap();
-    assert!(done["inserted"][0].as_str().unwrap().starts_with("urn:tiramemsu:stmt:2."));
+    assert!(done["inserted"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("urn:tiramemsu:stmt:2."));
     let peers = p.call("syncPeers", &J::Null).unwrap();
     assert_eq!(peers[0]["receivedToT"], cs["toT"]);
 
     // refusals carry codes
-    let bad = p.call("merge", &json!({ "changeSet": { "format": "x" } })).unwrap_err();
+    let bad = p
+        .call("merge", &json!({ "changeSet": { "format": "x" } }))
+        .unwrap_err();
     assert_eq!(bad.to_json()["code"], "InvalidTerm");
     let again = a.call("merge", &json!({ "changeSet": cs })).unwrap_err();
     assert_eq!(again.to_json()["code"], "SameIdentity");
     let refused = p
-        .call("previewMerge", &json!({ "changeSet": cs, "maxRetractsLocal": 0 }))
+        .call(
+            "previewMerge",
+            &json!({ "changeSet": cs, "maxRetractsLocal": 0 }),
+        )
         .unwrap();
-    assert_eq!(refused["wouldCommit"], true, "no local statement is retracted by it");
+    assert_eq!(
+        refused["wouldCommit"], true,
+        "no local statement is retracted by it"
+    );
 }
 
 #[test]
@@ -2177,21 +2208,44 @@ fn sealed_values_erase_and_report_their_keys_through_the_bridge() {
         .unwrap()
     };
     assert!(read().to_string().contains("a@x.org"));
-    let status = db.call("sealKeyStatus", &json!({ "subject": v("alice") })).unwrap();
-    assert_eq!((status[0]["generation"].as_u64(), status[0]["live"].as_bool()), (Some(1), Some(true)));
+    let status = db
+        .call("sealKeyStatus", &json!({ "subject": v("alice") }))
+        .unwrap();
+    assert_eq!(
+        (
+            status[0]["generation"].as_u64(),
+            status[0]["live"].as_bool()
+        ),
+        (Some(1), Some(true))
+    );
     let erased = db
-        .call("transact", &json!({ "ops": [{ "op": "eraseSubject", "subject": v("alice") }] }))
+        .call(
+            "transact",
+            &json!({ "ops": [{ "op": "eraseSubject", "subject": v("alice") }] }),
+        )
         .unwrap();
     assert!(!erased.to_string().contains("a@x.org"));
     let after = read().to_string();
-    assert!(after.contains("urn:tiramemsu:sys:Erased") && !after.contains("a@x.org"), "{after}");
-    let status = db.call("sealKeyStatus", &json!({ "subject": v("alice") })).unwrap();
+    assert!(
+        after.contains("urn:tiramemsu:sys:Erased") && !after.contains("a@x.org"),
+        "{after}"
+    );
+    let status = db
+        .call("sealKeyStatus", &json!({ "subject": v("alice") }))
+        .unwrap();
     assert_eq!(status[0]["live"], false);
     assert!(status[0]["destroyedT"].is_u64());
     // an unknown subject has no keys and erases nothing
-    assert_eq!(db.call("sealKeyStatus", &json!({ "subject": v("nobody") })).unwrap(), json!([]));
+    assert_eq!(
+        db.call("sealKeyStatus", &json!({ "subject": v("nobody") }))
+            .unwrap(),
+        json!([])
+    );
     let none = db
-        .call("transact", &json!({ "ops": [{ "op": "eraseSubject", "subject": v("nobody") }] }))
+        .call(
+            "transact",
+            &json!({ "ops": [{ "op": "eraseSubject", "subject": v("nobody") }] }),
+        )
         .unwrap();
     let _ = none;
 }
@@ -2219,8 +2273,222 @@ fn sealing_options_are_validated_and_a_wrapped_file_needs_its_key() {
     assert_eq!(off.to_json()["code"], "InvalidArgument");
     // without the key, the sealed value cannot be read; with it, it can
     let keyless = Database::open(path, &J::Null).unwrap();
-    let q = json!({ "text": "SELECT ?e WHERE { <urn:tiramemsu:v:alice> <urn:tiramemsu:v:email> ?e }" });
+    let q =
+        json!({ "text": "SELECT ?e WHERE { <urn:tiramemsu:v:alice> <urn:tiramemsu:v:email> ?e }" });
     assert!(keyless.call("sparql", &q).is_err());
     let keyed = Database::open(path, &json!({ "keyEncryptionKey": kek })).unwrap();
-    assert!(keyed.call("sparql", &q).unwrap().to_string().contains("a@x.org"));
+    assert!(keyed
+        .call("sparql", &q)
+        .unwrap()
+        .to_string()
+        .contains("a@x.org"));
+}
+
+fn open_on(backend: &str) -> (tempfile::TempDir, Database) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(
+        dir.path().join("m.db").to_str().unwrap(),
+        &json!({ "backend": backend }),
+    )
+    .unwrap();
+    (dir, db)
+}
+
+fn claim(db: &Database, holder: &str, at: i64, until: i64) -> J {
+    db.call(
+        "transact",
+        &json!({ "ops": [{ "op": "claimLease", "s": v("msg61"), "key": v("lease"),
+                           "holder": v(holder), "at": at, "until": until }] }),
+    )
+    .unwrap()["results"][0]
+        .clone()
+}
+
+// @tg: verifies:: [[openspec:volatile-state#Volatile values and leases are bridge operations#Claim over the bridge]]
+#[test]
+fn leases_are_claimed_over_the_bridge() {
+    for backend in ["sqlite", "redb"] {
+        let (_d, db) = open_on(backend);
+        let a = claim(&db, "a", 1_000, 31_000);
+        assert_eq!(a["granted"], json!(true), "{backend}");
+        assert_eq!(a["lease"]["expiresAt"], json!(31_000));
+        assert_eq!(a["lease"]["claimedAt"], json!(1_000));
+        assert_eq!(a["lease"]["holder"], v("a"));
+        let b = claim(&db, "b", 2_000, 32_000);
+        assert_eq!(b["granted"], json!(false), "{backend}");
+        assert_eq!(b["lease"]["holder"], v("a"));
+        assert_eq!(b["lease"]["expiresAt"], json!(31_000));
+        // the held claim wrote nothing: a still holds it, with its own expiry
+        let l = db
+            .call(
+                "lease",
+                &json!({ "s": v("msg61"), "key": v("lease"), "at": 5_000 }),
+            )
+            .unwrap();
+        assert_eq!(
+            (l["holder"].clone(), l["expiresAt"].clone()),
+            (v("a"), json!(31_000))
+        );
+        let all = db.call("leases", &json!({ "at": 5_000 })).unwrap();
+        assert_eq!(all.as_array().unwrap().len(), 1);
+        assert_eq!(
+            (all[0]["s"].clone(), all[0]["key"].clone()),
+            (v("msg61"), v("lease"))
+        );
+        // after expiry b takes it over; a's release then finds nothing of its own
+        assert_eq!(claim(&db, "b", 31_000, 61_000)["granted"], json!(true));
+        let rel = db
+            .call(
+                "transact",
+                &json!({ "ops": [
+                    { "op": "releaseLease", "s": v("msg61"), "key": v("lease"), "holder": v("a") },
+                    { "op": "pruneLeases", "at": 40_000 },
+                    { "op": "pruneLeases", "at": 70_000 }
+                ]}),
+            )
+            .unwrap();
+        assert_eq!(rel["results"][0], json!({ "released": false }));
+        assert_eq!(rel["results"][1], json!({ "pruned": 0 }));
+        assert_eq!(rel["results"][2], json!({ "pruned": 1 }));
+        let e = db
+            .call(
+                "transact",
+                &json!({ "ops": [{ "op": "claimLease", "s": v("msg61"), "key": v("lease"),
+                                   "holder": v("a"), "at": 5_000, "until": 5_000 }] }),
+            )
+            .unwrap_err();
+        assert_eq!(e.code(), "InvalidLease");
+        let e = db
+            .call(
+                "transact",
+                &json!({ "ops": [{ "op": "claimLease", "s": v("msg61"), "key": v("lease"),
+                                   "holder": v("a"), "until": 5_000 }] }),
+            )
+            .unwrap_err();
+        assert!(e.to_string().contains("`at` is required"), "{e}");
+    }
+}
+
+// @tg: verifies:: [[openspec:volatile-state#Volatile values and leases are bridge operations#Volatile value set and cleared]]
+#[test]
+fn volatile_values_are_set_and_cleared_over_the_bridge() {
+    for backend in ["sqlite", "redb"] {
+        let (_d, db) = open_on(backend);
+        db.call(
+            "transact",
+            &json!({ "ops": [{ "op": "setVolatile", "s": v("alice"), "key": v("lastSeen"), "value": 42 }] }),
+        )
+        .unwrap();
+        let read = || {
+            db.call("values", &json!({ "s": v("alice"), "key": v("lastSeen") }))
+                .unwrap()
+        };
+        assert_eq!(read(), json!([42]), "{backend}");
+        db.call(
+            "transact",
+            &json!({ "ops": [{ "op": "clearVolatile", "s": v("alice"), "key": v("lastSeen") }] }),
+        )
+        .unwrap();
+        assert_eq!(read(), json!([]), "{backend}");
+        let events = db.call("events", &json!({ "since": 0 })).unwrap();
+        assert_eq!(events, json!([]), "{backend}: volatile writes left events");
+        let triples = db
+            .call("triples", &json!({ "view": { "kind": "history" } }))
+            .unwrap();
+        assert_eq!(
+            triples,
+            json!([]),
+            "{backend}: volatile writes left statements"
+        );
+    }
+}
+
+// @tg: verifies:: [[openspec:volatile-state#Volatile values and leases are bridge operations#Leases outside a now view]]
+#[test]
+fn leases_are_not_seen_outside_a_now_view() {
+    let (_d, db) = open();
+    let r = db
+        .call(
+            "transact",
+            &json!({ "ops": [{ "op": "claimLease", "s": v("msg61"), "key": v("lease"),
+                               "holder": v("a"), "at": 1_000, "until": 31_000 }] }),
+        )
+        .unwrap();
+    let as_of = json!({ "kind": "asOf", "tx": r["t"] });
+    assert_eq!(
+        db.call("leases", &json!({ "view": as_of, "at": 5_000 }))
+            .unwrap(),
+        json!([])
+    );
+    assert_eq!(
+        db.call(
+            "lease",
+            &json!({ "view": as_of, "s": v("msg61"), "key": v("lease"), "at": 5_000 })
+        )
+        .unwrap(),
+        J::Null
+    );
+    assert_eq!(
+        db.call("leases", &json!({ "at": 5_000 }))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+// @tg: verifies:: [[openspec:volatile-state#A required claim aborts its transaction#Claim and work are atomic]]
+#[test]
+fn a_required_claim_aborts_its_transaction() {
+    for backend in ["sqlite", "redb"] {
+        let (_d, db) = open_on(backend);
+        let key = |holder: &str, at: i64, require: bool| {
+            json!({ "op": "claimLease", "s": v("task7"), "key": v("lease"), "holder": v(holder),
+                    "at": at, "until": at + 30_000, "require": require })
+        };
+        db.call("transact", &json!({ "ops": [key("a", 1_000, true)] }))
+            .unwrap();
+        let e = db
+            .call(
+                "transact",
+                &json!({ "ops": [
+                    key("b", 2_000, true),
+                    { "op": "assert", "s": v("task7"), "p": v("assignee"), "o": v("b") }
+                ]}),
+            )
+            .unwrap_err();
+        assert_eq!(e.code(), "LeaseHeld", "{backend}");
+        let j = e.to_json();
+        assert_eq!(
+            (j["holder"].clone(), j["expiresAt"].clone()),
+            (v("a"), json!(31_000))
+        );
+        let assigned = db
+            .call("triples", &json!({ "s": v("task7"), "p": v("assignee") }))
+            .unwrap();
+        assert_eq!(
+            assigned.as_array().map(Vec::len),
+            Some(0),
+            "{backend}: {assigned}"
+        );
+        let l = db
+            .call(
+                "lease",
+                &json!({ "s": v("task7"), "key": v("lease"), "at": 2_000 }),
+            )
+            .unwrap();
+        assert_eq!(l["holder"], v("a"), "{backend}");
+        // without `require` the held claim is a result, and the rest of the list commits
+        let r = db
+            .call(
+                "transact",
+                &json!({ "ops": [
+                    key("b", 2_000, false),
+                    { "op": "assert", "s": v("task7"), "p": v("note"), "o": "polled" }
+                ]}),
+            )
+            .unwrap();
+        assert_eq!(r["results"][0]["granted"], json!(false), "{backend}");
+    }
 }

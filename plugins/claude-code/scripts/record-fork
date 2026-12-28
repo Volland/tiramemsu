@@ -1,0 +1,61 @@
+#!/bin/sh
+# PostToolUse hook for the memory server's tools (design C5): keeps the branch
+# map, the plugin's own file, in step with the forks the agent makes.
+#
+#  - a successful `fork` whose label is the current branch's label adds
+#    label -> {branch, base, tip, uuid};
+#  - a successful `discard_fork` drops its entry;
+#  - a call routed with `branch` that fails with UnknownFork drops that entry,
+#    so the next write asks for a new fork.
+# @tg: implements:: [[openspec:claude-code-plugin#A fork per git branch]]
+set -u
+. "$(dirname "$0")/common.sh"
+command -v jq >/dev/null 2>&1 || exit 0
+
+input=$(cat)
+tool=$(printf '%s' "$input" | jq -r '.tool_name // empty')
+short=${tool#"$TM_TOOL_PREFIX"}
+cwd=$(printf '%s' "$input" | jq -r '.cwd // empty')
+cwd=${cwd:-${CLAUDE_PROJECT_DIR:-$PWD}}
+home=$(tm_home "$cwd")
+map=$(tm_map "$home")
+[ -d "$home" ] || exit 0
+[ -f "$map" ] || printf '{}\n' | tm_map_write "$map"
+
+# The result object, wherever the tool response holds it: as JSON, or as JSON
+# text inside a content block or a plain string.
+result() {
+    printf '%s' "$input" | jq -c '[.tool_response | .., (.. | strings | (try fromjson catch empty))
+        | objects | select(has("uuid") or has("code"))] | first // {}'
+}
+
+drop() {
+    jq --arg l "$1" 'del(.[$l])' "$map" | tm_map_write "$map"
+}
+
+case $short in
+fork)
+    label=$(printf '%s' "$input" | jq -r '.tool_input.label // empty')
+    r=$(result)
+    uuid=$(printf '%s' "$r" | jq -r '.uuid // empty')
+    branch=$(tm_branch "$cwd")
+    [ -n "$uuid" ] && [ -n "$branch" ] && [ "$(tm_label "$branch")" = "$label" ] || exit 0
+    tip=$(git -C "$cwd" rev-parse HEAD 2>/dev/null || true)
+    jq --arg l "$label" --arg b "$branch" --arg t "$tip" --arg u "$uuid" \
+        '.[$l] = {branch: $b, base: $t, tip: $t, uuid: $u}' "$map" | tm_map_write "$map"
+    ;;
+discard_fork)
+    target=$(printf '%s' "$input" | jq -r '.tool_input.branch // empty')
+    r=$(result)
+    [ -n "$target" ] && [ "$(printf '%s' "$r" | jq -r '.code // empty')" = "" ] || exit 0
+    label=$(jq -r --arg t "$target" 'to_entries[] | select(.key == $t or .value.uuid == $t) | .key' "$map" | head -n 1)
+    [ -n "$label" ] && drop "$label"
+    ;;
+*)
+    target=$(printf '%s' "$input" | jq -r '.tool_input.branch // empty')
+    [ -n "$target" ] || exit 0
+    printf '%s' "$input" | jq -e '.tool_response | tostring | test("UnknownFork")' >/dev/null || exit 0
+    drop "$target"
+    ;;
+esac
+exit 0

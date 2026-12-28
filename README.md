@@ -9,7 +9,7 @@ An embedded graph database on SQLite. Every fact has an id, so facts can carry l
 
 <p align="center"><a href="site/articles/layered-graphs.html">Layered graphs, explained</a> · <a href="site/articles/tiramemsu-vs-oxilite.html">Tiramemsu vs oxilite</a> · <a href="site/articles/metagraphs.html">Metagraphs</a> · <a href="lat.md/">Design (lat.md)</a> · <a href="openspec/specs/">Specs (OpenSpec)</a></p>
 
-> **Status: new.** Designed and implemented in September and October 2026 as one Rust library, released as 0.14.0 on PyPI (`tiramemsu`), npm (`@tiramemsu/node`) and crates.io (every crate, from `tm-core` to the facade `tiramemsu`, the `tiramemsu-mcp` server and the `tm` command line). N3 reasoning comes with its reasoner [eyeron](https://github.com/eyereasoner/eyeron) from crates.io, and ELPI with lean-elpi's `leanelpi` binding from crates.io and its native library from a lean-elpi release. There is no network server; it runs on rusqlite natively, on SQLite compiled to WebAssembly in the browser, and (experimental) on redb. What is measured and what is not is listed under [Status](#status).
+> **Status: new.** Designed and implemented in September and October 2026 as one Rust library, released as 0.16.0 on PyPI (`tiramemsu`), npm (`@tiramemsu/node`) and crates.io (every crate, from `tm-core` to the facade `tiramemsu`, the `tiramemsu-mcp` server and the `tm` command line). N3 reasoning comes with its reasoner [eyeron](https://github.com/eyereasoner/eyeron) from crates.io, and ELPI with lean-elpi's `leanelpi` binding from crates.io and its native library from a lean-elpi release. There is no network server; it runs on rusqlite natively, on SQLite compiled to WebAssembly in the browser, and (experimental) on redb. What is measured and what is not is listed under [Status](#status).
 
 ## Why
 
@@ -40,6 +40,7 @@ A knowledge graph stores facts. An agent also needs to say *how sure am I*, *whe
 - **Checkpoints (0.13) & Branching (new in 0.14).** `tx.tag("before-sync")` names a transaction, `Db::diff` reports net changes, and `revert_to` restores an earlier moment without deleting a row. `Db::fork` creates a copy-on-write branch file with its own identity and lineage (`--at TAG` starts from a checkpoint); `Db::preview_merge_back`, `Db::merge_back`, `Db::merge_back_if_clean`, `Db::request_merge_back`, `Db::undo_merge_back`, and `Db::rebase` bring branch work home with SHA-256 preview digests, explicit conflict policies, merge policies, queryable provenance (`tm:mergedFrom`), and selective undo. Also as `tm fork|forks|discard-fork|prune-forks|merge-back|merge-requests|decline-merge|undo-merge|rebase`, the bridge, Node, Python and MCP tools (`branch` argument on every tool, `merge_back` behind `--allow-merge`). Read [Forking and merging agent memory](site/articles/forking-and-merging.html).
 - **Conflict review.** `View::conflicts` lists subject/predicate pairs whose distinct objects hold at the same valid time, with the evidence behind each value (statement ids, authors, sources, confirmations, confidence when stated), never a made-up score and never a write. `Db::preview_bundle` runs an import as a dry run and shows proposed and reused facts, cardinality retractions and schema failures before anything is committed.
 - **MCP server.** `tiramemsu-mcp` serves one memory file to Claude Code, Claude Desktop or any MCP client over stdio (`claude mcp add tiramemsu -- tiramemsu-mcp --db ./memory.db`): typed `assert`, `confirm`, `supersede`, `query`, `dependents`, bundle, `conflicts`, `preview_bundle`, `text_search` and saved-answer tools, a read-only mode, per-call budgets, and query results that name their view and say whether their provenance is complete.
+- **Claude Code plugin** (unreleased). `/plugin marketplace add Volland/tiramemsu` then `/plugin install tiramemsu@tiramemsu` gives a project one memory per repository (in the git directory, shared by every worktree) and a fork per git branch, routed by a hook and merged back through the review gate when the branch merges. Read [the plugin README](plugins/claude-code/README.md).
 - **Two engines (experimental in 0.8).** A memory lives in SQLite (the default) or in redb, a pure-Rust key-value file with snapshot readers, chosen at creation (`tm create --backend redb`, `OpenOptions::backend`) and detected from the file header after that. Both hold the same ids, clocks and history, and `tm convert` moves a file between them. On redb, SPARQL and Cypher run on a native runner with hybrid and worst-case-optimal joins. It is faster than SQLite on cyclic queries, many concurrent readers, time-travel lookups and loading, and slower on probe-heavy star queries, Cypher paths and file size. Saved answers are SQLite-only for now. See [the benchmark](bench/backends/README.md) and [Two engines, one memory](site/articles/two-engines.html).
 - **Statement-graph export, proven.** `tm export --format sg-nt12` writes every statement with its id and both clocks as RDF 1.2 reification. It asserts what is live in the view you choose (`--as-of`, `--history`, `--valid-at`). The format is [LeanRDF](https://github.com/Volland/rdf-lean)'s, whose decoder is proven exact in Lean: `leanrdf-sg decode` checks a file, and LeanRDF's tests decode tiramemsu's recorded exports and reproduce them byte for byte. Read [the guide](docs/statement-graph-export.md).
 - **Embedded.** One SQLite file (WAL, STRICT). The core reaches SQLite through a small synchronous executor trait.
@@ -115,6 +116,41 @@ flowchart TD
 Each layer depends only on the one below it, and time is resolved in exactly one place. The full design is in [`lat.md/`](lat.md/), and every capability has a spec under [`openspec/specs/`](openspec/specs/).
 
 ## Quick start
+
+The fastest way in is a template. One line installs the Python package and runs a correctable assistant; the first recall prints 2.9 seconds after the command, from an empty `uv` cache on an Apple M2 Max under macOS, wheel download included (measured with the 0.15.1 wheel):
+
+<!-- type -->
+```sh
+uv run https://raw.githubusercontent.com/Volland/tiramemsu/v0.16.0/quickstarts/assistant/assistant.py
+```
+
+<!-- from: quickstarts/assistant/expected.txt -->
+```text
+1 remember: ada livesIn Lisbon -> statement 1, tx 1
+2 correct: Lisbon -> Porto, statement 1 superseded by 4, tx 2
+3 now: ada lives in Porto
+4 as of tx 1: ada lives in Lisbon
+5 history: statement 1 Lisbon added at tx 1, retracted at tx 2 (supersede)
+5 history: statement 4 Porto added at tx 2, live
+6 recall 'Porto': statement 4 ada livesIn Porto (source: chat 2026-11-02, confidence 0.9)
+7 recall 'Lisbon' as of tx 1: statement 1 Lisbon, confidence 0.9
+```
+
+### Templates
+
+Four [quick-start templates](quickstarts/), each runnable with one line, offline and without an API key, and tested in CI against the packages built from this repository:
+
+<!-- type -->
+```sh
+uv run https://raw.githubusercontent.com/Volland/tiramemsu/v0.16.0/quickstarts/assistant/assistant.py
+claude mcp add memory -- tiramemsu-mcp --db .tiramemsu/memory.db --text-index --allow-merge
+uv run https://raw.githubusercontent.com/Volland/tiramemsu/v0.16.0/quickstarts/sanctions-screening/screening.py
+npx degit Volland/tiramemsu/quickstarts/research-notes#v0.16.0 my-notes && cd my-notes && npm install && npm start
+```
+
+They are a correctable [assistant](quickstarts/assistant/) (Python and Node.js), [project memory for a coding agent](quickstarts/coding-agent/) over MCP, [sanctions screening](quickstarts/sanctions-screening/) with two clocks and stored Datalog rules, and [research notes](quickstarts/research-notes/) that cite their sources and know when an answer goes stale. Four [demos](demos/) show one behavior each: rewind, branch and review, provable erasure and a stale answer.
+
+### In Rust
 
 From [`crates/tiramemsu/examples/quickstart.rs`](crates/tiramemsu/examples/quickstart.rs). Run it with `cargo run -p tiramemsu --example quickstart`.
 

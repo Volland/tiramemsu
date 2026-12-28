@@ -1,7 +1,7 @@
 # eyeron conformance subset
 
 Examples and their expected output (`output/`) copied from
-[eyeron](https://github.com/eyereasoner/eyeron) at commit `c4adb8c` (they still pass on the pinned `e762581`, eyereasoner/eyeron#25 on upstream `804488d`)
+[eyeron](https://github.com/eyereasoner/eyeron) at commit `c4adb8c` (they still pass on the pinned `e762581`, eyereasoner/eyeron#25 on upstream `804488d`); `variable-predicate-dependency` and its golden are from eyeron 0.9.4, where a negative cycle through `log:notIncludes` trips an inference fuse and yields no conclusions
 (`examples/` and `examples/output/`), MIT license, copyright Jos De Roo,
 KNoWS office of IDLab, Ghent University - imec (see `LICENSE-eyeron.md`).
 

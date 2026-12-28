@@ -31,7 +31,7 @@ pub const TM_SEGMENT_FROM: &str = "urn:tiramemsu:tm:segmentFrom";
 /// `tm:run tm:segmentTo dt`: the bounded end of the segment being reasoned.
 pub const TM_SEGMENT_TO: &str = "urn:tiramemsu:tm:segmentTo";
 
-/// `time:localTime`, rewritten to `tm:run tm:now` so it reads the pinned clock.
+/// `time:localTime`: eyeron answers it with the run's pinned clock (`ReasonerOptions::now`).
 pub const TIME_LOCAL_TIME: &str = eyeron::ast::TIME_LOCAL_TIME;
 /// `log:notIncludes` (negation as failure: non-monotonic).
 pub const LOG_NOT_INCLUDES: &str = eyeron::ast::LOG_NOT_INCLUDES;

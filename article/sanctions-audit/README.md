@@ -33,6 +33,10 @@ Every program, query and result in the article is a test in `crates/tiramemsu/te
 
 Run them with `LEANELPI_DIST=… cargo test -p tiramemsu --features elpi --test elpi_sanctions`. The Rust snippets in the article are trimmed from that file (helper names such as `sys_author` stand for `Value::iri(vocab::SYS_AUTHOR)`). A change to the ELPI prelude, the builtins, the temporal syntax or supersede means re-running them and updating the text.
 
+## Try it without Rust
+
+[`quickstarts/sanctions-screening`](../../quickstarts/sanctions-screening/) is the runnable companion: the same cast and dates from the Python package, with the policy written in Datalog instead of ELPI. It covers four sections (the decision record, two clocks and three answers, the look-back and the guard) and leaves out what needs ELPI: what-if with `=>`, rule properties with `pi`, the false positive and the rule change. Its guard follows ownership two hops and refuses payments recorded after the payee was known to be blocked, where the article's ELPI guard reads `tm.added`.
+
 The regulatory framing (EU and UK: more than 50%; US OFAC: 50% or more, in aggregate) is simplified and is not legal advice. The names, companies and lists are invented.
 
 ## Publishing on Substack

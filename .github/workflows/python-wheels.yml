@@ -4,6 +4,8 @@
 # - A `v*` tag (the release tag) builds and publishes.
 # - A manual run builds; it publishes only when `publish` is checked.
 # - Wheels are abi3 (one per platform, CPython 3.9 and later); the sdist builds from source.
+# - `tiramemsu-langgraph` (integrations/langgraph) is pure Python: one wheel and an sdist,
+#   published after `tiramemsu`, which it depends on, at the same version.
 name: Python wheels
 
 on:
@@ -76,6 +78,32 @@ jobs:
           name: sdist
           path: bindings/python/dist
 
+  # tiramemsu-langgraph: a pure-Python wheel and sdist, checked with twine. Its version must be
+  # the workspace version, since it pins tiramemsu to the same minor.
+  langgraph:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build and check
+        working-directory: integrations/langgraph
+        run: |
+          workspace=$(sed -n 's/^version = "\(.*\)"/\1/p' ../../Cargo.toml | head -1)
+          package=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml | head -1)
+          if [ "$workspace" != "$package" ]; then
+            echo "tiramemsu-langgraph $package differs from the workspace version $workspace" >&2
+            exit 1
+          fi
+          python -m pip install build twine
+          python -m build
+          python -m twine check --strict dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: langgraph
+          path: integrations/langgraph/dist
+
   publish:
     needs: [wheels, sdist]
     if: startsWith(github.ref, 'refs/tags/v') || inputs.publish
@@ -87,10 +115,41 @@ jobs:
     permissions:
       id-token: write
     steps:
+      # Only this project's files: the langgraph artifact belongs to another PyPI project,
+      # which this project's trusted publisher may not create.
       - uses: actions/download-artifact@v4
         with:
+          pattern: wheel-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist
+          # A manual rerun after a partial upload skips the files PyPI already has.
+          skip-existing: true
+
+  # After tiramemsu itself, so `pip install tiramemsu-langgraph` resolves its dependency.
+  publish-langgraph:
+    needs: [publish, langgraph]
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish
+    runs-on: ubuntu-latest
+    # The PyPI project tiramemsu-langgraph trusts this repository, this workflow file and this
+    # environment. It has its own environment: with `pypi`, the token exchange matches the
+    # tiramemsu publisher first, and a tiramemsu token may not create another project.
+    environment:
+      name: pypi-langgraph
+      url: https://pypi.org/project/tiramemsu-langgraph/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: langgraph
+          path: dist
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist

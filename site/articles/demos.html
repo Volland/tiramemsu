@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demos: tiramemsu</title>
+<meta name="description" content="Four short recordings of tiramemsu, each made from a checked-in script: rewind, branch and review, provable erasure and a stale answer.">
+<link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="../"><img src="../assets/logo.svg" alt="">Tiramemsu</a>
+  <nav class="menu"><a href="../#features">Features</a><a href="../#start">Quick start</a><a href="./" aria-current="page">Articles</a><a href="../datalog/">Datalog</a><a href="../elpi/">ELPI</a><a href="../paper/">Papers</a><a href="https://github.com/Volland/tiramemsu">GitHub</a></nav>
+</div></header>
+
+<article class="post">
+<h1>Demos</h1>
+<p class="meta">Tiramemsu articles · 27 December 2026</p>
+
+<p>Each recording is one Python script run in a terminal, one numbered step per line. The scripts are in <a href="https://github.com/Volland/tiramemsu/tree/main/demos"><code>demos/</code></a>, CI runs them on every commit and compares their output with a checked-in transcript, and <code>scripts/record-demos.sh</code> renders the recordings again from the scripts alone. To run one yourself, install the package and start it: <code>pip install tiramemsu</code>, then <code>python demo.py</code>.</p>
+
+<h2>Rewind</h2>
+<p>A fact and its embedding are stored, then corrected. The same question asked of memory as it was before the correction finds the old fact, with its old vector score; asked of memory now, it finds the new one.</p>
+<video controls preload="metadata" width="1200" height="700" style="max-width:100%;height:auto" src="../assets/demos/rewind.mp4"></video>
+
+<h2>Branch and review</h2>
+<p>A planner agent works in a fork while the team changes the same fact. The merge-back preview reports the conflict and a digest, the planner files a merge request, the reviewer approves the resolution by its digest, the merge applies, and undoing it restores the team's date. Every step stays in history.</p>
+<video controls preload="metadata" width="1200" height="700" style="max-width:100%;height:auto" src="../assets/demos/branch-and-review.mp4"></video>
+
+<h2>Provable erasure</h2>
+<p>A sensitive value is sealed with its subject's key when it is written. Erasing the subject destroys the key: every statement and every point in history stays, the value reads <code>sys:Erased</code>, its embeddings and text hits are gone, bundles withhold it, and a byte scan of the file and its WAL finds no plaintext.</p>
+<video controls preload="metadata" width="1200" height="700" style="max-width:100%;height:auto" src="../assets/demos/provable-erasure.mp4"></video>
+
+<h2>Stale answer</h2>
+<p>An answer is saved with the statements it rests on. When one of them is superseded, the next check reports the answer stale and names the event; a refresh gives the new answer.</p>
+<video controls preload="metadata" width="1200" height="700" style="max-width:100%;height:auto" src="../assets/demos/stale-answer.mp4"></video>
+
+<h2>Planned</h2>
+<p><strong>Poisoned memory</strong>: trace everything one bad source contributed and roll it back in one transaction. It waits for the taint trace planned for 0.17.</p>
+
+<p>For whole programs rather than single behaviors, start from a <a href="https://github.com/Volland/tiramemsu/blob/main/quickstarts/README.md">quick-start template</a>.</p>
+</article>
+</body>
+</html>

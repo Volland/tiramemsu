@@ -397,7 +397,10 @@ impl TermDict {
             .filter(|t| t.tag == tag)
             .ok_or_else(|| unknown(id))?;
         if t.tag == Tag::Sealed {
-            return self.keys.clone().unseal(&mut crate::seal::SqlKeys(exec), &t.lex);
+            return self
+                .keys
+                .clone()
+                .unseal(&mut crate::seal::SqlKeys(exec), &t.lex);
         }
         let dt = match t.dt {
             Some(dt) => self.iri(exec, dt)?,
@@ -495,7 +498,9 @@ pub fn lookup_value(store: &dyn crate::store::ReadStore, v: &Value) -> Result<Op
                 dt,
                 lang: spec.lang,
             };
-            Ok(store.term_id(&k)?.map(|id| ObjectId::from_unsigned(spec.tag, id as u64)))
+            Ok(store
+                .term_id(&k)?
+                .map(|id| ObjectId::from_unsigned(spec.tag, id as u64)))
         }
     }
 }

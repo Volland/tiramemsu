@@ -112,7 +112,10 @@ fn layout_three_gains_the_sync_tables() {
         w.delete_table(ORIGIN).unwrap();
         w.delete_table(SYNC_PEER).unwrap();
         w.open_table(INFO).unwrap().insert("layout", "3").unwrap();
-        w.open_table(META).unwrap().insert("format_version", 8).unwrap();
+        w.open_table(META)
+            .unwrap()
+            .insert("format_version", 8)
+            .unwrap();
         w.commit().unwrap();
     }
     let s = RedbStore::open(&p, RedbOptions::default()).unwrap();
@@ -123,7 +126,12 @@ fn layout_three_gains_the_sync_tables() {
     let r = db.begin_read().unwrap();
     assert_eq!(r.open_table(ORIGIN).unwrap().len().unwrap(), 0);
     assert_eq!(
-        r.open_table(META).unwrap().get("format_version").unwrap().unwrap().value(),
+        r.open_table(META)
+            .unwrap()
+            .get("format_version")
+            .unwrap()
+            .unwrap()
+            .value(),
         tm_core::storage::FORMAT_VERSION
     );
 }

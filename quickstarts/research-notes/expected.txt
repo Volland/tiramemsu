@@ -1,0 +1,11 @@
+1 four notes with source, page and confidence layers: statements 4, 8, 12, 16, tx 1
+2 recall #1: statement 12 (blog-2019, p. 1, confidence 0.4) text rank 1, vector rank 1
+2 recall #2: statement 8 (sql-2011, p. 3, confidence 0.95) text rank 2, vector rank 2
+2 recall #3: statement 4 (snodgrass-1999, p. 12, confidence 0.9) text rank null, vector rank 3
+3 answer: statement 21 "SQL:2011 added system-versioned tables." cites statements 8
+4 saved answer "sql-2011": 2 rows, rests on statements 8, 12, fresh
+5 signed bundle of the answer: 3 statements, valid true
+6 the same bundle with its answer edited: valid false
+7 check: "sql-2011" is stale (supportRetracted), event retracts statement 12
+8 refreshed: 1 row, rests on statements 8, fresh
+9 answer statement 21 live: true

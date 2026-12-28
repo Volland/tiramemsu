@@ -1,0 +1,48 @@
+{
+  "name": "@tiramemsu/ai-sdk",
+  "version": "0.16.0",
+  "description": "tiramemsu memory for the Vercel AI SDK: recall with evidence, corrections that keep the old fact, forgetting that stays in history",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./middleware": {
+      "types": "./dist/middleware.d.ts",
+      "default": "./dist/middleware.js"
+    }
+  },
+  "files": ["dist", "README.md"],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p . --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@tiramemsu/node": "file:../../bindings/node"
+  },
+  "peerDependencies": {
+    "ai": "^7.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "ai": "^7.1.0",
+    "typescript": "^5.0.0",
+    "vitest": "^2.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Volland/tiramemsu.git",
+    "directory": "integrations/ai-sdk"
+  },
+  "bugs": "https://github.com/Volland/tiramemsu/issues",
+  "homepage": "https://github.com/Volland/tiramemsu/tree/main/integrations/ai-sdk",
+  "author": "Volodymyr Pavlyshyn",
+  "keywords": ["ai", "ai-sdk", "vercel", "memory", "agent-memory", "bitemporal", "knowledge-graph"],
+  "engines": { "node": ">=20" },
+  "publishConfig": { "access": "public" }
+}

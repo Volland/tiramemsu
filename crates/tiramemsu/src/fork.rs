@@ -141,7 +141,14 @@ pub(crate) fn clone_file(src: &Path, dst: &Path, mode: CopyMode) -> Result<CopyM
         }
     }
     let copied = std::fs::copy(src, dst)
-        .and_then(|_| std::fs::File::open(dst)?.sync_all())
+        // opened for writing: on Windows `sync_all` (`FlushFileBuffers`) needs write
+        // access, and a read-only handle fails with "Access is denied"
+        .and_then(|_| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(dst)?
+                .sync_all()
+        })
         .map_err(|e| fail(format!("copy failed: {e}")));
     if let Err(e) = copied {
         let _ = std::fs::remove_file(dst);
