@@ -35,6 +35,16 @@
   <li class="card"><h3><a href="vector-cookbook.html">Vector cookbook: indexes, embeddings and search in every language</a></h3><p>Copyable samples: create and drop vector indexes, add embeddings and search them from Cypher, SPARQL, Rust, Python, Node.js and MCP, search in the past, backfill, and the rules and errors.</p></li>
   <li class="card"><h3><a href="recall-review-recheck.html">Recall, review, recheck</a></h3><p>How an agent’s memory finds things by words, sees where sources disagree, and knows when a saved answer has gone stale.</p></li>
 </ul>
+<h2>Plug into your agent</h2>
+<p>Memory for the framework or tool your agent already runs in.</p>
+<ul class="list-articles">
+  <li class="card"><h3><a href="whats-new-0-16.html">Tiramemsu 0.16: memory for the agent you already have</a></h3><p>The release notes: LangGraph, CrewAI and LlamaIndex memory, checked ingest from conversations, a Claude Code plugin, MCP resources and prompts, and one-line templates.</p></li>
+  <li class="card"><h3><a href="langgraph-memory.html">LangGraph memory that keeps its past</a></h3><p>A LangGraph store and checkpointer on one file: deletes become retractions with a reason, hits carry evidence, and a checkpoint reads the memory as it was at that step.</p></li>
+  <li class="card"><h3><a href="framework-memory.html">CrewAI and LlamaIndex memory that never forgets</a></h3><p>tiramemsu behind CrewAI’s unified Memory and LlamaIndex’s chat store and memory blocks: forget becomes a retraction with a reason, hits carry evidence, the past stays readable, with the history query for a forgotten record.</p></li>
+  <li class="card"><h3><a href="ingest-memory.html">Ingest conversations into memory without letting the model decide</a></h3><p>Your model proposes facts; rules check the vocabulary, the quote and the time, conflicts wait for you, and the plan is applied into the memory or a fork.</p></li>
+  <li class="card"><h3><a href="claude-code-plugin.html">Project memory that follows your git branches</a></h3><p>One memory per repository, a fork per feature branch, merge-back when the branch merges, and saved answers and prompts over MCP.</p></li>
+  <li class="card"><h3><a href="mcp-memory.html">Give your agent a memory over MCP</a></h3><p>Setting up tiramemsu-mcp in Claude Code and Claude Desktop: the tools, read-only mode, budgets, provenance coverage and a sample session.</p></li>
+</ul>
 <h2>Agents and use cases</h2>
 <p>Putting the memory to work.</p>
 <ul class="list-articles">
@@ -46,8 +56,6 @@
   <li class="card"><h3><a href="whats-new-0-13.html">Tiramemsu 0.13: memory you can undo</a></h3><p>The release notes: tag a moment, diff any two moments and revert to a tag without deleting anything, in every package and over MCP, plus redb 5.</p></li>
   <li class="card"><h3><a href="how-checkpoints-work.html">How checkpoints work</a></h3><p>Tags as statements, a diff read from the event log, revert as retract-then-restore with fresh ids, the bookkeeping rule a property test found, previews that burn ids, and one implementation for SQLite and redb.</p></li>
   <li class="card"><h3><a href="memory-checkpoints.html">Checkpoints for agent memory: tag, diff, revert</a></h3><p>Name a moment, see exactly what changed since, and go back to it without deleting anything, from Python, the command line and MCP.</p></li>
-  <li class="card"><h3><a href="framework-memory.html">CrewAI and LlamaIndex memory that never forgets</a></h3><p>tiramemsu behind CrewAI’s unified Memory and LlamaIndex’s chat store and memory blocks: forget becomes a retraction with a reason, hits carry evidence, the past stays readable, with the history query for a forgotten record.</p></li>
-  <li class="card"><h3><a href="mcp-memory.html">Give your agent a memory over MCP</a></h3><p>Setting up tiramemsu-mcp in Claude Code and Claude Desktop: the tools, read-only mode, budgets, provenance coverage and a sample session.</p></li>
   <li class="card"><h3><a href="causal-temporal-event-graphs.html">Causal-temporal event graphs on Tiramemsu</a></h3><p>Agent traces that say what caused what: the CTEG model, why it matters for multi-agent workflows, and how statement ids and two clocks check and query it in SPARQL, on the real trace of the agent that wrote the article.</p></li>
   <li class="card"><h3><a href="transitional-modeling.html">Who said what, when, and how sure</a></h3><p>Transitional modeling in an agent’s memory: posits and assertions with signed reliability, two time axes, a boundary rule, and information in effect resolved on read, checked against the paper’s Archie example. Every result is a test.</p></li>
   <li class="card"><h3><a href="journeys-in-time.html">Journeys that respect time</a></h3><p>Time-respecting paths in SPARQL and Cypher, earliest arrival, and how a query says whether its paths were complete.</p></li>

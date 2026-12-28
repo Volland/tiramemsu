@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tiramemsu 0.16: memory for the agent you already have: tiramemsu</title>
+<meta name="description" content="Tiramemsu 0.16.0 brings memory that never forgets to LangGraph, CrewAI and LlamaIndex, adds tiramemsu-ingest for validated writes from conversations and documents, a Claude Code plugin whose memory follows git branches, MCP resources and prompts, and one-line quick-start templates.">
+<link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="../"><img src="../assets/logo.svg" alt="">Tiramemsu</a>
+  <nav class="menu"><a href="../features.html">Features</a><a href="../#start">Quick start</a><a href="./" aria-current="page">Articles</a><a href="../datalog/">Datalog</a><a href="../elpi/">ELPI</a><a href="../paper/">Papers</a><a href="https://github.com/Volland/tiramemsu">GitHub</a></nav>
+</div></header>
+
+<article class="post">
+<h1>Tiramemsu 0.16: memory for the agent you already have</h1>
+<p class="meta">Release notes · 28 December 2026</p>
+
+<p>Until now, using tiramemsu meant writing to it yourself: open a file, assert, supersede, recall. Most agents are not written that way. They run inside LangGraph, CrewAI or LlamaIndex, or they are Claude Code working in a repository, and their memory is whatever that framework gives them. Those memories overwrite and delete. When the agent forgets something, nobody can ask later what it knew, or why it changed its mind.</p>
+<p>Tiramemsu 0.16.0 goes to those agents instead of asking them to come to it:</p>
+<ul>
+  <li><strong>Framework memory.</strong> A LangGraph store and checkpointer, CrewAI storage, and a LlamaIndex chat store and memory block, all on one tiramemsu file. Your code changes by a constructor argument. A delete becomes a retraction with a reason, and the past stays readable.</li>
+  <li><strong>Ingest.</strong> <code>tiramemsu-ingest</code> turns conversations and documents into memory writes with your own model. Rules, not the model, decide what is written, and nothing is written until you apply the plan.</li>
+  <li><strong>Claude Code.</strong> A plugin keeps one memory per repository and gives every feature branch its own fork, merged back when the branch is.</li>
+  <li><strong>MCP resources and prompts.</strong> Saved answers become resources a client can subscribe to, and four prompts teach an agent how to use the tools the server offers.</li>
+  <li><strong>A one-line start.</strong> Four templates and four demos, each run in CI against the published packages.</li>
+</ul>
+
+<div class="note"><strong>Upgrading.</strong> No storage format change: SQLite stays at format 10 and redb at layout 5, so a 0.15 file opens as it is. The Python companions require <code>tiramemsu&gt;=0.16.0,&lt;0.17</code>.
+<br><code>pip install -U tiramemsu</code> · <code>pip install tiramemsu-langgraph</code> · <code>pip install "tiramemsu-memory[crewai]"</code> · <code>pip install "tiramemsu-memory[llamaindex]"</code> · <code>pip install tiramemsu-ingest</code> · <code>cargo add tiramemsu</code> · <code>cargo install tiramemsu-cli tiramemsu-mcp</code></div>
+
+<div class="note"><strong>Not on npm yet.</strong> The Node.js packages for 0.16, <code>@tiramemsu/node</code> and the new Vercel AI SDK package <code>@tiramemsu/ai-sdk</code>, are built and tested but not yet published to npm. This page will link them when they are. Until then, the Node.js template below and the <a href="https://github.com/Volland/tiramemsu/tree/main/integrations/ai-sdk">AI SDK package</a> work only from a checkout of the repository.</div>
+
+<h2>Start in one line</h2>
+<p>The <code>assistant</code> template remembers where someone lives, is corrected, and then answers from the present and from the past. It needs <a href="https://docs.astral.sh/uv/">uv</a>, no API key and no network after the first install:</p>
+<pre><code>uv run https://raw.githubusercontent.com/Volland/tiramemsu/v0.16.0/quickstarts/assistant/assistant.py</code></pre>
+<pre><code>1 remember: ada livesIn Lisbon -&gt; statement 1, tx 1
+2 correct: Lisbon -&gt; Porto, statement 1 superseded by 4, tx 2
+3 now: ada lives in Porto
+4 as of tx 1: ada lives in Lisbon
+5 history: statement 1 Lisbon added at tx 1, retracted at tx 2 (supersede)
+5 history: statement 4 Porto added at tx 2, live
+6 recall 'Porto': statement 4 ada livesIn Porto (source: chat 2026-11-02, confidence 0.9)
+7 recall 'Lisbon' as of tx 1: statement 1 Lisbon, confidence 0.9</code></pre>
+<p>That output is from the published 0.16.0 package. The correction did not erase Lisbon: line 4 still reads it as of the first transaction, and line 5 says when and why it stopped being true.</p>
+<p>The other templates follow the same pattern. <code>sanctions-screening</code> stores its screening policy as Datalog and refuses a late payment at commit. <code>coding-agent</code> is project memory over MCP. <code>research-notes</code> keeps notes with their sources and stores a cited answer that goes stale when a source changes; it is the Node.js template that waits for npm. The <a href="https://github.com/Volland/tiramemsu/tree/main/quickstarts">templates</a> each have their start line, and <a href="demos.html">the demos page</a> plays four short recordings: rewind with vectors, branch and review, provable erasure, and a stale answer.</p>
+
+<h2>Memory for your framework</h2>
+<p>Each framework package keeps its framework’s interface and changes what happens underneath. Three rules hold in all of them:</p>
+<ul>
+  <li><strong>A delete is a retraction.</strong> It is a transaction with <code>sys:reason</code> and <code>sys:author</code>, and the old value stays in history.</li>
+  <li><strong>An update is a supersede.</strong> An update that changes nothing commits nothing.</li>
+  <li><strong>Search returns evidence.</strong> Each hit carries its statement id, source and confidence, and you can read the store as of a past transaction.</li>
+</ul>
+<ul>
+  <li><strong>LangGraph</strong>: <code>tiramemsu-langgraph</code>. <code>TiramemsuStore</code> is a <code>BaseStore</code> (sync and async) that maps a namespace to a named graph and each value field to a statement, and searches with hybrid recall. <code>TiramemsuSaver</code> is a checkpointer that passes LangGraph’s conformance suite at level FULL. <code>store_view</code> reads the memory as it was at any checkpoint. <a href="langgraph-memory.html">Read the article</a>.</li>
+  <li><strong>CrewAI and LlamaIndex</strong>: <code>tiramemsu-memory</code>. In CrewAI, <code>TiramemsuStorage</code> is the storage backend, and after <code>register()</code> a plain <code>Memory(storage="tiramemsu:crew.tiramemsu")</code> opens it. In LlamaIndex, there is a chat store and a long-term memory block in LlamaIndex. <a href="framework-memory.html">Read the article</a>.</li>
+  <li><strong>Any framework, or none</strong>: <code>tiramemsu-ingest</code>. Pass it a function that calls your model. Every candidate fact is checked against your vocabulary. Its quote must appear in the source, and relative times such as “since last March” are resolved against the message time. Conflicts wait for you to resolve them. Ingesting the same source again plans nothing while its facts are still live, and a recorded run replays without the model. <a href="ingest-memory.html">Read the article</a>.</li>
+</ul>
+
+<h2>Claude Code and MCP</h2>
+<p>The Claude Code plugin installs from this repository:</p>
+<pre><code>/plugin marketplace add Volland/tiramemsu
+/plugin install tiramemsu@tiramemsu</code></pre>
+<p>It needs <code>tiramemsu-mcp</code> on your <code>PATH</code> (<code>cargo install tiramemsu-mcp --locked</code>) and never downloads it. The memory lives in the repository’s git directory, so every worktree shares it and nothing lands in the working tree. On a feature branch, memory calls go to that branch’s fork. When the branch is merged, the plugin offers to merge the memory back and applies it only when the preview is clean; otherwise it records a request for a person. Reviewer mode starts the server read-only. The hooks are POSIX shell over <code>git</code> and <code>jq</code>.</p>
+<p>The server itself learned two things every MCP client can use. Each saved answer is a resource (<code>tiramemsu://answers/&lt;name&gt;</code>) with a <code>pending</code> flag, and the server sends a notification when a write may have made it stale. Four prompts (<code>record-what-you-learned</code>, <code>check-before-you-answer</code>, <code>work-on-a-branch</code>, <code>review-a-merge</code>) are built from the tools the server lists, so a read-only server never suggests a write. <a href="claude-code-plugin.html">Read the article</a>.</p>
+
+<h2>Also in 0.16.0</h2>
+<ul>
+  <li><strong>Node.js typings fixed.</strong> <code>OnConflict</code> now declares the values the engine accepts, <code>"keep_both" | "prefer_parent" | "prefer_child"</code>.</li>
+  <li><strong>Templates are tested.</strong> CI runs every template and demo against the packages built from the commit, offline on Linux, and fails if a README quotes code that is not in the tested file.</li>
+</ul>
+
+<h2>What is not in it</h2>
+<ul>
+  <li><strong>The npm packages.</strong> See the note above.</li>
+  <li><strong>Windows for the Claude Code hooks.</strong> They need a POSIX shell.</li>
+  <li><strong>A bundled model.</strong> <code>tiramemsu-ingest</code> calls the model you pass. Its README has wrappers for Anthropic, OpenAI, Ollama and LiteLLM, which are not dependencies.</li>
+  <li><strong>Expiry in the LangGraph store.</strong> A put with a TTL raises <code>NotImplementedError</code> and writes nothing.</li>
+  <li><strong>Access control.</strong> Per-user and per-thread scopes are named graphs, which keeps memories apart but does not secure them.</li>
+</ul>
+<p>The full list is in the <a href="https://github.com/Volland/tiramemsu/blob/main/CHANGELOG.md">changelog</a>.</p>
+
+<p><a href="langgraph-memory.html">Next: LangGraph memory that keeps its past →</a></p>
+</article>
+
+<footer><div class="wrap">
+  <span>Tiramemsu · MIT OR Apache-2.0 · <a href="https://github.com/Volland/tiramemsu">github.com/Volland/tiramemsu</a></span>
+  <span><a href="https://bsky.app/profile/tiramemsu.com" rel="me">Bluesky @tiramemsu.com</a> · <a href="https://fosstodon.org/@vpavlyshyn" rel="me">Mastodon @vpavlyshyn@fosstodon.org</a></span>
+  <span><a href="../">Home</a> · <a href="./">All articles</a></span>
+  <span><a href="../impressum.html">Impressum</a> · <a href="../datenschutz.html">Datenschutz</a> · <a href="../agb.html">AGB</a></span>
+</div></footer>
+</body>
+</html>

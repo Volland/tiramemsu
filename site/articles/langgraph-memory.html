@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LangGraph memory that keeps its past: tiramemsu</title>
+<meta name="description" content="tiramemsu-langgraph is a LangGraph store and checkpointer on one tiramemsu file: a delete becomes a retraction with a reason, every earlier value stays readable, search hits carry evidence, and a checkpoint can read the memory as it was at that step.">
+<link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="../"><img src="../assets/logo.svg" alt="">Tiramemsu</a>
+  <nav class="menu"><a href="../#features">Features</a><a href="../#start">Quick start</a><a href="./" aria-current="page">Articles</a><a href="../datalog/">Datalog</a><a href="../elpi/">ELPI</a><a href="../paper/">Papers</a><a href="https://github.com/Volland/tiramemsu">GitHub</a></nav>
+</div></header>
+
+<article class="post">
+<h1>LangGraph memory that keeps its past</h1>
+<p class="meta">Tiramemsu articles · 28 December 2026</p>
+
+<p>LangGraph gives an agent two kinds of memory. A store holds long-term facts as namespaced JSON items, shared across threads. A checkpointer holds the state of each thread, step by step. The stores LangGraph ships overwrite an item on <code>put</code> and drop it on <code>delete</code>. When a user moves from Lviv to Kyiv, the old city is gone. When an agent deletes a fact it should have kept, nobody can say later what it knew, or who told it to forget.</p>
+<p><code>tiramemsu-langgraph</code> is a Python package with a LangGraph store, <code>TiramemsuStore</code>, and a checkpointer, <code>TiramemsuSaver</code>. Both write to one tiramemsu file. Your graph code does not change: you pass them as <code>store=</code> and <code>checkpointer=</code>. Underneath, a delete becomes a retraction with a reason, every earlier value stays readable, search hits come with the store’s evidence, and any checkpoint can read the memory as it was at that step.</p>
+<p>Every example below was run against the published packages (<code>tiramemsu-langgraph</code> 0.16.0, <code>tiramemsu</code> 0.16.0, <code>langgraph</code> 1.3.6), each in an empty directory. The <code># →</code> comments show what it printed.</p>
+
+<ul class="toc">
+  <li><a href="#install">Install</a></li>
+  <li><a href="#store">A store that keeps the past</a></li>
+  <li><a href="#search">Search: words and vectors</a></li>
+  <li><a href="#evidence">Evidence and provenance</a></li>
+  <li><a href="#saver">The checkpointer in a real graph</a></li>
+  <li><a href="#forks">Thread forks</a></li>
+  <li><a href="#limits">Limits</a></li>
+  <li><a href="#cost">What it costs</a></li>
+</ul>
+
+<h2 id="install">Install</h2>
+<pre><code>pip install tiramemsu-langgraph            # store and checkpointer
+pip install "tiramemsu-langgraph[forks]"   # plus thread forks (needs langgraph)</code></pre>
+<p>The package depends on <code>tiramemsu</code> of the same minor version and on <code>langgraph-checkpoint&gt;=4,&lt;5</code>. It is pure Python over the <code>tiramemsu</code> binding, so there is nothing to compile.</p>
+
+<h2 id="store">A store that keeps the past</h2>
+<p>A namespace is a named graph, and an item is a node in it. Each top-level field of the item’s value is one statement. A put compares the new value with the live one and writes only the difference, in one transaction: a changed field is superseded, a removed field is retracted, a new field is asserted. Putting the same value again commits nothing.</p>
+<pre><code class="language-python">from tiramemsu import Database
+from tiramemsu_langgraph import TiramemsuStore
+
+db = Database("memory.tiramemsu", text_index=True)
+store = TiramemsuStore(db, author="support-bot", source="chat")
+ns = ("users", "ana")
+
+store.put(ns, "profile", {"city": "Lviv", "drink": "green tea"})
+with db.transact() as tx:
+    tx.tag("before-move")
+store.put(ns, "profile", {"city": "Kyiv", "drink": "green tea"})
+store.put(ns, "profile", {"city": "Kyiv", "drink": "green tea"})  # same value: commits nothing
+
+with store.provenance(reason="user asked to forget"):
+    store.delete(ns, "profile")
+
+print(store.get(ns, "profile"))
+# → None
+print(store.as_of("before-move").get(ns, "profile").value)
+# → {'city': 'Lviv', 'drink': 'green tea'}
+for change in store.history(ns, "profile"):
+    print(change.t, change.kind, change.value, change.author, change.source, change.reason)
+# → 1 put {'city': 'Lviv', 'drink': 'green tea'} support-bot chat None
+# → 3 put {'drink': 'green tea', 'city': 'Kyiv'} support-bot chat None
+# → 4 delete None support-bot chat user asked to forget</code></pre>
+<p>After the delete, <code>get</code> returns <code>None</code>, as LangGraph expects. The item is not gone, though. <code>store.as_of(ref)</code> returns a read-only store for a transaction number, a tag or an instant (<code>datetime</code>), and it reads the profile as it was before the move. <code>store.history(namespace, key)</code> lists every change of the item, oldest first, with the value after each transaction and who wrote it, from where and why.</p>
+<p>Read the history closely. Transaction 2 is the tag, which touches no item, so it is not listed. The second put with the same value is not listed either, because it wrote nothing. The delete carries the reason from the <code>provenance</code> block; without one, the store records <code>langgraph delete</code>. Notice also that <code>drink</code> now comes before <code>city</code>. The changed field is a new statement, so the store does not keep the key order of the value you put.</p>
+<p>For more on reading a memory at a past moment, see <a href="time-travel.html">Time travel</a> and <a href="memory-checkpoints.html">Memory checkpoints</a>.</p>
+
+<h2 id="search">Search: words and vectors</h2>
+<p>Search works with LangGraph’s <code>IndexConfig</code>. For each indexed path present in a value, a put also writes one string statement holding that text. When <code>embed</code> is set, the store calls your embedder before the write transaction and stores the vector on the same statement. A search with a <code>query</code> is then one hybrid recall: a text search and a vector search over the namespace prefix, fused by reciprocal rank.</p>
+<p>The store never calls a model itself. Embeddings come from <code>IndexConfig.embed</code>, in your process. It takes what LangGraph takes there: a LangChain <code>Embeddings</code> object, a function, or a <code>"provider:model"</code> string. The embedder below is a stand-in with one dimension per topic, so the example needs no API key.</p>
+<pre><code class="language-python">from tiramemsu import Database
+from tiramemsu_langgraph import TiramemsuStore
+
+def embed(texts):  # stand-in for a real model: one dimension per topic
+    topics = [{"tea", "coffee", "drinks"}, {"flights", "lisbon", "travel"}]
+    return [[len(set(t.lower().split()) &amp; topic) + 0.01 for topic in topics] for t in texts]
+
+store = TiramemsuStore(
+    Database("search.tiramemsu", text_index=True),
+    index={"dims": 2, "embed": embed, "fields": ["text"]},
+    author="support-bot",
+)
+ns = ("users", "ana")
+store.put(ns, "m1", {"text": "Ana drinks green tea every morning", "priority": 7})
+store.put(ns, "m2", {"text": "Ana booked flights to Lisbon", "priority": 3})
+store.put(ns, "m3", {"text": "door code 4471"}, index=False)  # no index text, no vector
+
+print([h.key for h in store.search(ns, query="drinks", limit=1)])   # words and vector
+# → ['m1']
+print([h.key for h in store.search(ns, query="coffee", limit=1)])   # no shared word: the vector
+# → ['m1']
+print([h.key for h in store.search(ns, query="door code")])         # m3 has no index text
+# → ['m2', 'm1']
+print([h.key for h in store.search(ns, filter={"priority": {"$gte": 5}})])
+# → ['m1']
+print([h.key for h in store.search(ns)])                        # no query: newest first
+# → ['m3', 'm2', 'm1']</code></pre>
+<p>“coffee” appears in no memory, and the search still finds the tea memory through the vector. “door code” shows two other things. The item put with <code>index=False</code> never comes back from a query, because it has no index text and no vector. And the vector channel always returns the nearest vectors it has, even when none of them is close. If you need a cut-off, read the similarity, which the next section shows.</p>
+<p>A few rules from the README, all of which the code follows:</p>
+<ul>
+  <li><code>fields</code> defaults to <code>["$"]</code>, the whole value as JSON text. Paths use LangGraph’s syntax (<code>"a.b"</code>, <code>"tags[*]"</code>), and <code>index=[...]</code> on a put overrides them for that put.</li>
+  <li>Without <code>embed</code> and <code>dims</code>, search uses the text channel only. LangGraph’s own stores require both.</li>
+  <li>Filters take equality and <code>$eq</code>, <code>$ne</code>, <code>$gt</code>, <code>$gte</code>, <code>$lt</code> and <code>$lte</code> on top-level fields. Any other operator raises <code>ValueError</code> before anything is read.</li>
+  <li>A search ranks items by their best hit, then applies the filter, then <code>offset</code> and <code>limit</code>.</li>
+</ul>
+<p>How tiramemsu fuses the two channels, and why, is in <a href="hybrid-recall.html">Hybrid recall</a>.</p>
+
+<h2 id="evidence">Evidence and provenance</h2>
+<p>In <code>search</code>, each hit’s <code>score</code> is the fused rank score, not a cosine similarity. Code that compares scores with a similarity threshold has to change. <code>search_with_evidence</code> gives you the rest: the similarity, the lexical score, each channel’s rank, and the evidence of the statement that ranked the item.</p>
+<p>Who wrote a memory matters as much as what it says. <code>author</code> and <code>source</code> from the constructor go on every transaction. A <code>provenance</code> block overrides them for the writes inside it, and it can add a <code>reason</code> and a <code>confidence</code>. The confidence is written as a layer on each statement the block writes. The block is a context variable, so it follows <code>asyncio</code> tasks. The store never reads provenance from the value: a value with an <code>"author"</code> key is just data.</p>
+<p>Continuing the script above:</p>
+<pre><code class="language-python">with store.provenance(author="crm-import", source="crm", confidence=0.6, reason="from CRM"):
+    store.put(ns, "m2", {"text": "Ana booked flights to Lisbon in May", "priority": 3})
+
+r = lambda x: None if x is None else round(x, 3)
+for hit in store.search_with_evidence(ns, query="Lisbon travel"):
+    print(hit.item.key, r(hit.score), r(hit.similarity), r(hit.lexical),
+          hit.text_rank, hit.vector_rank, hit.confidence, hit.authors)
+# → m2 0.033 1.0 0.758 1 1 0.6 1
+# → m1 0.016 0.01 None None 2 None 1</code></pre>
+<p>The changed text of <code>m2</code> got a new index statement and a new vector, written by <code>crm-import</code> with confidence 0.6. It ranks first in both channels. <code>m1</code> comes back only from the vector channel, with a similarity of 0.01 and no text rank: this is the line a threshold would drop. Each hit also has <code>confirmations</code> and <code>added_at</code>.</p>
+<p>The same provenance is in <code>store.history</code>: an entry for that put would show <code>crm-import</code>, <code>crm</code> and <code>from CRM</code>.</p>
+
+<h2 id="saver">The checkpointer in a real graph</h2>
+<p><code>TiramemsuSaver</code> stores each checkpoint as a node with its thread, namespace, id, parent link, timestamp, metadata and serialized body. Channel values are written once per version, only when LangGraph names a new version, so an unchanged channel is not written again. Pending writes are nodes per task. Each <code>put</code> and each <code>put_writes</code> is one transaction. The saver passes LangGraph’s conformance suite (<code>langgraph-checkpoint-conformance</code> 0.0.3) at level FULL, in the package’s tests.</p>
+<p>Because the checkpoint is written in a transaction of the same file as the store, it knows the moment it was written. <code>saver.store_view(config, store)</code> returns a read-only store as of that moment. That answers a question LangGraph’s own stores cannot, because they keep only the current value: what did the agent remember at this step?</p>
+<p>The graph below remembers where Ana lives and answers from memory. It runs twice on one thread: first she lives in Lviv, then in Kyiv.</p>
+<pre><code class="language-python">from typing import TypedDict
+from langgraph.config import get_store
+from langgraph.graph import START, END, StateGraph
+from tiramemsu import Database
+from tiramemsu_langgraph import TiramemsuSaver, TiramemsuStore
+
+db = Database("agent.tiramemsu", text_index=True)
+store = TiramemsuStore(db, author="support-bot", source="chat")
+saver = TiramemsuSaver(db)
+
+class State(TypedDict, total=False):
+    city: str
+    reply: str
+
+def remember(state: State) -&gt; State:
+    get_store().put(("users", "ana"), "home", {"city": state["city"]})
+    return {}
+
+def answer(state: State) -&gt; State:
+    item = get_store().get(("users", "ana"), "home")
+    return {"reply": f"You live in {item.value['city']}"}
+
+g = StateGraph(State)
+g.add_node("remember", remember)
+g.add_node("answer", answer)
+g.add_edge(START, "remember")
+g.add_edge("remember", "answer")
+g.add_edge("answer", END)
+graph = g.compile(store=store, checkpointer=saver)
+
+config = {"configurable": {"thread_id": "ana-chat"}}
+print(graph.invoke({"city": "Lviv"}, config, durability="sync")["reply"])
+# → You live in Lviv
+first = graph.get_state(config).config          # the checkpoint after run one
+saver.tag(first, "ana-before-move")
+print(graph.invoke({"city": "Kyiv"}, config, durability="sync")["reply"])
+# → You live in Kyiv
+
+for snap in graph.get_state_history(config):
+    view = saver.store_view(snap.config, store)
+    home = view.get(("users", "ana"), "home")
+    print(snap.metadata["step"], snap.next, None if home is None else home.value)
+# → 6 () {'city': 'Kyiv'}
+# → 5 ('answer',) {'city': 'Kyiv'}
+# → 4 ('remember',) {'city': 'Lviv'}
+# → 3 ('__start__',) {'city': 'Lviv'}
+# → 2 () {'city': 'Lviv'}
+# → 1 ('answer',) {'city': 'Lviv'}
+# → 0 ('remember',) None
+# → -1 ('__start__',) None
+
+print(store.as_of("ana-before-move").get(("users", "ana"), "home").value)
+# → {'city': 'Lviv'}</code></pre>
+<p>Walk the history from the bottom. Before the first <code>remember</code> ran (step 0), the memory had no home at all. After it (step 1), the home was Lviv. The second run’s <code>remember</code> is pending at step 4, so that checkpoint still sees Lviv; from step 5 on, the memory says Kyiv. <code>saver.tag(config, name)</code> gives a checkpoint a tiramemsu tag, and the plain store can then read it by name, as the last line does.</p>
+<p>Two conditions make the boundaries exact. First, the store and the saver must share one file: pass them the same <code>Database</code>. With two files, <code>store_view</code> raises <code>ValueError</code> naming both. Second, pass <code>durability="sync"</code> when you need exact steps. Under LangGraph’s default <code>"async"</code> durability, a step’s checkpoint can commit after the next node’s store writes, so the view of that checkpoint may already include them.</p>
+<p>Thread deletion follows the same rule as item deletion. Continuing the script:</p>
+<pre><code class="language-python">saver.delete_thread("ana-chat")
+print(graph.get_state(config).values, store.get(("users", "ana"), "home").value)
+# → {} {'city': 'Kyiv'}
+rows = db.history().sparql("""SELECT DISTINCT ?why WHERE {
+  ?s ?p ?o ~ ?st . ?st tm:txRetracted ?t . ?t sys:reason ?why }""")
+print([str(r["why"]) for r in rows])
+# → ['langgraph delete_thread']</code></pre>
+<p>The thread is empty for LangGraph, and the long-term memory is untouched. The query reads the file’s history view: <code>~ ?st</code> binds each statement, <code>tm:txRetracted</code> is the transaction that retracted it, and that transaction carries the reason. <code>delete_for_runs</code> and <code>prune</code> retract the same way, with their own reasons. <code>prune("keep_latest")</code> keeps, per namespace, the latest checkpoint plus every ancestor and write its delta channels need. <code>copy_thread</code> copies the whole checkpoint tree in one transaction.</p>
+
+<h2 id="forks">Thread forks</h2>
+<p>Sometimes a thread should not write straight into shared memory. A planning run might be wrong, or a sub-agent might be untrusted. With <code>thread_forks=ForkConfig(dir)</code>, a write made while a graph runs with a <code>thread_id</code> goes to a fork of the file for that thread. The fork is created on the thread’s first write, and that thread’s reads use it from then on. Other threads, and calls made outside a graph run, use the parent file. <code>close_thread(thread_id)</code> merges the fork back if the merge is clean under <code>ForkConfig.policy</code>, and otherwise records a merge request for a reviewer.</p>
+<pre><code class="language-python">from typing import TypedDict
+from langgraph.config import get_store
+from langgraph.graph import START, END, StateGraph
+from tiramemsu import Database
+from tiramemsu_langgraph import ForkConfig, TiramemsuStore
+
+db = Database("main.tiramemsu", text_index=True)
+store = TiramemsuStore(db, author="planner", thread_forks=ForkConfig("forks"))
+store.put(("team",), "office", {"city": "Lviv"})        # outside a run: the parent file
+
+class State(TypedDict, total=False):
+    op: str
+
+def node(state: State) -&gt; State:
+    s = get_store()
+    if state["op"] == "learn":
+        s.put(("team",), "standup", {"time": "09:30"})
+    else:
+        s.delete(("team",), "office")
+    return {}
+
+g = StateGraph(State)
+g.add_node("node", node)
+g.add_edge(START, "node")
+g.add_edge("node", END)
+graph = g.compile(store=store)
+
+graph.invoke({"op": "learn"}, {"configurable": {"thread_id": "t1"}})
+print(store.thread_fork("t1"))
+# → forks/thread-t1.tiramemsu
+print(store.get(("team",), "standup"))                  # the parent does not see it yet
+# → None
+report = store.close_thread("t1")
+print(report["merged"], store.get(("team",), "standup").value)
+# → True {'time': '09:30'}
+
+graph.invoke({"op": "forget"}, {"configurable": {"thread_id": "t2"}})
+report = store.close_thread("t2", note="t2 wants to forget the office")
+print(report["merged"], store.get(("team",), "office").value)
+# → False {'city': 'Lviv'}
+print(report["request"]["reviewReasons"])
+# → [{'count': 2, 'kind': 'RetractsParent'}]
+
+# a reviewer approves the request it saw
+done = db.merge_back(store.thread_fork("t2"), expect=report["request"]["digest"])
+print(done["applied"], store.get(("team",), "office"))
+# → True None</code></pre>
+<p>Thread <code>t1</code> only added a fact, so its merge was clean and applied at once. Thread <code>t2</code> deleted a fact the parent holds. A thread that retracts the parent’s facts always needs review, so <code>close_thread</code> recorded a request instead, and the office stayed in Lviv. The reviewer then merged with <code>expect</code> set to the request’s digest, which applies exactly the change that was reviewed.</p>
+<p>LangGraph’s own fork, a replay from an earlier <code>checkpoint_id</code>, is different. It is a new checkpoint with an older parent, and it stays inside the one file. Thread forks are separate files, and they are opt-in, because a file per request is heavy. For more patterns, read <a href="using-forks.html">Using forks</a>.</p>
+
+<h2 id="limits">Limits</h2>
+<p>The store says no where it cannot keep LangGraph’s promise, rather than pretending:</p>
+<pre><code class="language-python">import asyncio
+from tiramemsu import Database
+from tiramemsu_langgraph import TiramemsuSaver, TiramemsuStore
+
+db = Database("limits.tiramemsu", text_index=True)
+store = TiramemsuStore(db)
+ns = ("users", "ana")
+store.put(ns, "profile", {"city": "Lviv"})
+
+try:
+    store.put(ns, "session", {"step": 1}, ttl=5)
+except NotImplementedError as e:
+    print("TTL:", e)
+# → TTL: TTL is not supported by TiramemsuStore. Use a store implementation that supports TTL or set ttl=None.
+print(store.get(ns, "session"))
+# → None
+
+try:
+    store.as_of(1).put(ns, "profile", {"city": "Rome"})
+except PermissionError as e:
+    print("as_of:", e)
+# → as_of: this store reads a past view and cannot write
+
+async def main():
+    await store.aput(ns, "pet", {"name": "Bruno"})
+    print((await store.aget(ns, "pet")).value)
+    print(await store.alist_namespaces())
+
+asyncio.run(main())
+# → {'name': 'Bruno'}
+# → [('users', 'ana')]</code></pre>
+<ul>
+  <li><strong>TTL is refused.</strong> <code>supports_ttl</code> is <code>False</code>. A put with a TTL raises <code>NotImplementedError</code> and writes nothing, also through <code>batch</code>.</li>
+  <li><strong>Past views are read-only.</strong> A write to an <code>as_of</code> store raises <code>PermissionError</code> before anything is written.</li>
+  <li><strong>Async runs in a worker thread.</strong> <code>abatch</code> and every <code>a*</code> method of the saver run the blocking native call in <code>asyncio.to_thread</code>. The binding releases the GIL during each call, so the event loop keeps running, but writes still go one at a time through the file’s single writer.</li>
+  <li><strong>Deletes reclaim no space.</strong> <code>delete</code>, <code>put(..., None)</code>, <code>delete_thread</code>, <code>delete_for_runs</code> and <code>prune</code> retract. The data stays in history.</li>
+  <li><strong>Nothing is erased by default.</strong> Data that must be erasable has to be a sealed literal: mark the field’s predicate <code>sys:sensitive</code>, do not index that field, and erase the item’s subject. Namespace labels and keys are IRIs, which tiramemsu never seals, so keep personal data such as a user id out of them. The README shows the full recipe.</li>
+  <li><strong>Nested values are opaque.</strong> <code>None</code>, objects and lists are stored as JSON literals. They come back equal, but filters cannot look inside them.</li>
+  <li><strong><code>updated_at</code></strong> is the instant of the item’s newest live statement. A put that only removes fields does not move it.</li>
+  <li><strong>No store conformance suite exists</strong> for LangGraph stores, so none was run. The checkpointer does pass LangGraph’s suite.</li>
+</ul>
+
+<h2 id="cost">What it costs</h2>
+<p>A checkpointer that keeps every version of every channel gets large. The package includes a benchmark, <code>benchmarks/file_growth.py</code>, which runs a 100-turn chat graph whose <code>messages</code> channel grows every turn. That is the worst case for any saver that stores each version. We ran it again for this article, on macOS with the 0.16.0 packages and <code>langgraph-checkpoint-sqlite</code> 3.2.0:</p>
+<table>
+  <tr><th>Saver</th><th>100 turns (300 checkpoints)</th></tr>
+  <tr><td><code>SqliteSaver</code></td><td>8.7 MiB</td></tr>
+  <tr><td><code>TiramemsuSaver</code></td><td>17.8 MiB (2.0×)</td></tr>
+</table>
+<p>Both savers store every version of the channel. The difference comes from blobs stored as base64 literals, which are a third larger, and from the statement rows and their indexes. If you do not need <code>store_view</code>, use <code>SqliteSaver</code> for the threads beside <code>TiramemsuStore</code> for the memory. You keep the history of the memory and give up only the step-exact view.</p>
+<p>On the store side, an item is several statements, one per field plus one per index text, so a put costs more than one row in a key-value table. An unchanged put costs a read and no write.</p>
+
+<p>The package is in <a href="https://github.com/Volland/tiramemsu/tree/main/integrations/langgraph"><code>integrations/langgraph</code></a>. Its tests run real LangGraph graphs against real files, with stand-in embedders, and call no model provider. If you use CrewAI or LlamaIndex instead, the same ideas are in <a href="framework-memory.html">CrewAI and LlamaIndex memory that never forgets</a>.</p>
+
+<p><a href="framework-memory.html">Next: CrewAI and LlamaIndex memory →</a></p>
+</article>
+
+<footer><div class="wrap">
+  <span>Tiramemsu · MIT OR Apache-2.0 · <a href="https://github.com/Volland/tiramemsu">github.com/Volland/tiramemsu</a></span>
+  <span><a href="https://bsky.app/profile/tiramemsu.com" rel="me">Bluesky @tiramemsu.com</a> · <a href="https://fosstodon.org/@vpavlyshyn" rel="me">Mastodon @vpavlyshyn@fosstodon.org</a></span>
+  <span><a href="../">Home</a> · <a href="./">All articles</a></span>
+  <span><a href="../impressum.html">Impressum</a> · <a href="../datenschutz.html">Datenschutz</a> · <a href="../agb.html">AGB</a></span>
+</div></footer>
+</body>
+</html>

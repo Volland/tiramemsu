@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ingest conversations into memory without letting the model decide: tiramemsu</title>
+<meta name="description" content="tiramemsu-ingest turns conversations and documents into memory writes with your own model. Every candidate fact is checked against the source, rules choose the write, conflicts wait for you, and nothing is written until you apply the plan. With a Python session that was run.">
+<link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="../"><img src="../assets/logo.svg" alt="">Tiramemsu</a>
+  <nav class="menu"><a href="../#features">Features</a><a href="../#start">Quick start</a><a href="./" aria-current="page">Articles</a><a href="../datalog/">Datalog</a><a href="../elpi/">ELPI</a><a href="../paper/">Papers</a><a href="https://github.com/Volland/tiramemsu">GitHub</a></nav>
+</div></header>
+
+<article class="post">
+<h1>Ingest conversations into memory without letting the model decide</h1>
+<p class="meta">Tiramemsu articles · 28 December 2026</p>
+
+<p>Most LLM memory tools work the same way. A model reads the conversation, decides what counts as a fact, and writes it. Some also let the model decide which old memories to update or delete. When the model misreads a sentence or makes up a quote, memory accepts the error. When it decides an old fact is outdated, the old fact is gone, and nobody can say later why.</p>
+<p>Memory needs writes that were checked against the source, a record of where each fact came from, and a way back. <code>tiramemsu-ingest</code> is a Python package that adds these. Your model reads the text and proposes facts. The package checks every proposal, and fixed rules, not the model, decide what each one does to memory. A fact that contradicts memory waits for you. Nothing is written until you call <code>plan.apply()</code>.</p>
+<p>Every sample below was run in order, in one Python session, against <code>tiramemsu-ingest</code> 0.16.0 and <code>tiramemsu</code> 0.16.0 from PyPI. The output blocks show what it printed.</p>
+
+<ul class="toc">
+  <li><a href="#install">Install</a></li>
+  <li><a href="#model">The model is a function you pass</a></li>
+  <li><a href="#first">A first ingest</a></li>
+  <li><a href="#preview">Reading the dry-run plan</a></li>
+  <li><a href="#layers">Apply, then ask where a fact came from</a></li>
+  <li><a href="#again">The same chat again plans nothing</a></li>
+  <li><a href="#conflict">A contradiction waits for you</a></li>
+  <li><a href="#fork">Review in a fork</a></li>
+  <li><a href="#stale">When memory moves under a plan</a></li>
+  <li><a href="#replay">Replay a run without the model</a></li>
+  <li><a href="#real">Plugging in a real model</a></li>
+  <li><a href="#limits">Limits</a></li>
+</ul>
+
+<h2 id="install">Install</h2>
+<pre><code>pip install tiramemsu-ingest</code></pre>
+<p>The package depends only on <code>tiramemsu</code>. It has no model provider SDK as a dependency and makes no network call of its own.</p>
+
+<h2 id="model">The model is a function you pass</h2>
+<p>You give <code>ingest()</code> a plain function, <code>llm=</code>. The package calls it once per chunk of the source. The function receives a <code>ModelRequest</code>, a dictionary with three keys:</p>
+<ul>
+  <li><code>messages</code>: chat messages. The system message holds the instructions, the allowed predicates and the facts memory already holds about the names in the chunk. The user message is the chunk itself.</li>
+  <li><code>json_schema</code>: the schema the answer must follow. Each fact has a subject, a predicate, an object, a confidence, the exact quote that states it and, optionally, a time expression, dates and premises.</li>
+  <li><code>temperature</code>: <code>0.0</code>.</li>
+</ul>
+<p>It returns a <code>ModelResponse</code>: <code>{"json": ...}</code> with the parsed answer, or <code>{"text": ...}</code> with JSON in a string, plus an optional <code>usage</code> with token counts. Any provider fits behind that, and so does a script. The examples use a script, so they run without an API key.</p>
+
+<h2 id="first">A first ingest</h2>
+<p>First, the vocabulary: the predicates the model may use. Anything else is rejected. <code>livesIn</code> is declared single-valued in the store, because a person lives in one place at a time. <code>speaks</code> is declared <code>many</code>, so a second language is never a contradiction. <code>worksAt</code> is not declared, and an undeclared predicate is treated as one that can conflict.</p>
+<pre><code class="language-python">from datetime import datetime, timezone
+from tiramemsu import Database, Iri
+from tiramemsu_ingest import (Conversation, Message, ModelRequest, ModelResponse,
+                              Predicate, Vocabulary, ingest)
+
+V = "urn:example:v:"
+vocabulary = Vocabulary([
+    Predicate(V + "livesIn", "lives in"),
+    Predicate(V + "worksAt", "works at"),
+    Predicate(V + "speaks", "speaks", kind="literal", cardinality="many"),
+])
+
+db = Database("memory.tiramemsu")
+with db.transact() as tx:  # a person lives in one place at a time
+    tx.assert_(Iri(V + "livesIn"), Iri("urn:tiramemsu:sys:cardinality"),
+               Iri("urn:tiramemsu:sys:one"))</code></pre>
+<p>The stand-in model looks for phrases in the chunk and returns fixed facts. Three are correct. The other three are mistakes a real model can make, and they are there on purpose: a quote the text does not contain, a reserved store term, and a predicate outside the vocabulary.</p>
+<pre><code class="language-python">def fact(subject, predicate, obj, quote, confidence=0.9, **extra):
+    iri = predicate if ":" in predicate else V + predicate
+    return {"subject": subject, "predicate": iri, "object": obj,
+            "confidence": confidence, "quote": quote, **extra}
+
+# What our stand-in "model" answers when it sees a phrase in the chunk.
+SCRIPT = [
+    ("I live in Porto", fact("Mira", "livesIn", "Porto", "I live in Porto")),
+    ("since last March", fact("Mira", "worksAt", "Initech",
+                              "I've worked at Initech since last March",
+                              confidence=0.85, time_expression="since last March")),
+    ("I speak Portuguese", fact("Mira", "speaks", "Portuguese", "I speak Portuguese")),
+    # Three answers a real model might give, and that must not reach memory:
+    ("I live in Porto", fact("Mira", "livesIn", "Lisbon", "I grew up in Lisbon")),
+    ("I live in Porto", fact("Mira", "urn:tiramemsu:sys:retracted", "Porto", "I live in Porto")),
+    ("Initech", fact("Mira", "salary", "90k", "I've worked at Initech")),
+]
+
+def scripted_model(request: ModelRequest) -&gt; ModelResponse:
+    chunk = request["messages"][-1]["content"]
+    return {"json": {"facts": [f for phrase, f in SCRIPT if phrase in chunk]}}</code></pre>
+<p>Now a two-message conversation, each message with its time, and the ingest:</p>
+<pre><code class="language-python">june = datetime(2026, 6, 10, 9, 0, tzinfo=timezone.utc)
+s1 = Conversation("chat-0610", [
+    Message("m1", "Hi, I'm Mira. I live in Porto.", speaker="Mira", timestamp=june),
+    Message("m2", "I've worked at Initech since last March. I speak Portuguese.",
+            speaker="Mira", timestamp=june),
+])
+
+plan = ingest(db, s1, llm=scripted_model, vocabulary=vocabulary, author="onboarding-bot")
+
+def show(plan):
+    for item in plan.items:
+        if item.kind == "rejected":
+            print(item.id, "rejected:", item.reason)
+            continue
+        c = item.candidate
+        when = c.valid_from.date() if c.valid_from else None
+        print(item.id, item.kind, c.subject, c.predicate.label, c.object, when)
+
+show(plan)</code></pre>
+<pre><code>i1 assert Mira lives in Porto None
+i2 assert Mira works at Initech 2026-03-01
+i3 assert Mira speaks Portuguese None
+i4 rejected: evidence not found
+i5 rejected: reserved namespace
+i6 rejected: predicate not in vocabulary</code></pre>
+<p>Two things happened here that the model had no part in.</p>
+<p><strong>Time.</strong> The model returned the words <code>since last March</code>, not a date. The package resolved them against the time of the message they came from, 10 June 2026, and got an open interval from 1 March 2026. A small fixed grammar does this: <code>today</code>, <code>yesterday</code>, <code>this</code> or <code>last</code> week, month or year, a month name, a year, <code>n days ago</code>, with an optional <code>since</code>, <code>until</code> or <code>in</code>. The model is not trusted with date arithmetic.</p>
+<p><strong>Validation.</strong> Every candidate is checked before any write is built. The quote must appear in one message of the chunk, ignoring case and whitespace. The conversation never says “I grew up in Lisbon”, so <code>i4</code> is rejected. <code>i5</code> names a term in <code>urn:tiramemsu:sys:</code>, the namespace only the store writes, which is where a prompt injection would aim. <code>i6</code> uses a predicate you did not allow. Confidence outside [0, 1] and premises that are not live statements are rejected too. Rejections stay in the plan with their reason, so you can count them per model and per prompt.</p>
+<p>Names are matched to existing nodes by label, with a text search and, if you pass an <code>embed=</code> function, a vector search. One clear match is used. Several close ones become an <code>ambiguous</code> item for you to settle. No match plans a new node. Memory was empty here, so Mira, Porto and Initech are all new.</p>
+
+<h2 id="preview">Reading the dry-run plan</h2>
+<p>The plan compiles to the store’s own transaction ops. <code>plan.preview</code> runs those ops with <code>dry_run</code> and returns the report the real transaction would produce, then throws the transaction away.</p>
+<pre><code class="language-python">print(db.resolve("now") == plan.base_t)          # nothing written yet
+print(len(plan.preview.asserted), "statements would be asserted")
+print(sorted({op["op"] for op in plan.ops}))</code></pre>
+<pre><code>True
+34 statements would be asserted
+['assert', 'meta', 'newNode']</code></pre>
+<p>Three facts become 34 statements. The rest is provenance: a label for each of the three new nodes, a confidence, source and quote on each fact and each label, two source nodes for the two messages, the declaration of the three layer predicates, and the transaction’s author, source and reason. Because the preview is the store’s own dry run, it also shows anything the store would retract as a side effect, such as a cardinality retraction. <code>plan.to_json()</code> gives the items and ops as <code>tiramemsu-ingest-plan/1</code>, which a review screen can read.</p>
+
+<h2 id="layers">Apply, then ask where a fact came from</h2>
+<p><code>plan.apply()</code> writes the whole plan in one transaction. Each fact then carries its evidence as <a href="layered-graphs.html">layers</a>: statements about the statement.</p>
+<pre><code class="language-python">report = plan.apply()
+
+from tiramemsu import Stmt, TxId
+LABEL = Iri("http://www.w3.org/2000/01/rdf-schema#label")
+ING = "urn:tiramemsu:ingest:"
+now = db.now()
+mira = now.triples(p=LABEL, o="Mira")[0].s
+
+def name(term):
+    rows = now.triples(s=term, p=LABEL)
+    return rows[0].o if rows else term
+
+def layer(st, key):
+    rows = now.triples(s=Stmt(st.eid), p=Iri(ING + key))
+    return rows[0].o if rows else None
+
+for st in now.triples(s=mira):
+    if st.p == LABEL:
+        continue
+    print(st.p.value.removeprefix(V), name(st.o), "|", layer(st, "confidence"),
+          "|", layer(st, "source").value.removeprefix(ING), "|", layer(st, "quote"))
+
+meta = {r.p.value.removeprefix("urn:tiramemsu:sys:"): r.o for r in now.triples(s=TxId(report.t))}
+print(meta["author"], "|", meta["source"], "|", meta["reason"])</code></pre>
+<pre><code>livesIn Porto | 0.9 | source:chat-0610/m1 | I live in Porto
+worksAt Initech | 0.85 | source:chat-0610/m2 | I've worked at Initech since last March
+speaks Portuguese | 0.9 | source:chat-0610/m2 | I speak Portuguese
+onboarding-bot | chat-0610 | ingest e4f02bda6dea</code></pre>
+<p>For every fact you can now answer how sure the model was, which message it came from, and the exact words. The source node <code>source:chat-0610/m2</code> also records the conversation id and the message id. The transaction records who ran the ingest and which run it was. The layer names live under <code>urn:tiramemsu:ingest:</code>, and <code>layers=Layers(...)</code> replaces any of them with your own vocabulary. Conflict review reads the same layers: <code>view.conflicts(confidence=..., source=...)</code> returns each competing value with the confidence and source of its statements. <a href="recall-review-recheck.html">Recall, review, recheck</a> shows where conflict review fits in an agent’s work.</p>
+
+<h2 id="again">The same chat again plans nothing</h2>
+<p>Pipelines rerun. A retry, a backfill or a second worker can feed the same conversation twice. The planner checks whether a live statement already carries this source, so the second run changes nothing:</p>
+<pre><code class="language-python">t = db.resolve("now")
+again = ingest(db, s1, llm=scripted_model, vocabulary=vocabulary)
+show(again)
+print(again.ops, again.preview, again.apply(), db.resolve("now") == t)</code></pre>
+<pre><code>i1 already_recorded Mira lives in Porto None
+i2 already_recorded Mira works at Initech 2026-03-01
+i3 already_recorded Mira speaks Portuguese None
+i4 rejected: evidence not found
+i5 rejected: reserved namespace
+i6 rejected: predicate not in vocabulary
+[] None None True</code></pre>
+<p>No ops, no preview, and <code>apply()</code> returns <code>None</code> without a transaction. It also adds no confirmation, so a rerun cannot make a fact look better supported than it is.</p>
+
+<h2 id="conflict">A contradiction waits for you</h2>
+<p>Three weeks later Mira writes again. This time a wrapper records what the model receives.</p>
+<pre><code class="language-python">SCRIPT += [
+    ("moved to Lisbon", fact("Mira", "livesIn", "Lisbon", "I moved to Lisbon last month",
+                             time_expression="last month")),
+    ("still speak Portuguese", fact("Mira", "speaks", "Portuguese", "I still speak Portuguese")),
+]
+seen = []
+def recording_model(request):
+    seen.append(request)
+    return scripted_model(request)
+
+july = datetime(2026, 7, 2, 18, 30, tzinfo=timezone.utc)
+s2 = Conversation("chat-0702", [
+    Message("m1", "Mira here. Quick update: I moved to Lisbon last month. I still speak Portuguese at work.",
+            speaker="Mira", timestamp=july),
+])
+plan2 = ingest(db, s2, llm=recording_model, vocabulary=vocabulary, author="onboarding-bot")
+show(plan2)</code></pre>
+<pre><code>i1 conflict Mira lives in Lisbon 2026-06-01
+i2 confirm Mira speaks Portuguese None</code></pre>
+<p>Portuguese is the same value from a new source, so the rule is <code>confirm</code>: the existing statement gains a confirmation, and no duplicate is written. Lisbon is a different value for a single-valued predicate, so it is a <code>conflict</code>, and no op touches <code>livesIn</code> until you decide.</p>
+<p>Here is what the model saw:</p>
+<pre><code class="language-python">print(sorted(seen[0]), seen[0]["temperature"])
+system, user = seen[0]["messages"]
+print(user["content"])
+print(system["content"].split("Known facts:")[1].strip())</code></pre>
+<pre><code>['json_schema', 'messages', 'temperature'] 0.0
+Conversation chat-0702:
+[m1] Mira (2026-07-02T18:30:00Z): Mira here. Quick update: I moved to Lisbon last month. I still speak Portuguese at work.
+[49] Mira | lives in | Porto
+[59] Mira | works at | Initech
+[63] Mira | speaks | Portuguese</code></pre>
+<p>The known facts carry their statement ids. A model that infers a fact instead of reading it can cite those ids as <code>premises</code>, and the plan then uses <code>derive</code>: the new fact records its support and falls if a premise is retracted. A cited id that is not live is rejected. The prompt tells the model not to decide whether a fact replaces an older one, and offers it no way to delete.</p>
+<p>The conflict item shows both sides with their evidence:</p>
+<pre><code class="language-python">[conflict] = plan2.unresolved
+old = conflict.conflicting[0]
+print("memory holds:", old["o"], old["confidence"], old["quote"])
+print("candidate:   ", conflict.candidate.object, conflict.candidate.confidence,
+      conflict.candidate.quote)
+print("valid time:  ", conflict.candidate.valid_from, "to", conflict.candidate.valid_to)</code></pre>
+<pre><code>memory holds: Porto 0.9 I live in Porto
+candidate:    Lisbon 0.9 I moved to Lisbon last month
+valid time:   2026-06-01 00:00:00+00:00 to 2026-07-01 00:00:00+00:00</code></pre>
+<p>“Last month” resolves to June 2026 as a whole. A move has no end, so the plan should not copy that interval blindly, and it does not have to. First, two things that do not work:</p>
+<pre><code class="language-python">from tiramemsu_ingest import UnresolvedItems
+try:
+    plan2.apply()
+except UnresolvedItems as err:
+    print(err)
+
+try:
+    plan2.resolve(conflict, "keep_both")
+except ValueError as err:
+    print(err)</code></pre>
+<pre><code>1 unresolved item(s): i1
+keep_both is refused on urn:example:v:livesIn: a cardinality-one predicate holds one live value, so asserting the other would retract it</code></pre>
+<p>A conflict takes one of three answers:</p>
+<ul>
+  <li><code>"supersede"</code> replaces the old value, from the valid time you confirm. With several live values, <code>target=</code> names the one to replace.</li>
+  <li><code>"keep_both"</code> writes the new value next to the old one. It is refused on a single-valued predicate, because the store would retract the old value anyway, and nobody would have decided that.</li>
+  <li><code>"skip"</code> leaves memory as it is.</li>
+</ul>
+<p>An <code>ambiguous</code> item takes one of its matched nodes, <code>"new"</code> or <code>"skip"</code>. <code>plan.resolve_all(fn)</code> hands every open item to your function, and <code>plan.apply(partial=True)</code> writes everything except the open items. There is no default policy that writes a conflict for you. Mira moved, so supersede, from 1 June:</p>
+<pre><code class="language-python">plan2.resolve(conflict, "supersede",
+              valid_from=datetime(2026, 6, 1, tzinfo=timezone.utc))
+plan2.apply()
+
+now = db.now()
+for st in db.history().triples(s=mira, p=Iri(V + "livesIn")):
+    print(name(st.o), st.ret_kind)
+[live] = now.triples(s=mira, p=Iri(V + "livesIn"))
+print(datetime.fromtimestamp(live.valid_from / 1000, timezone.utc), live.valid_to, layer(live, "quote"))</code></pre>
+<pre><code>Porto supersede
+Lisbon None
+2026-06-01 00:00:00+00:00 None I moved to Lisbon last month</code></pre>
+<p>Porto is still there in history, retracted by a supersede. Lisbon is live from 1 June with no end, and it carries its own quote, confidence and source, not the old value’s.</p>
+
+<h2 id="fork">Review in a fork</h2>
+<p>Sometimes a person should look before anything reaches shared memory. <code>apply(into_fork=..., fork_dir=...)</code> forks the store, writes the plan into the fork, and returns the parent’s merge-back preview. The parent gets only the record of the fork.</p>
+<pre><code class="language-python">SCRIPT += [("new job at Globex", fact("Mira", "worksAt", "Globex",
+                                      "I started a new job at Globex this week",
+                                      time_expression="this week"))]
+sept = datetime(2026, 9, 3, 12, 0, tzinfo=timezone.utc)
+s3 = Conversation("chat-0903", [
+    Message("m1", "Mira again: I started a new job at Globex this week.",
+            speaker="Mira", timestamp=sept),
+])
+plan3 = ingest(db, s3, llm=scripted_model, vocabulary=vocabulary, author="onboarding-bot")
+[job] = plan3.unresolved
+print(job.kind, [c["o"] for c in job.conflicting], "-&gt;", job.candidate.object,
+      job.candidate.valid_from.date())
+plan3.resolve(job, "supersede")   # use the start of "this week" as the valid time
+
+from pathlib import Path
+Path("forks").mkdir(exist_ok=True)       # the directory must exist
+preview = plan3.apply(into_fork="ingest-chat-0903", fork_dir="forks")
+print(preview["clean"], preview["insertedTotal"], preview["conflictsTotal"], preview["reviewReasons"])
+print([name(st.o) for st in db.now().triples(s=mira, p=Iri(V + "worksAt"))])</code></pre>
+<pre><code>conflict ['Initech'] -&gt; Globex 2026-08-31
+False 11 0 [{'count': 1, 'kind': 'RetractsParent'}]
+['Initech']</code></pre>
+<p><code>worksAt</code> is undeclared, so a second employer is a conflict too. Without a <code>valid_from</code>, the supersede uses the start of “this week”: Monday 31 August. The preview is not clean, and it says why: the merge would retract a statement in the parent, namely Initech. That is exactly the kind of change <code>merge_back_if_clean</code> refuses to apply unattended. The parent still says Initech. A reviewer reads the preview and merges:</p>
+<pre><code class="language-python">merged = db.merge_back(plan3.fork_path)
+print(merged["applied"], merged["tag"])
+now = db.now()
+print([name(st.o) for st in now.triples(s=mira, p=Iri(V + "worksAt"))])</code></pre>
+<pre><code>True merge-back/ingest-chat-0903/5
+['Globex']</code></pre>
+<p>The merge is one transaction, and it tags the state before it, so it can be undone. The same <code>request_merge_back</code>, digest checks and policies apply as for any fork. <a href="using-forks.html">Using forks</a> covers the patterns, and <a href="how-merge-works.html">how merge works</a> covers the mechanics.</p>
+
+<h2 id="stale">When memory moves under a plan</h2>
+<p>Planning holds no lock. The model can take seconds per chunk, and other writers keep going in the meantime. So <code>apply()</code> checks the plan again whenever the store has moved past the transaction the plan was made against:</p>
+<pre><code class="language-python">from tiramemsu_ingest import StalePlan
+SCRIPT += [("Spanish", fact("Mira", "speaks", "Spanish", "I speak some Spanish now"))]
+s4 = Conversation("chat-1001", [
+    Message("m1", "Mira: I speak some Spanish now.", speaker="Mira",
+            timestamp=datetime(2026, 10, 1, tzinfo=timezone.utc)),
+])
+plan4 = ingest(db, s4, llm=scripted_model, vocabulary=vocabulary)
+show(plan4)
+
+with db.transact() as tx:             # another writer gets there first
+    tx.assert_(mira, Iri(V + "speaks"), "Spanish")
+try:
+    plan4.apply()
+except StalePlan as err:
+    print(err)</code></pre>
+<pre><code>i1 assert Mira speaks Spanish None
+plan is stale: i1: the value is now live (eid 137)</code></pre>
+<p>Nothing was written. The checks are the planner’s own: a confirmed or superseded statement must still be live, a derived fact’s premises must still be live, and no new value may have appeared for an assert. A change elsewhere in the store does not make a plan stale. After a <code>StalePlan</code>, run <code>ingest()</code> again on the current memory.</p>
+<p>One case surprised us while writing this. Ingesting the June chat again now, after the move and the new job, does not plan nothing:</p>
+<pre><code class="language-python">later = ingest(db, s1, llm=scripted_model, vocabulary=vocabulary)
+show(later)
+later.resolve_all(lambda item: "skip")
+print(later.ops)</code></pre>
+<pre><code>i1 conflict Mira lives in Porto None
+i2 conflict Mira works at Initech 2026-03-01
+i3 already_recorded Mira speaks Portuguese None
+i4 rejected: evidence not found
+i5 rejected: reserved namespace
+i6 rejected: predicate not in vocabulary
+[]</code></pre>
+<p>The check for an already recorded fact looks at live statements, and Porto and Initech are history now. The old values come back as conflicts. They still wait for you, and skipping them writes nothing.</p>
+
+<h2 id="replay">Replay a run without the model</h2>
+<p>Every plan keeps a run record, <code>plan.run_record</code>. It is JSON and holds the sources, the vocabulary, every model request and response with a hash, the items, the ops, the preview, the apply report, timings and token usage. <code>RecordedModel</code> answers requests from a record by hash, so a rerun on a store in the same state gives the same plan without calling the model:</p>
+<pre><code class="language-python">import json
+from tiramemsu_ingest import MissingResponse, RecordedModel
+
+def fresh_store(path):                # the state the first run started from
+    store = Database(path)
+    with store.transact() as tx:
+        tx.assert_(Iri(V + "livesIn"), Iri("urn:tiramemsu:sys:cardinality"),
+                   Iri("urn:tiramemsu:sys:one"))
+    return store
+
+first = ingest(fresh_store("a.tiramemsu"), s1, llm=scripted_model,
+               vocabulary=vocabulary, author="onboarding-bot")
+with open("run.json", "w") as f:
+    json.dump(first.run_record, f)
+
+with open("run.json") as f:
+    recorded = RecordedModel(json.load(f))
+replayed = ingest(fresh_store("b.tiramemsu"), s1, llm=recorded, vocabulary=vocabulary,
+                  author="onboarding-bot", run_id=first.run_id)
+print(replayed.to_json() == first.to_json(), recorded.calls)
+
+try:
+    ingest(fresh_store("c.tiramemsu"), s2, llm=recorded, vocabulary=vocabulary)
+except MissingResponse as err:
+    print("no recorded answer for request", err.args[0][:16])</code></pre>
+<pre><code>True 1
+no recorded answer for request 77d4100b0a7b7b4e</code></pre>
+<p>The replay answered its one chunk from the record and produced the same plan. Pass the same <code>run_id</code>: it appears in the transaction’s reason and in IRIs the plan mints. A request the record does not hold raises <code>MissingResponse</code>, or goes to <code>fallback=</code> if you give one. This is what makes ingestion testable. Record a run once with a real model, then test your vocabulary, rules and resolutions against it as often as you like, at no cost and with no drift. Observers (<code>observers=[fn]</code>) receive <code>extract</code>, <code>resolve</code>, <code>plan</code> and <code>apply</code> events with the run id if you want metrics.</p>
+
+<h2 id="real">Plugging in a real model</h2>
+<p>A real model needs a wrapper of a few lines. The README has four, for Anthropic, OpenAI, Ollama and LiteLLM. They are there to copy, not dependencies, and the package’s tests type-check each one against <code>ModelRequest</code> and <code>ModelResponse</code>. This is the Ollama wrapper with a local model we had installed in place of the README’s <code>llama3.1</code>:</p>
+<pre><code class="language-python">import ollama
+from tiramemsu_ingest import ModelRequest, ModelResponse
+
+def local(request: ModelRequest) -&gt; ModelResponse:
+    response = ollama.chat(
+        model="gemma4:e4b",
+        messages=list(request["messages"]),
+        format=request["json_schema"],
+        options={"temperature": request["temperature"]},
+    )
+    return {"text": response["message"]["content"]}</code></pre>
+<p>We ran it on the June conversation with the same vocabulary and a new, empty store, then printed each item with its confidence, quote, time expression and valid time. The run took about 15 seconds on our machine:</p>
+<pre><code>i1 assert Mira lives in Porto 1.0 'I live in Porto.' None None
+i2 assert Mira works at Initech 1.0 "I've worked at Initech since last March." since last March 2026-03-01 00:00:00+00:00
+i3 assert Mira speaks Portuguese 1.0 'I speak Portuguese.' None None</code></pre>
+<p>The model found the same three facts. It copied the time expression as the prompt asks, and the package turned it into a date. It also rated every fact 1.0, so a confidence layer says more about the model than about the fact. Another model, or another run, will give different numbers. The Anthropic, OpenAI and LiteLLM wrappers in the <a href="https://github.com/Volland/tiramemsu/tree/main/integrations/ingest">README</a> need an account or a key. We did not run them for this article.</p>
+<p>Pass <code>embed=</code>, a function from a list of strings to a list of vectors, to add vector matching of names. The labels of new nodes are then stored with their embeddings. Without it, matching is by text only. <code>prompt=</code> replaces the default prompt. The defaults are exported as <code>SYSTEM_PROMPT</code> and <code>FACT_SCHEMA</code>.</p>
+
+<h2 id="limits">Limits</h2>
+<ul>
+  <li><strong>It never deletes and does not erase.</strong> A correction is a supersede you chose, and the old value stays in history. So does every quote. Data that must be erasable belongs in a <code>sys:sensitive</code> predicate of the <code>tiramemsu</code> package, which crypto-shreds it with <code>erase_subject</code>, or it should stay out of memory.</li>
+  <li><strong>Known facts come from names in the text.</strong> The package searches the message text for labels it already knows. The speaker in the message header is not searched, so a first-person message that never names its author gets no known facts. That is why Mira’s second message starts with “Mira here”.</li>
+  <li><strong>Check valid times in the plan.</strong> A bare period such as “last month” is read as that month only. A supersede uses only its start, but an assert would write the bounded interval. Phrases outside the grammar, such as “since the spring”, leave valid time open and add a note to the candidate.</li>
+  <li><strong>Matching is by label.</strong> “Globex” and “Globex Inc” can become two nodes or an ambiguous item. Vector matching through <code>embed=</code> helps. The package does not ask a model to pick an entity.</li>
+  <li><strong>Re-ingesting is a no-op only while the facts are live.</strong> After a supersede, an old source brings its old values back as conflicts, as shown above.</li>
+  <li><strong><code>fork_dir</code> must exist.</strong> <code>apply(into_fork=...)</code> does not create it.</li>
+  <li><strong>Python only, text only.</strong> There is no Node package yet. The plan JSON and the run record are the contract a port or a review screen can read. There is no image or audio input, no summarisation and no per-model prompt tuning.</li>
+</ul>
+
+<p>The package is in <a href="https://github.com/Volland/tiramemsu/tree/main/integrations/ingest"><code>integrations/ingest</code></a>. Its tests use a scripted model and run with network sockets disabled. To store what agent frameworks remember, see <a href="framework-memory.html">CrewAI and LlamaIndex memory that never forgets</a>.</p>
+
+<p><a href="using-forks.html">Next: seven ways to branch an agent’s memory →</a></p>
+</article>
+
+<footer><div class="wrap">
+  <span>Tiramemsu · MIT OR Apache-2.0 · <a href="https://github.com/Volland/tiramemsu">github.com/Volland/tiramemsu</a></span>
+  <span><a href="https://bsky.app/profile/tiramemsu.com" rel="me">Bluesky @tiramemsu.com</a> · <a href="https://fosstodon.org/@vpavlyshyn" rel="me">Mastodon @vpavlyshyn@fosstodon.org</a></span>
+  <span><a href="../">Home</a> · <a href="./">All articles</a></span>
+  <span><a href="../impressum.html">Impressum</a> · <a href="../datenschutz.html">Datenschutz</a> · <a href="../agb.html">AGB</a></span>
+</div></footer>
+</body>
+</html>
