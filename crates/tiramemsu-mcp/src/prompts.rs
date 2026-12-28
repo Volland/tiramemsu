@@ -371,7 +371,7 @@ fn check(
     );
     s.step(
         "save_answer",
-        json!({ "name": "<short name>", "text": "<the query you used>" }),
+        json!({ "name": "<short name>", "language": "sparql", "text": "<the query you used>" }),
         "if the question will come back, save the answer so later sessions can tell when it goes out of date.",
     );
     Ok((intro, s.text()))

@@ -26,6 +26,6 @@ The plugin routes every call by the git branch of the worktree. On the default b
 4. A conclusion drawn from other facts: `derive` with `support` (their eids); it is retracted when a support is.
 5. At the end of a piece of work, `checkpoint` with a short name.
 
-Terms are JSON: `{"iri": "urn:tiramemsu:v:alice"}` is `v:alice` in SPARQL, a plain string is a literal, and `{"stmt": 7}` names a statement. Use stable, readable IRIs for project things (`urn:tiramemsu:v:module/auth`, `urn:tiramemsu:v:decision/token-ttl`).
+Terms are JSON: `{"iri": "urn:tiramemsu:v:alice"}` is `v:alice` in SPARQL, a plain string is a literal, and `{"stmt": 7}` names a statement. Use stable, readable IRIs for project things (`urn:tiramemsu:v:module-auth`, `urn:tiramemsu:v:decision-token-ttl`). Keep `/` out of them: the `v:` short form in SPARQL cannot carry a slash, so `v:module/auth` does not parse and you would have to write `<urn:tiramemsu:v:module/auth>` in full.
 
 If the server offers prompts (`record-what-you-learned`, `check-before-you-answer`), they describe the same steps for this server's configuration.

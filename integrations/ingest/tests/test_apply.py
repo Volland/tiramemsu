@@ -68,6 +68,34 @@ def test_memory_changed_under_the_plan(db: Database, story: dict[str, Any]) -> N
     assert db.resolve("now") == t
 
 
+def test_replan_after_stale_plan_uses_the_record(db: Database, story: dict[str, Any]) -> None:
+    ingest_one(db, "s1", "Ana works at Globex.", fact("Ana", "worksAt", "Globex", "Ana works at Globex")).apply()
+    model = ScriptedModel({"s2": [fact("Ana", "worksAt", "Globex", "Ana works at Globex")]})
+    plan = ingest(db, conversation("s2", "Ana works at Globex."), llm=model, vocabulary=VOCAB)
+    [item] = plan.by_kind("confirm")
+    with db.transact() as tx:
+        tx.retract(item.target.eid)
+    with pytest.raises(StalePlan):
+        plan.apply()
+    calls = len(model.requests)
+    again = plan.replan()
+    # the known facts changed (the retracted statement is gone), yet the model is not called
+    assert len(model.requests) == calls
+    assert again.run_id != plan.run_id
+    assert [i.kind for i in again.items] == ["assert"]
+    assert again.apply() is not None
+    ana = db.now().triples(p=LABEL, o="Ana")[0].s
+    assert [st.o for st in db.now().triples(s=ana, p=Iri(V + "worksAt"))] == [story["globex"]]
+
+
+def test_into_fork_creates_fork_dir(db: Database, story: dict[str, Any], tmp_path: Path) -> None:
+    plan = ingest_one(db, "s9", "Ana works at Globex.", fact("Ana", "worksAt", "Globex", "Ana works at Globex"))
+    fork_dir = tmp_path / "forks" / "ingest"
+    preview = plan.apply(into_fork="ingest-s9", fork_dir=fork_dir)
+    assert preview["insertedTotal"] > 0
+    assert Path(plan.fork_path).parent == fork_dir  # type: ignore[arg-type]
+
+
 def test_unrelated_change_does_not_stale(db: Database, story: dict[str, Any]) -> None:
     plan = ingest_one(db, "s1", "Ana works at Globex.", fact("Ana", "worksAt", "Globex", "Ana works at Globex"))
     with db.transact() as tx:

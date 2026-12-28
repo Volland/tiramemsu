@@ -19,12 +19,13 @@ The package depends only on `tiramemsu`. It has no model provider SDK as a depen
    |---|---|
    | nothing for this subject and predicate | `assert` |
    | the same value, with overlapping valid time | `confirm` the existing statement, or `already_recorded` if this source recorded it |
+   | a value this source recorded before, since superseded or retracted | `already_recorded` |
    | a different value, on a predicate not declared `many` | a **conflict** item, written only after you resolve it |
    | nothing, and the model cited premises | `derive`, with the premises as support |
 
    The plan never asserts over a different live value of a cardinality-one predicate: the store would silently retract the old value.
 5. **Preview.** The plan's ops are run with `dry_run`, so `plan.preview` shows everything the transaction would do, including any cascade or cardinality retractions.
-6. **Apply.** Applying writes in one transaction. If memory changed since planning so that an op no longer holds, it fails with `StalePlan`. You can also apply into a fork for review.
+6. **Apply.** Applying writes in one transaction. If memory changed since planning so that an op no longer holds, it fails with `StalePlan`, and `plan.replan()` plans the same sources again against memory as it is now, answering from this run's recorded model responses. You can also apply into a fork for review.
 
 Every asserted, derived or superseded statement gets confidence, source and quote layers. The transaction carries `sys:author`, `sys:source` and `sys:reason "ingest <run id>"`.
 
@@ -114,7 +115,7 @@ A conflict takes `"supersede"` (with the valid time you confirm), `"keep_both"` 
 
 ## Review in a fork
 
-`plan.apply(into_fork="ingest-s7", fork_dir=...)` forks the store, or reuses the active fork with that label, and commits the plan in the fork. It returns the parent's merge-back preview. The parent gets only the fork record; merging back is your call, through `db.merge_back(path)` or `db.request_merge_back(path)` under the parent's merge policy.
+`plan.apply(into_fork="ingest-s7", fork_dir=...)` creates `fork_dir` if it is missing, forks the store, or reuses the active fork with that label, and commits the plan in the fork. It returns the parent's merge-back preview. The parent gets only the fork record; merging back is your call, through `db.merge_back(path)` or `db.request_merge_back(path)` under the parent's merge policy.
 
 ```python
 import tempfile
@@ -233,7 +234,7 @@ Every plan keeps a run record, `plan.run_record`. It is JSON, so it can be saved
 | `timings` | seconds spent in `extract`, `resolve`, `plan` and `apply` |
 | `usage` | token counts summed from the responses' `usage` |
 
-`RecordedModel(record)` answers the same requests from a record by request hash, and raises `MissingResponse` on a request the record lacks (or calls `fallback=`). Rerunning on a copy of the store with the same `run_id` gives the same plan without calling the model. Observers (`observers=[fn]`) receive `extract`, `resolve`, `plan` and `apply` events with the run id.
+`RecordedModel(record)` answers the same requests from a record by request hash, and raises `MissingResponse` on a request the record lacks (or calls `fallback=`). Rerunning on a copy of the store with the same `run_id` gives the same plan without calling the model. `RecordedModel(record, match="chunk")` matches a request by its chunk instead, ignoring the known facts in the system prompt, which change when memory does; `plan.replan()` uses it. Observers (`observers=[fn]`) receive `extract`, `resolve`, `plan` and `apply` events with the run id.
 
 A benchmark loop ingests sessions in order and asks questions as of a time:
 

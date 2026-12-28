@@ -284,20 +284,42 @@ class MissingResponse(KeyError):
 
 
 # @tg: implements:: [[openspec:memory-ingest#Runs are recorded for evaluation]]
+def chunk_hash(request: Mapping[str, Any]) -> str:
+    """A hash of what a request asks about: its user message and schema, without the
+    system prompt, which carries the known facts and so changes when memory does."""
+    user = [m for m in request.get("messages", []) if m.get("role") != "system"]
+    return request_hash({"messages": user, "json_schema": request.get("json_schema")})
+
+
 class RecordedModel:
     """A model that answers from a run record, by request hash.
 
+    With ``match="chunk"`` a request is matched by :func:`chunk_hash` instead: the same
+    chunk gets its recorded response even when the known facts in the system prompt
+    differ, which is how :meth:`IngestPlan.replan` plans again after memory moved.
     A request the record lacks goes to *fallback* when one is given, and otherwise raises
     :class:`MissingResponse`. ``calls`` counts the requests answered from the record.
     """
 
-    def __init__(self, run_record: Mapping[str, Any], fallback: Optional[Model] = None) -> None:
-        self._responses = {c["hash"]: c["response"] for c in run_record.get("model_calls", [])}
+    def __init__(self, run_record: Mapping[str, Any], fallback: Optional[Model] = None, *, match: str = "request") -> None:
+        if match not in ("request", "chunk"):
+            raise ValueError(f"match is 'request' or 'chunk', got {match!r}")
+        calls = list(run_record.get("model_calls", []))
+        self._match = match
+        if match == "request":
+            self._responses = {c["hash"]: c["response"] for c in calls}
+        else:
+            keys = [chunk_hash(c["request"]) for c in calls]
+            # a chunk recorded twice with different answers is not answered from the record
+            self._responses = {
+                k: c["response"] for k, c in zip(keys, calls)
+                if all(c2["response"] == c["response"] for k2, c2 in zip(keys, calls) if k2 == k)
+            }
         self._fallback = fallback
         self.calls = 0
 
     def __call__(self, request: ModelRequest) -> ModelResponse:
-        key = request_hash(request)
+        key = request_hash(request) if self._match == "request" else chunk_hash(request)
         if key in self._responses:
             self.calls += 1
             response: ModelResponse = self._responses[key]

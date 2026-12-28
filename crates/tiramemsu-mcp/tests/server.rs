@@ -2936,6 +2936,27 @@ fn prompts_name_only_listed_tools() {
                 }
             }
             assert!(!text.contains("`revert`") || listed.contains("revert"));
+            // every step passes the arguments its tool requires
+            for line in text.lines() {
+                let Some((_, rest)) = line.split_once(". Call `") else {
+                    continue;
+                };
+                let (tool, rest) = rest.split_once("` with ").unwrap();
+                let step: J = serde_json::Deserializer::from_str(rest)
+                    .into_iter()
+                    .next()
+                    .unwrap()
+                    .unwrap();
+                let schema = server
+                    .tools()
+                    .into_iter()
+                    .find(|t| t["name"] == tool)
+                    .unwrap();
+                for req in schema["inputSchema"]["required"].as_array().into_iter().flatten() {
+                    let req = req.as_str().unwrap();
+                    assert!(step.get(req).is_some(), "{name}: `{tool}` step lacks {req:?}: {line}");
+                }
+            }
         }
     }
 }

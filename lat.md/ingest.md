@@ -71,11 +71,11 @@ I7: `apply()` writes every op in one transaction. When the store moved past `bas
 - motivated_by:: [[constraints#Single Writer]] {weight: primary, note: "model calls never run inside the write transaction"}
 - changed_by:: [[changes#Add Ingest Companion]] {date: 2026-12-27}
 
-The checks: a confirm's or supersede's target is still live, a derive's premises are live, and no new value appeared for an assert. Unresolved items raise `UnresolvedItems` unless `partial=True`. Rejected: holding the writer from planning to apply.
+The checks: a confirm's or supersede's target is still live, a derive's premises are live, and no new value appeared for an assert. Unresolved items raise `UnresolvedItems` unless `partial=True`. After `StalePlan`, `plan.replan()` (added 2026-12-28) runs `ingest()` again on the same sources and options, with a new run id and a `RecordedModel(record, match="chunk")`, so the model is not called again. Rejected: holding the writer from planning to apply.
 
 ## Review In A Fork
 
-I8: `apply(into_fork=label, fork_dir=...)` forks the store into `<fork_dir>/<label>.tiramemsu`, or reuses the active fork with that label, commits there and returns the parent's `preview_merge_back`.
+I8: `apply(into_fork=label, fork_dir=...)` creates `fork_dir` if missing, forks the store into `<fork_dir>/<label>.tiramemsu`, or reuses the active fork with that label, commits there and returns the parent's `preview_merge_back`.
 
 - motivated_by:: [[branching#Merge-Back Is Policy-Gated]] {weight: primary}
 - changed_by:: [[changes#Add Ingest Companion]] {date: 2026-12-27}
@@ -88,7 +88,7 @@ I9: every plan keeps a JSON run record: inputs, each model request and response 
 
 - changed_by:: [[changes#Add Ingest Companion]] {date: 2026-12-27}
 
-`RecordedModel(record)` answers by request hash and raises `MissingResponse` (or calls a fallback) on a request it lacks, so a rerun on a copy of the store with the same `run_id` gives the same plan without calling the model. The README's ten-line loop is the hook for the Track E benchmarks. Rejected: no recording.
+`RecordedModel(record)` answers by request hash and raises `MissingResponse` (or calls a fallback) on a request it lacks, so a rerun on a copy of the store with the same `run_id` gives the same plan without calling the model. With `match="chunk"` it matches on the user message and schema only: the system prompt carries the known facts, which change as memory does, so an exact hash cannot replan a stale plan. The README's ten-line loop is the hook for the Track E benchmarks. Rejected: no recording.
 
 ## Idempotence By Source
 
@@ -97,7 +97,7 @@ I10: before planning a confirm, the planner checks whether the live statement al
 - motivated_by:: [[constraints#Never Forget]] {weight: secondary, note: "a rerun adds no confirmation that did not happen"}
 - changed_by:: [[changes#Add Ingest Companion]] {date: 2026-12-27}
 
-A fact stated twice in one run is `already_recorded` the second time. An ingest that plans nothing has no ops and no preview, and its apply writes nothing.
+The check also reads the history view: a value this source recorded that was since superseded or retracted is `already_recorded` too, not a conflict with the newer live value (fixed 2026-12-28; before, re-ingesting an old source brought its old values back as conflicts). A fact stated twice in one run is `already_recorded` the second time. An ingest that plans nothing has no ops and no preview, and its apply writes nothing.
 
 ## Relative Time Against The Message
 

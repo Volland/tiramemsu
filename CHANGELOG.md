@@ -17,6 +17,15 @@ OpenSpec changes in `openspec/changes/archive/`.
 
 - `Limit::SchedulingSearch` (`schedulingSearch` in JSON): eyeron's new step limit on ordering rules that introduce existentials.
 - A `tm-n3` test that fails if `cargo tree -e normal -p tm-n3` lists an HTTP client or `ring`.
+- `tiramemsu-ingest`: `IngestPlan.replan()` plans the same sources again after `StalePlan` with the run's recorded model responses, and `RecordedModel(record, match="chunk")` matches a request by its chunk, ignoring the known facts in the system prompt.
+
+### Fixed
+
+- `tiramemsu-ingest`: re-ingesting a source plans nothing even after one of its values was superseded or retracted; before, the old values came back as conflict items.
+- `tiramemsu-ingest`: `apply(into_fork=..., fork_dir=...)` creates `fork_dir` when it is missing.
+- `tiramemsu-mcp`: the `check-before-you-answer` prompt's `save_answer` step passes the required `language`. A test now checks that every prompt step passes the arguments its tool requires.
+- Claude Code plugin: the `memory` skill suggests IRIs without `/`, which the `v:` short form in SPARQL cannot carry, and `merge-memory` no longer records a second merge request after `merge_back` returned `needsReview`.
+- `tiramemsu-mcp` README: MSRV 1.90, eyeron from crates.io, and the fork, merge, lease and signed-bundle flags in the option table.
 
 ## [0.16.0] - 2026-12-27
 

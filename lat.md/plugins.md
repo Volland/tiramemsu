@@ -64,6 +64,8 @@ C6: session start reports forks whose git branch was merged; the `merge-memory` 
 
 Merged means the branch has commits of its own, all in the default branch, or, when the branch is gone and `gh` is present, a merged pull request. A branch with no commits of its own is not reported, though its tip is in the default branch. Rejected: merging from a hook, which cannot call MCP tools and would change memory unasked, and a git `post-merge` hook, which misses forge merges and touches the user's repository.
 
+A `merge_back` that returns `needsReview` has already recorded a request, so the skill reports it from `merge_requests` and records no second one; it calls `request_merge_back` only when it did not call `merge_back` (fixed 2026-12-28).
+
 ## Options Map To Flags And Nothing Else
 
 C7: the options `mode`, `allow_merge`, `merge_policy`, `fork_ttl_days` (90), `max_forks` (32) and `text_index` become server flags; `default_branch` and `binary` steer the plugin; no option passes `--allow-revert`.

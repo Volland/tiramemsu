@@ -234,3 +234,24 @@ def test_same_conversation_twice(db: Database, story: dict[str, Any]) -> None:
     assert [i.kind for i in second.items] == ["already_recorded"] * 3
     assert second.ops == [] and second.preview is None
     assert second.apply() is None and db.resolve("now") == t
+
+
+def test_reingest_after_supersede_plans_nothing(db: Database, story: dict[str, Any]) -> None:
+    """A value this source gave stays recorded after a later source superseded it."""
+    porto = {"s1": [fact("Ana", "livesIn", "Porto", "Ana lives in Porto")]}
+    s1 = conversation("s1", "Ana lives in Porto.")
+    ingest(db, s1, llm=ScriptedModel(porto), vocabulary=VOCAB).apply()
+    moved = ingest(db, conversation("s2", "Ana lives in Lisbon."), vocabulary=VOCAB,
+                   llm=ScriptedModel({"s2": [fact("Ana", "livesIn", "Lisbon", "Ana lives in Lisbon")]}))
+    [conflict] = moved.unresolved
+    moved.resolve(conflict, "supersede")
+    moved.apply()
+    t = db.resolve("now")
+    again = ingest(db, s1, llm=ScriptedModel(porto), vocabulary=VOCAB)
+    assert [i.kind for i in again.items] == ["already_recorded"], again.to_json()
+    assert "since superseded" in (again.items[0].reason or "")
+    assert again.ops == [] and again.apply() is None and db.resolve("now") == t
+    # another source saying Porto is still a conflict with the live Lisbon
+    other = ingest(db, conversation("s3", "Ana lives in Porto."), vocabulary=VOCAB,
+                   llm=ScriptedModel({"s3": [fact("Ana", "livesIn", "Porto", "Ana lives in Porto")]}))
+    assert [i.kind for i in other.items] == ["conflict"]

@@ -131,6 +131,16 @@ def ingest(
         record=record,
     )
 
+    def rerun(model: Model) -> IngestPlan:
+        return ingest(
+            db, srcs, llm=model, vocabulary=vocabulary, embed=embed, embedding_model=embedding_model,
+            author=author, labels=labels, layers=layers, threshold=threshold, margin=margin,
+            observers=observers, max_messages=max_messages, max_chars=max_chars,
+            known_facts=known_facts, prompt=prompt,
+        )
+
+    plan._rerun = rerun
+
     def live(eid: int) -> bool:
         return statement(view, eid) is not None
 

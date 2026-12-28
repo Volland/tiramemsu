@@ -227,6 +227,7 @@ class IngestPlan:
         self._preview: Optional[Report] = None
         self.report: Optional[Report] = None
         self.fork_path: Optional[str] = None
+        self._rerun: Optional[Callable[[Any], "IngestPlan"]] = None
 
     # ------------------------------------------------------------------ planning
 
@@ -355,6 +356,17 @@ class IngestPlan:
             else:
                 item.kind = "confirm"
             return
+        if oterm is not None and not item.subject.new:
+            # The value this source gave may have been superseded or retracted since:
+            # it is still recorded from this source, so re-ingesting plans nothing.
+            history = self._db.history()
+            for st in history.triples(s=item.subject.node, p=Iri(pred.iri)):
+                if st.o == oterm and _overlaps(vf, vt, st.valid_from, st.valid_to) and self._recorded(
+                    history, st, c.origin.source_id
+                ):
+                    item.kind = "already_recorded"
+                    item.reason = f"recorded from this source as {st.eid}, since superseded or retracted"
+                    return
         if live and pred.cardinality != "many":
             self._conflict(item, [self._evidence(view, st) for st in live], live)
             return
@@ -654,6 +666,7 @@ class IngestPlan:
         if fork_dir is None:
             raise ValueError("into_fork needs fork_dir, the directory of the fork's file")
         safe = "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in label)
+        Path(fork_dir).mkdir(parents=True, exist_ok=True)
         path = str(Path(fork_dir) / f"{safe}.tiramemsu")
         active = any(f.get("label") == label and f.get("state") == "active" for f in self._db.forks())
         if not (active and Path(path).exists()):
@@ -673,6 +686,21 @@ class IngestPlan:
         preview = self._db.preview_merge_back(path)
         self._finish(report, started, {"label": label, "path": path, "preview": preview})
         return preview
+
+    def replan(self, llm: Any = None) -> "IngestPlan":
+        """Plan the same sources again against memory as it is now, with the model
+        responses this run recorded: the cheap way on after :class:`StalePlan`.
+
+        A request for a chunk this run already sent is answered from the record even
+        when its known facts differ; one it lacks goes to *llm*, and without *llm* raises
+        :class:`~tiramemsu_ingest.model.MissingResponse`. The new plan has its own run id
+        and starts with no resolutions.
+        """
+        from .model import RecordedModel
+
+        if self._rerun is None:
+            raise ValueError("replan needs a plan made by ingest()")
+        return self._rerun(RecordedModel(self._record, fallback=llm, match="chunk"))
 
     def _finish(self, report: Optional[Report], started: float, fork: Optional[dict[str, Any]]) -> None:
         self._record["apply"] = None if report is None else asdict(report)

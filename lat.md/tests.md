@@ -1026,6 +1026,8 @@ A session holds at most 256 subscriptions, a repeated subscription is not a new 
 
 Under the default, read-only, `--allow-merge` and `--allow-revert` configurations, every tool name a prompt's text puts in backticks is in that configuration's `tools/list`.
 
+Every step's example arguments also include each argument that tool's schema requires.
+
 ## Saved Answers
 
 Saved answers and conservative invalidation (`add-saved-answer-invalidation`): identity, recheck and stale marks, replayable checkpoints, refreshes and the format-3 migration ([[query#Saved Answers]]).
