@@ -2952,9 +2952,16 @@ fn prompts_name_only_listed_tools() {
                     .into_iter()
                     .find(|t| t["name"] == tool)
                     .unwrap();
-                for req in schema["inputSchema"]["required"].as_array().into_iter().flatten() {
+                for req in schema["inputSchema"]["required"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                {
                     let req = req.as_str().unwrap();
-                    assert!(step.get(req).is_some(), "{name}: `{tool}` step lacks {req:?}: {line}");
+                    assert!(
+                        step.get(req).is_some(),
+                        "{name}: `{tool}` step lacks {req:?}: {line}"
+                    );
                 }
             }
         }
