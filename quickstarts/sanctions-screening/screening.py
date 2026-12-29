@@ -2,7 +2,7 @@
 # @tg: implements:: [[openspec:quickstart-templates#Templates use only shipped features]] {confidence: partial}
 # /// script
 # requires-python = ">=3.9"
-# dependencies = ["tiramemsu==0.16.*"]
+# dependencies = ["tiramemsu==0.17.*"]
 # ///
 """Sanctions screening with two clocks and rules stored beside the facts.
 

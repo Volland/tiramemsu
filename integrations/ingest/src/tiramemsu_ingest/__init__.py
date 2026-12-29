@@ -4,7 +4,7 @@ The model proposes candidate facts; rules decide each write; conflicts wait for 
 caller; nothing is committed until ``plan.apply()``.
 """
 
-__version__ = "0.16.0"
+__version__ = "0.17.0"
 
 from .ingest import ingest
 from .model import (

@@ -9,7 +9,7 @@
 
 # The oldest tiramemsu-mcp this plugin works with: the workspace version it was
 # released with (bumped with the crates; checked by tests/run.sh).
-TM_MIN_VERSION=0.16.0
+TM_MIN_VERSION=0.17.0
 
 # Prefix of the memory server's tools as Claude Code names them.
 TM_TOOL_PREFIX=mcp__plugin_tiramemsu_memory__

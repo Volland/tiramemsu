@@ -9,6 +9,10 @@ OpenSpec changes in `openspec/changes/archive/`.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-29
+
+eyeron 0.9.4 from crates.io (`publish-eyeron-dependency`, archived) and fixes to `tiramemsu-ingest`, the MCP prompts and the Claude Code plugin. A minor release, not a patch, because the `tiramemsu` crate's public Rust API changed with the `n3` feature: `ReasonLimit` gained the variant `SchedulingSearch`, so an exhaustive `match` on it needs a new arm, and `n3_engine::eyeron` re-exports eyeron 0.9 instead of 0.8. Python, Node.js, `tm` and the MCP server's flags are unchanged. No storage format change: SQLite stays at format 10 and redb at layout 5. The Python companions pin `tiramemsu>=0.17.0,<0.18`, the templates `0.17.*`, and the Claude Code plugin requires `tiramemsu-mcp` 0.17.0.
+
 ### Changed
 
 - **eyeron 0.9.4** (`publish-eyeron-dependency`, archived). `time:localTime` now reads the view's pinned clock through eyeron's `ReasonerOptions::now`, and `tm-n3` runs the stored rules unchanged: the `tm:run tm:now` rewrite is gone. eyeron prints the instant as `…T00:00:00.000+00:00`, which is the same value as the `Z` form. The reasoner now trips an inference fuse on a negative cycle through `log:notIncludes` and yields no conclusions; the conformance example `variable-predicate-dependency` follows eyeron's new golden.
@@ -440,7 +444,8 @@ First release.
 - Named graphs: `Tx::add_to_graph`, `remove_from_graph`, `clear_graph`, `View::graphs`, `View::graph_members`. SPARQL gains `GRAPH`, `FROM NAMED` and graph management updates.
 - JSON bridge (`tiramemsu-json`), Node.js bindings (`@tiramemsu/node`) and Python bindings (`tiramemsu`), with release workflows for PyPI wheels and npm.
 
-[Unreleased]: https://github.com/Volland/tiramemsu/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/Volland/tiramemsu/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/Volland/tiramemsu/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/Volland/tiramemsu/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/Volland/tiramemsu/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/Volland/tiramemsu/compare/v0.14.0...v0.15.0

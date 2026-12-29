@@ -2,7 +2,7 @@
 
 <!-- type -->
 ```sh
-uv run https://raw.githubusercontent.com/Volland/tiramemsu/v0.16.0/quickstarts/sanctions-screening/screening.py
+uv run https://raw.githubusercontent.com/Volland/tiramemsu/v0.17.0/quickstarts/sanctions-screening/screening.py
 ```
 
 The story of the long read [What did the system know, and when?](../../article/sanctions-audit/sanctions-audit.md), runnable from the Python package. A payment released on 3 March is clear on what was known then; the designation recorded on 5 March, valid from 1 March, makes the look-back flag it; a stored guard refuses the next payment at commit and leaves no trace. It writes `screening.db` in the current directory, with no network and no key.

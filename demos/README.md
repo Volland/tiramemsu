@@ -1,6 +1,6 @@
 # Demos
 
-Short scripts that show one behavior each, in under ten seconds, one numbered step per line. Each is the source of a 60 to 90 second recording, made by its `demo.tape` with [VHS](https://github.com/charmbracelet/vhs). Run one with the Python package installed (`pip install "tiramemsu==0.16.*"`):
+Short scripts that show one behavior each, in under ten seconds, one numbered step per line. Each is the source of a 60 to 90 second recording, made by its `demo.tape` with [VHS](https://github.com/charmbracelet/vhs). Run one with the Python package installed (`pip install "tiramemsu==0.17.*"`):
 
 <!-- type -->
 ```sh

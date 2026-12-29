@@ -191,7 +191,7 @@ clean environment. The same tag also starts `npm-publish.yml`, described in
 
 `tiramemsu-memory` (`integrations/memory`, the CrewAI and LlamaIndex adapters) is released apart from the
 binding, because both frameworks release often. Its minor version follows the `tiramemsu` minor it pins
-(`tiramemsu>=0.16.0,<0.17` for 0.16.x); a patch release can follow a framework change at any time.
+(`tiramemsu>=0.17.0,<0.18` for 0.17.x); a patch release can follow a framework change at any time.
 
 1. Bump `version` in `integrations/memory/pyproject.toml` and `__version__` in
    `src/tiramemsu_memory/__init__.py` (the workflow checks they agree). When the binding's minor changes,

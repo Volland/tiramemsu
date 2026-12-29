@@ -9,7 +9,7 @@ An embedded graph database on SQLite. Every fact has an id, so facts can carry l
 
 <p align="center"><a href="site/articles/layered-graphs.html">Layered graphs, explained</a> · <a href="site/articles/tiramemsu-vs-oxilite.html">Tiramemsu vs oxilite</a> · <a href="site/articles/metagraphs.html">Metagraphs</a> · <a href="lat.md/">Design (lat.md)</a> · <a href="openspec/specs/">Specs (OpenSpec)</a></p>
 
-> **Status: new.** Designed and implemented in September and October 2026 as one Rust library, released as 0.16.0 on PyPI (`tiramemsu`), npm (`@tiramemsu/node`) and crates.io (every crate, from `tm-core` to the facade `tiramemsu`, the `tiramemsu-mcp` server and the `tm` command line). N3 reasoning comes with its reasoner [eyeron](https://github.com/eyereasoner/eyeron) from crates.io, and ELPI with lean-elpi's `leanelpi` binding from crates.io and its native library from a lean-elpi release. There is no network server; it runs on rusqlite natively, on SQLite compiled to WebAssembly in the browser, and (experimental) on redb. What is measured and what is not is listed under [Status](#status).
+> **Status: new.** Designed and implemented in September and October 2026 as one Rust library, released as 0.17.0 on PyPI (`tiramemsu`), npm (`@tiramemsu/node`) and crates.io (every crate, from `tm-core` to the facade `tiramemsu`, the `tiramemsu-mcp` server and the `tm` command line). N3 reasoning comes with its reasoner [eyeron](https://github.com/eyereasoner/eyeron) from crates.io, and ELPI with lean-elpi's `leanelpi` binding from crates.io and its native library from a lean-elpi release. There is no network server; it runs on rusqlite natively, on SQLite compiled to WebAssembly in the browser, and (experimental) on redb. What is measured and what is not is listed under [Status](#status).
 
 ## Why
 
@@ -121,7 +121,7 @@ The fastest way in is a template. One line installs the Python package and runs 
 
 <!-- type -->
 ```sh
-uv run https://raw.githubusercontent.com/Volland/tiramemsu/v0.16.0/quickstarts/assistant/assistant.py
+uv run https://raw.githubusercontent.com/Volland/tiramemsu/v0.17.0/quickstarts/assistant/assistant.py
 ```
 
 <!-- from: quickstarts/assistant/expected.txt -->
@@ -142,10 +142,10 @@ Four [quick-start templates](quickstarts/), each runnable with one line, offline
 
 <!-- type -->
 ```sh
-uv run https://raw.githubusercontent.com/Volland/tiramemsu/v0.16.0/quickstarts/assistant/assistant.py
+uv run https://raw.githubusercontent.com/Volland/tiramemsu/v0.17.0/quickstarts/assistant/assistant.py
 claude mcp add memory -- tiramemsu-mcp --db .tiramemsu/memory.db --text-index --allow-merge
-uv run https://raw.githubusercontent.com/Volland/tiramemsu/v0.16.0/quickstarts/sanctions-screening/screening.py
-npx degit Volland/tiramemsu/quickstarts/research-notes#v0.16.0 my-notes && cd my-notes && npm install && npm start
+uv run https://raw.githubusercontent.com/Volland/tiramemsu/v0.17.0/quickstarts/sanctions-screening/screening.py
+npx degit Volland/tiramemsu/quickstarts/research-notes#v0.17.0 my-notes && cd my-notes && npm install && npm start
 ```
 
 They are a correctable [assistant](quickstarts/assistant/) (Python and Node.js), [project memory for a coding agent](quickstarts/coding-agent/) over MCP, [sanctions screening](quickstarts/sanctions-screening/) with two clocks and stored Datalog rules, and [research notes](quickstarts/research-notes/) that cite their sources and know when an answer goes stale. Four [demos](demos/) show one behavior each: rewind, branch and review, provable erasure and a stale answer.

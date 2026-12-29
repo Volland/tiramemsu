@@ -58,7 +58,7 @@ Q4: a Python template is one file with PEP 723 metadata run by `uv run <url>`; a
 
 - introduced_by:: [[changes#Add Quickstart Templates]] {date: 2026-12-27}
 
-READMEs link the `v0.16.0` tag so the fetched code matches its pin. The first recall of `uv run` on the assistant took 2.9 s from an empty cache on an Apple M2 Max (0.15.1 wheel); `cargo install tiramemsu-mcp` took 47 s there, 356 CPU-seconds. Rejected: `uvx` (needs a published console script), a `create-tiramemsu` package, `git clone` plus `pip install`.
+READMEs link the release tag (`v0.17.0` since 0.17.0) so the fetched code matches its pin. The first recall of `uv run` on the assistant took 2.9 s from an empty cache on an Apple M2 Max (0.15.1 wheel); `cargo install tiramemsu-mcp` took 47 s there, 356 CPU-seconds. Rejected: `uvx` (needs a published console script), a `create-tiramemsu` package, `git clone` plus `pip install`.
 
 ## CI Against The Workspace
 

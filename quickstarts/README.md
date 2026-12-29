@@ -4,12 +4,12 @@ Small runnable programs, one per use case. Each starts with one line, runs offli
 
 | Template | Language | Shows | Start |
 |---|---|---|---|
-| [assistant](assistant/) | Python, Node.js | supersede, source and confidence layers, as-of views, text recall | `uv run https://raw.githubusercontent.com/Volland/tiramemsu/v0.16.0/quickstarts/assistant/assistant.py` |
+| [assistant](assistant/) | Python, Node.js | supersede, source and confidence layers, as-of views, text recall | `uv run https://raw.githubusercontent.com/Volland/tiramemsu/v0.17.0/quickstarts/assistant/assistant.py` |
 | [coding-agent](coding-agent/) | MCP | decisions with author and reason, recall, a fork per task, merge-back | `claude mcp add memory -- tiramemsu-mcp --db .tiramemsu/memory.db --text-index --allow-merge` |
-| [sanctions-screening](sanctions-screening/) | Python | two clocks, stored Datalog rules, a look-back, a commit guard | `uv run https://raw.githubusercontent.com/Volland/tiramemsu/v0.16.0/quickstarts/sanctions-screening/screening.py` |
-| [research-notes](research-notes/) | Node.js | provenance layers, hybrid recall, cited answers, stale checks, signed bundles | `npx degit Volland/tiramemsu/quickstarts/research-notes#v0.16.0 my-notes && cd my-notes && npm install && npm start` |
+| [sanctions-screening](sanctions-screening/) | Python | two clocks, stored Datalog rules, a look-back, a commit guard | `uv run https://raw.githubusercontent.com/Volland/tiramemsu/v0.17.0/quickstarts/sanctions-screening/screening.py` |
+| [research-notes](research-notes/) | Node.js | provenance layers, hybrid recall, cited answers, stale checks, signed bundles | `npx degit Volland/tiramemsu/quickstarts/research-notes#v0.17.0 my-notes && cd my-notes && npm install && npm start` |
 
-Python templates are single files with inline dependency metadata (PEP 723), so `uv run` installs `tiramemsu` and runs them. Without `uv`: `pip install "tiramemsu==0.16.*"`, then `python <file>`. Node.js templates are directories; `npx degit` copies one without the rest of the repository. The coding-agent template needs `tiramemsu-mcp` on your `PATH` (`cargo install tiramemsu-mcp --locked`).
+Python templates are single files with inline dependency metadata (PEP 723), so `uv run` installs `tiramemsu` and runs them. Without `uv`: `pip install "tiramemsu==0.17.*"`, then `python <file>`. Node.js templates are directories; `npx degit` copies one without the rest of the repository. The coding-agent template needs `tiramemsu-mcp` on your `PATH` (`cargo install tiramemsu-mcp --locked`).
 
 The [demos](../demos/) are shorter scripts, one per headline behavior, each the source of a recording.
 
@@ -27,7 +27,7 @@ Run every template against the published packages at the version it pins:
 
 <!-- type -->
 ```sh
-scripts/check-templates-published.sh 0.16.0
+scripts/check-templates-published.sh 0.17.0
 ```
 
 It runs the Python templates with `uv run` from a clean directory and the Node.js templates after `npm install` from the registry, and compares each transcript.

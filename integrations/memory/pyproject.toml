@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "tiramemsu-memory"
-version = "0.16.0"
+version = "0.17.0"
 description = "CrewAI and LlamaIndex memory on tiramemsu: forgetting is a retraction with a reason, search results carry evidence, the past stays readable."
 readme = "README.md"
 license = "MIT OR Apache-2.0"
@@ -18,7 +18,7 @@ classifiers = [
   "Topic :: Database",
   "Typing :: Typed",
 ]
-dependencies = ["tiramemsu>=0.16.0,<0.17"]
+dependencies = ["tiramemsu>=0.17.0,<0.18"]
 
 [project.optional-dependencies]
 crewai = ["crewai>=1.15,<2"]

@@ -7,6 +7,6 @@
     "start": "node assistant.mjs"
   },
   "dependencies": {
-    "@tiramemsu/node": "~0.16.0"
+    "@tiramemsu/node": "~0.17.0"
   }
 }

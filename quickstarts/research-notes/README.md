@@ -2,7 +2,7 @@
 
 <!-- type -->
 ```sh
-npx degit Volland/tiramemsu/quickstarts/research-notes#v0.16.0 my-notes
+npx degit Volland/tiramemsu/quickstarts/research-notes#v0.17.0 my-notes
 cd my-notes && npm install && npm start
 ```
 
