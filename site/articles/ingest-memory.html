@@ -20,7 +20,7 @@
 
 <p>Most LLM memory tools work the same way. A model reads the conversation, decides what counts as a fact, and writes it. Some also let the model decide which old memories to update or delete. When the model misreads a sentence or makes up a quote, memory accepts the error. When it decides an old fact is outdated, the old fact is gone, and nobody can say later why.</p>
 <p>Memory needs writes that were checked against the source, a record of where each fact came from, and a way back. <code>tiramemsu-ingest</code> is a Python package that adds these. Your model reads the text and proposes facts. The package checks every proposal, and fixed rules, not the model, decide what each one does to memory. A fact that contradicts memory waits for you. Nothing is written until you call <code>plan.apply()</code>.</p>
-<p>Every sample below was run in order, in one Python session, against <code>tiramemsu-ingest</code> 0.16.0 and <code>tiramemsu</code> 0.16.0 from PyPI. The output blocks show what it printed.</p>
+<p>Every sample below was run in order, in one Python session, against <code>tiramemsu-ingest</code> 0.16.0 and <code>tiramemsu</code> 0.16.0 from PyPI, and again against the 0.17.0 source for the re-ingest and <code>replan()</code> samples, which changed. The output blocks show what it printed.</p>
 
 <ul class="toc">
   <li><a href="#install">Install</a></li>
@@ -273,7 +273,7 @@ print(job.kind, [c["o"] for c in job.conflicting], "-&gt;", job.candidate.object
 plan3.resolve(job, "supersede")   # use the start of "this week" as the valid time
 
 from pathlib import Path
-Path("forks").mkdir(exist_ok=True)       # the directory must exist
+Path("forks").mkdir(exist_ok=True)       # 0.16.0 needs it; 0.17.0 creates it
 preview = plan3.apply(into_fork="ingest-chat-0903", fork_dir="forks")
 print(preview["clean"], preview["insertedTotal"], preview["conflictsTotal"], preview["reviewReasons"])
 print([name(st.o) for st in db.now().triples(s=mira, p=Iri(V + "worksAt"))])</code></pre>
@@ -308,20 +308,23 @@ except StalePlan as err:
     print(err)</code></pre>
 <pre><code>i1 assert Mira speaks Spanish None
 plan is stale: i1: the value is now live (eid 137)</code></pre>
-<p>Nothing was written. The checks are the planner’s own: a confirmed or superseded statement must still be live, a derived fact’s premises must still be live, and no new value may have appeared for an assert. A change elsewhere in the store does not make a plan stale. After a <code>StalePlan</code>, run <code>ingest()</code> again on the current memory.</p>
-<p>One case surprised us while writing this. Ingesting the June chat again now, after the move and the new job, does not plan nothing:</p>
+<p>Nothing was written. The checks are the planner’s own: a confirmed or superseded statement must still be live, a derived fact’s premises must still be live, and no new value may have appeared for an assert. A change elsewhere in the store does not make a plan stale. After a <code>StalePlan</code>, <code>plan.replan()</code> plans the same sources again on the current memory. It answers each chunk from the run record, so the model is not called a second time:</p>
+<pre><code class="language-python">again = plan4.replan()
+show(again)</code></pre>
+<pre><code>i1 confirm Mira speaks Spanish None</code></pre>
+<p>The other writer’s statement is now live, so the rule is <code>confirm</code> instead of <code>assert</code>. Pass <code>replan(llm=...)</code> to send a chunk the record cannot answer to the model. <code>replan()</code> came in 0.17.0. In 0.16.0, call <code>ingest()</code> again.</p>
+<p>Ingesting the June chat again now, after the move and the new job, plans nothing:</p>
 <pre><code class="language-python">later = ingest(db, s1, llm=scripted_model, vocabulary=vocabulary)
 show(later)
-later.resolve_all(lambda item: "skip")
 print(later.ops)</code></pre>
-<pre><code>i1 conflict Mira lives in Porto None
-i2 conflict Mira works at Initech 2026-03-01
+<pre><code>i1 already_recorded Mira lives in Porto None
+i2 already_recorded Mira works at Initech 2026-03-01
 i3 already_recorded Mira speaks Portuguese None
 i4 rejected: evidence not found
 i5 rejected: reserved namespace
 i6 rejected: predicate not in vocabulary
 []</code></pre>
-<p>The check for an already recorded fact looks at live statements, and Porto and Initech are history now. The old values come back as conflicts. They still wait for you, and skipping them writes nothing.</p>
+<p>Porto and Initech are history now, but they were recorded from this source, so they count as already recorded. Before 0.17.0 the check looked only at live statements, and the old values came back as conflicts.</p>
 
 <h2 id="replay">Replay a run without the model</h2>
 <p>Every plan keeps a run record, <code>plan.run_record</code>. It is JSON and holds the sources, the vocabulary, every model request and response with a hash, the items, the ops, the preview, the apply report, timings and token usage. <code>RecordedModel</code> answers requests from a record by hash, so a rerun on a store in the same state gives the same plan without calling the model:</p>
@@ -380,8 +383,6 @@ i3 assert Mira speaks Portuguese 1.0 'I speak Portuguese.' None None</code></pre
   <li><strong>Known facts come from names in the text.</strong> The package searches the message text for labels it already knows. The speaker in the message header is not searched, so a first-person message that never names its author gets no known facts. That is why Mira’s second message starts with “Mira here”.</li>
   <li><strong>Check valid times in the plan.</strong> A bare period such as “last month” is read as that month only. A supersede uses only its start, but an assert would write the bounded interval. Phrases outside the grammar, such as “since the spring”, leave valid time open and add a note to the candidate.</li>
   <li><strong>Matching is by label.</strong> “Globex” and “Globex Inc” can become two nodes or an ambiguous item. Vector matching through <code>embed=</code> helps. The package does not ask a model to pick an entity.</li>
-  <li><strong>Re-ingesting is a no-op only while the facts are live.</strong> After a supersede, an old source brings its old values back as conflicts, as shown above.</li>
-  <li><strong><code>fork_dir</code> must exist.</strong> <code>apply(into_fork=...)</code> does not create it.</li>
   <li><strong>Python only, text only.</strong> There is no Node package yet. The plan JSON and the run record are the contract a port or a review screen can read. There is no image or audio input, no summarisation and no per-model prompt tuning.</li>
 </ul>
 

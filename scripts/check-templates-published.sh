@@ -3,8 +3,8 @@
 #
 #   scripts/check-templates-published.sh [version]
 #
-# With no version, each template runs with the pin it carries (tiramemsu==0.16.*,
-# @tiramemsu/node ~0.16.0). With a version, the pin is replaced by exactly that
+# With no version, each template runs with the pin it carries (tiramemsu==0.17.*,
+# @tiramemsu/node ~0.17.0). With a version, the pin is replaced by exactly that
 # version, so a template can be tried against an earlier release. Each run happens
 # in an empty directory and is compared with the template's expected.txt. Needs
 # uv, npm and the network.

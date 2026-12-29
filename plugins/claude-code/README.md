@@ -6,7 +6,7 @@ The plugin starts [`tiramemsu-mcp`](../../crates/tiramemsu-mcp) for the project 
 
 ## Requirements
 
-- `tiramemsu-mcp` 0.16.0 or later on `PATH`: `cargo install tiramemsu-mcp --locked`. The plugin never downloads or builds it.
+- `tiramemsu-mcp` 0.17.0 or later on `PATH`: `cargo install tiramemsu-mcp --locked`. The plugin never downloads or builds it.
 - `git` and `jq`, and a POSIX `sh` (macOS and Linux; Windows is not supported yet).
 - `tm` (`cargo install tiramemsu-cli --locked`) only for applying a reviewed merge-back by hand.
 

@@ -75,6 +75,7 @@ Six more (2026-10-27) add the redb backend and its native runner ([[backends]]).
 | 0.16 | `add-python-framework-memory` | `tiramemsu-memory` with CrewAI and LlamaIndex extras (0.16.0) |
 | 0.16 | `add-ingest-companion` | `tiramemsu-ingest`: extraction plans, dry run by default, `StalePlan` on apply (0.16.0) |
 | 0.16 | `add-quickstart-templates` | Four quick-start templates in `quickstarts/` and four hero demos with recordings, tested in CI (0.16.0) |
+| 0.17 | `publish-eyeron-dependency` (archived) | eyeron 0.9.4 from crates.io, the view's clock through `ReasonerOptions::now` (0.17.0) |
 
 ```plantuml
 @startuml milestones

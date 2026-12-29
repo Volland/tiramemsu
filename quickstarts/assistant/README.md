@@ -2,7 +2,7 @@
 
 <!-- type -->
 ```sh
-uv run https://raw.githubusercontent.com/Volland/tiramemsu/v0.16.0/quickstarts/assistant/assistant.py
+uv run https://raw.githubusercontent.com/Volland/tiramemsu/v0.17.0/quickstarts/assistant/assistant.py
 ```
 
 An assistant that can be corrected without forgetting. It remembers what a user said with a source and a confidence, corrects the fact when the user moves, answers "what did you think before?" from an as-of view, and finds memories by words. It writes `assistant.db` in the current directory and needs no network after install and no API key.
@@ -13,9 +13,9 @@ Other ways to start it:
 
 <!-- type -->
 ```sh
-curl -O https://raw.githubusercontent.com/Volland/tiramemsu/v0.16.0/quickstarts/assistant/assistant.py
-uv run assistant.py                         # or: pip install "tiramemsu==0.16.*" && python assistant.py
-npx degit Volland/tiramemsu/quickstarts/assistant/node#v0.16.0 my-assistant
+curl -O https://raw.githubusercontent.com/Volland/tiramemsu/v0.17.0/quickstarts/assistant/assistant.py
+uv run assistant.py                         # or: pip install "tiramemsu==0.17.*" && python assistant.py
+npx degit Volland/tiramemsu/quickstarts/assistant/node#v0.17.0 my-assistant
 cd my-assistant && npm install && npm start  # the Node.js twin, same output
 ```
 
