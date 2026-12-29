@@ -27,6 +27,7 @@ This document has three parts:
 | **XTDB v2** | Bitemporal SQL tables | Row | **Bitemporal** (valid + system) | Arrow columnar, LSM on object store | SQL, XTQL | Active, MPL-2.0 |
 | **CozoDB** | Datalog relations | Row | Opt-in per relation: `Validity` key column, **skip-scan as-of** | **SQLite**, RocksDB, sled | CozoScript (Datalog) | Dormant, MPL-2.0 |
 | **TerminusDB** | RDF-ish documents | None | Git-like **immutable delta layers** + squash | Succinct structures | WOQL, GraphQL | Active, Apache-2.0 |
+| **Dolt / DoltLite** | SQL tables | Row (primary key) | Per Dolt commit; branches, merge, remotes | Prolly tree (content-addressed) | SQL (MySQL; SQLite for DoltLite) | Active; Dolt Apache-2.0, DoltLite beta |
 | **Oxigraph** | RDF 1.2 | Triple terms by value | None | RocksDB, 11 column families, hash term ids | SPARQL 1.1/1.2 | Active, Apache/MIT |
 | **Jena TDB2** | RDF quads | None | None (COW MVCC + compaction) | Custom B+trees | SPARQL | Active, Apache-2.0 |
 | **Apache AGE** | LPG on Postgres | 64-bit tagged `graphid` | None | PG tables per label | Cypher → PG query tree | Active, Apache-2.0 |
@@ -626,12 +627,51 @@ The design was compared with [oxilite](https://github.com/Volland/oxilite), a sh
 
 ---
 
+## 7. Addendum (2026-12-28): comparison with Dolt and DoltLite
+
+From the public documentation of Dolt 2.9 and DoltLite 0.51 (beta). No Dolt code was read and nothing was benchmarked against it. [Dolt](https://github.com/dolthub/dolt) is a MySQL-compatible server with Git's commands over tables. [DoltLite](https://github.com/dolthub/doltlite) puts the same model under SQLite's API as an embedded library, which makes it the closer comparison.
+
+| | Dolt / DoltLite | tiramemsu |
+|---|---|---|
+| **Data model** | SQL tables | Statements with ids, so facts about facts; SPARQL, Cypher and rules |
+| **Unit of history** | The Dolt commit; a SQL commit does not create one by default | Every transaction |
+| **Valid time** | None found built in | On every statement |
+| **Storage** | Prolly tree: content-addressed chunks shared between versions | SQLite or redb; one row per statement with its lifetime |
+| **Branch** | A ref inside one store | A forked file: copy-on-write clone, or a full copy where the filesystem has no clone |
+| **Diff** | Skips equal subtrees | Reads the event log after the earlier moment |
+| **Merge** | Three-way; per cell (Dolt), per row (DoltLite) | Net change per statement; merge-back, rebase and peer sync |
+| **Conflict** | Conflict tables, normally resolved before the commit | Both values stay live and are reported, or a set preference decides |
+| **Review** | SQL diffs and conflict tables | Parent's policy, merge requests, approval bound to a digest, undo of one merge |
+| **Remotes** | Clone, fetch, push and pull over files and HTTP; lazy clones | `tm sync` exports, previews and applies change sets; the user moves the files |
+| **State hash** | Yes, of a table or a database | None |
+| **Erasure** | Rewrite history, then collect garbage (inferred) | Crypto-shredding; no row is deleted |
+| **Maturity** | Dolt since 2019; DoltLite created March 2026, beta since August 2026 | 0.16, file format still versioned per release |
+
+**Performance.** There is no head-to-head. DoltLite's [nightly report](https://github.com/dolthub/doltlite/blob/master/performance-report.md) of 2026-12-27 gives file-backed reads at 0.35×, batched writes at 0.53× and autocommit writes at 1.43× the time of stock SQLite, on DoltHub's own sysbench-style workloads. They say nothing about graph queries. Our own figures: an idle fork of a SQLite file takes 9–25 ms from 10⁵ to 10⁷ statements (`bench/fork/README.md`), and merging back 10⁵ changes takes 2.8 s with a concurrent writer waiting up to 2.7 s (`bench/merge-back/README.md`).
+
+**Where Dolt is ahead:** remotes, storage shared between branches on any filesystem, a state hash, published nightly benchmarks, and users.
+
+**Where tiramemsu keeps its own path**, and why: history without a commit step, because an agent forgets to commit; valid time; provenance and layers on each fact; disagreement kept as data; review of agent merges; and erasure that leaves history intact.
+
+**Candidates from this comparison** (none decided):
+
+1. Remotes: push and pull of change sets to a folder, object storage or HTTP.
+2. An incremental hash over canonical statements, so peers can prove they hold the same facts.
+3. Preparing a merge-back outside the writer lock and checking its digest inside.
+4. A warning when a fork falls back to a full copy, and partial forks.
+5. A nightly benchmark with failure ceilings, published.
+
+**Not worth copying:** prolly trees, branches inside one file, and garbage collection of uncommitted states.
+
+---
+
 ## Appendix: sources
 
 - MillenniumDB: [arXiv 2111.01540](https://arxiv.org/abs/2111.01540) · [Data Intelligence 2023](https://direct.mit.edu/dint/article/5/3/560/117375/MillenniumDB-An-Open-Source-Graph-Database-System) · [SIGMOD'24 demo](https://aidanhogan.com/docs/millenniumdb-demo.pdf) · [repo](https://github.com/MillenniumDB/MillenniumDB) ([object_id.h](https://github.com/MillenniumDB/MillenniumDB/blob/dev/src/graph_models/object_id.h), [quad_model.h](https://github.com/MillenniumDB/MillenniumDB/blob/dev/src/graph_models/quad_model/quad_model.h)) · paths: [2204.11137](https://arxiv.org/abs/2204.11137), [2306.02194](https://arxiv.org/pdf/2306.02194)
 - Datomic: [index model](https://docs.datomic.com/indexes/index-model.html) · [filters](https://docs.datomic.com/reference/filters.html) · [excision](https://docs.datomic.com/operation/excision.html) · [forking the past](https://blog.danieljanus.pl/datomic-forking-the-past/) · ["not the history you're looking for"](https://vvvvalvalval.github.io/posts/2017-07-08-Datomic-this-is-not-the-history-youre-looking-for.html) · [tonsky internals](https://tonsky.me/blog/unofficial-guide-to-datomic-internals/)
 - Fluree: [index-format](https://github.com/fluree/db/blob/main/docs/design/index-format.md) · [time-travel](https://github.com/fluree/db/blob/main/docs/concepts/time-travel.md) · [edge-annotations](https://github.com/fluree/db/blob/main/docs/design/edge-annotations.md)
 - XTDB v2: [launch post](https://xtdb.com/blog/launching-xtdb-v2) · CozoDB: [v0.4 time travel notes](https://docs.cozodb.org/en/latest/releases/v0.4.html) · TerminusDB: [succinct delta layers paper](https://assets.terminusdb.com/research/succinct-data-structures-and-delta-encoding.pdf)
+- Dolt: [repo](https://github.com/dolthub/dolt) · [querying history](https://www.dolthub.com/docs/sql-reference/version-control/querying-history) · [merges](https://www.dolthub.com/docs/sql-reference/version-control/merges) · [storage engine](https://www.dolthub.com/docs/architecture/storage-engine/) · [agentic memory](https://www.dolthub.com/blog/2026-01-22-agentic-memory/) · DoltLite: [repo](https://github.com/dolthub/doltlite) · [merge](https://github.com/dolthub/doltlite/blob/master/doc/doltlite/dolt_merge.md) · [remotes](https://github.com/dolthub/doltlite/blob/master/doc/doltlite/remotes.md) · [beta](https://www.dolthub.com/blog/2026-08-31-doltlite-beta/) · [Beads](https://github.com/gastownhall/beads)
 - Oxigraph: [architecture](https://github.com/oxigraph/oxigraph/wiki/Architecture) · Jena: [TDB2](https://jena.apache.org/documentation/tdb2/) · Apache AGE: [graphid.h](https://github.com/apache/age/blob/master/src/include/utils/graphid.h)
 - Kùzu forks: [Szárnyas](https://szarnyasg.org/posts/kuzu-forks/) · [LadybugDB](https://github.com/LadybugDB/ladybug)
 - Graphiti / Zep: [arXiv 2501.13956](https://arxiv.org/abs/2501.13956) · OneGraph: [Semantic Web 14 (2023)](https://content.iospress.com/articles/semantic-web/sw223273), [Poseidon arXiv 2510.11166](https://arxiv.org/abs/2510.11166)

@@ -11,7 +11,7 @@
 <body>
 <header class="top"><div class="wrap">
   <a class="brand" href="../"><img src="../assets/logo.svg" alt="">Tiramemsu</a>
-  <nav class="menu"><a href="../#features">Features</a><a href="../#start">Quick start</a><a href="./" aria-current="page">Articles</a><a href="../datalog/">Datalog</a><a href="../elpi/">ELPI</a><a href="../paper/">Papers</a><a href="https://github.com/Volland/tiramemsu">GitHub</a></nav>
+  <nav class="menu"><a href="../#why">Why</a><a href="../integrations/">Integrations</a><a href="../quickstart.html">Quick start</a><a href="../articles/" aria-current="page">Docs</a><a href="https://github.com/Volland/tiramemsu">GitHub</a></nav>
 </div></header>
 
 <article class="post">
@@ -21,7 +21,7 @@
 <p>Version 0.2 could remember facts with layers and two clocks, and answer questions in SPARQL and Cypher. The work since then is about what an agent does with that memory every day: find things by words, notice when sources disagree, know when an old answer has gone stale, follow chains of events in time order, stay within a time limit, load a lot of data, and talk to the store over MCP.</p>
 <p>There are ten features. Eight are opt-in: if you do not ask for them, the store behaves as it did before. The ninth changes how the Rust crate is built, and needs one line of attention if you turned default features off. The tenth runs the whole engine in a browser. All of it ships in 0.3.0. This page shows each one with short examples. The longer stories are in four articles, linked as we go.</p>
 
-<div class="note"><strong>Setup for the examples.</strong> They follow the <a href="../#start">quick start</a>. <code>v("alice")</code> (Rust, Node) and <code>Iri(V + "alice")</code> (Python) make the IRI <code>urn:tiramemsu:v:alice</code>, which queries write <code>v:alice</code>. Names like <code>alice</code>, <code>works_at</code> and <code>acme</code> are such IRIs. Setup lines are trimmed.</div>
+<div class="note"><strong>Setup for the examples.</strong> They follow the <a href="../quickstart.html">quick start</a>. <code>v("alice")</code> (Rust, Node) and <code>Iri(V + "alice")</code> (Python) make the IRI <code>urn:tiramemsu:v:alice</code>, which queries write <code>v:alice</code>. Names like <code>alice</code>, <code>works_at</code> and <code>acme</code> are such IRIs. Setup lines are trimmed.</div>
 
 <ol class="toc">
   <li><a href="#text">Text recall with evidence ranking</a></li>

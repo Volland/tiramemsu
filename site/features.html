@@ -11,7 +11,7 @@
 <body>
 <header class="top"><div class="wrap">
   <a class="brand" href="./"><img src="assets/logo.svg" alt="">Tiramemsu</a>
-  <nav class="menu"><a href="./#why">Why</a><a href="./#usecases">Use cases</a><a href="features.html" aria-current="page">Features</a><a href="./#start">Quick start</a><a href="benchmarks.html">Benchmarks</a><a href="articles/">Articles</a><a href="paper/">Papers</a><a href="https://github.com/Volland/tiramemsu">GitHub</a></nav>
+  <nav class="menu"><a href="./#why">Why</a><a href="integrations/">Integrations</a><a href="quickstart.html">Quick start</a><a href="articles/">Docs</a><a href="https://github.com/Volland/tiramemsu">GitHub</a></nav>
 </div></header>
 
 <main>
@@ -89,6 +89,7 @@
   </div>
   <h3 class="group">Plug into your agent <span class="tag">new in 0.16</span></h3>
   <div class="grid">
+    <div class="card"><span class="tag">AI SDK · landing on npm soon</span><h3>Four memory tools</h3><p><code>@tiramemsu/ai-sdk</code>: recall, remember, correct and forget for Vercel AI SDK agents. Corrections and forgetting require a reason. <a href="integrations/ai-sdk.html">See how it works</a>.</p></div>
     <div class="card"><span class="tag">LangGraph</span><h3>A store and a checkpointer</h3><p><code>tiramemsu-langgraph</code>: a <code>BaseStore</code> with hybrid search and a checkpointer that passes LangGraph’s conformance suite. Deletes are retractions, and <code>store_view</code> reads memory as of any checkpoint. <a href="articles/langgraph-memory.html">Read the article</a>.</p></div>
     <div class="card"><span class="tag">CrewAI · LlamaIndex</span><h3>Framework memory that never forgets</h3><p><code>tiramemsu-memory</code>: CrewAI storage, a LlamaIndex chat store and a memory block. Forget becomes a retraction with a reason, and every hit carries its evidence. <a href="articles/framework-memory.html">Read the article</a>.</p></div>
     <div class="card"><span class="tag">Ingest</span><h3>Conversations to checked writes</h3><p><code>tiramemsu-ingest</code>: your model proposes facts, rules check the vocabulary, the quote and the time, and nothing is written until you apply the plan, into the memory or a fork. <a href="articles/ingest-memory.html">Read the article</a>.</p></div>

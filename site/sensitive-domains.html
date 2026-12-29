@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sensitive domains: tiramemsu</title>
+<meta name="description" content="Audit, human approval, provenance, commit-time rules, undo and crypto-shredding for agents in clinical, compliance, finance, legal and security work, and what tiramemsu does not do.">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="./"><img src="assets/logo.svg" alt="">Tiramemsu</a>
+  <nav class="menu"><a href="./#why">Why</a><a href="integrations/">Integrations</a><a href="quickstart.html">Quick start</a><a href="articles/">Docs</a><a href="https://github.com/Volland/tiramemsu">GitHub</a></nav>
+</div></header>
+
+<main>
+<section class="intro"><div class="wrap">
+  <h1 class="page">When “I don’t recall” is not an answer</h1>
+  <p class="lead">In some jobs, somebody will ask what I knew when I acted. I would like to have an answer ready.</p>
+</div></section>
+
+<section><div class="wrap">
+  <h2>Built for domains where memory is evidence</h2>
+  <p class="sub">Clinical notes, compliance, finance, legal work, security operations: places where “what did the system know when it acted?” is a question someone will ask.</p>
+  <div class="grid">
+    <div class="card"><span class="tag">Audit</span><h3>Reconstruct any decision</h3><p>Read the memory as it was at any transaction or instant. The past reads the same forever, including the vectors a search saw then.</p></div>
+    <div class="card"><span class="tag">Human in the loop</span><h3>Agents propose, people approve</h3><p>An agent works in a fork and asks for a merge. The approval carries a digest of the reviewed change, and a merge that no longer matches it is refused. <a href="articles/using-forks.html#review">How →</a></p></div>
+    <div class="card"><span class="tag">Provenance</span><h3>Who said it, and how sure</h3><p>Source, confidence, author and reason travel with every fact and every correction. A merged fact also records the fork and transaction it came from.</p></div>
+    <div class="card"><span class="tag">Guard rails</span><h3>Rules that refuse a write</h3><p>Schemas, Datalog constraints and ELPI validators are checked at commit, for merges and reverts too. A write that breaks one fails as a whole. <a href="articles/elpi-validators.html">Validators →</a></p></div>
+    <div class="card"><span class="tag">Undo without loss</span><h3>Mistakes stay visible</h3><p>Revert to a checkpoint or undo a merge in one transaction. The bad write stays in history, and so does the fact that it was undone. <a href="articles/memory-checkpoints.html">Checkpoints →</a></p></div>
+    <div class="card"><span class="tag">Local</span><h3>The data stays where you put it</h3><p>One file and a library: no server, no network service, no telemetry. The MCP server is local and speaks stdio only.</p></div>
+  </div>
+  <p class="note"><strong>What it is not.</strong> Tiramemsu is a library, not a compliance product, and it is certified for nothing. Never forgetting and a right to erasure pull in opposite directions, and tiramemsu settles it by crypto-shredding: values of predicates marked <code>sys:sensitive</code> are encrypted per data subject, and erasing the subject destroys the key, so the value reads as <code>sys:Erased</code> in every view, past ones included. Only marked predicates are sealed; a value written under an unmarked one stays. There is no access control inside a file; whoever can open it can read it.</p>
+</div></section>
+
+</main>
+
+<footer><div class="wrap">
+  <span>Tiramemsu · MIT OR Apache-2.0 · <a href="https://github.com/Volland/tiramemsu">github.com/Volland/tiramemsu</a></span>
+  <span><a href="https://bsky.app/profile/tiramemsu.com" rel="me">Bluesky @tiramemsu.com</a> · <a href="https://fosstodon.org/@vpavlyshyn" rel="me">Mastodon @vpavlyshyn@fosstodon.org</a></span>
+  <span><a href="impressum.html">Impressum</a> · <a href="datenschutz.html">Datenschutz</a> · <a href="agb.html">AGB</a></span>
+  <span>Static page: no scripts, no trackers, no external fonts. No tiramisu was harmed, and none was deleted.</span>
+</div></footer>
+</body>
+</html>

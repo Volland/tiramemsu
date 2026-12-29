@@ -122,12 +122,28 @@ Wang et al. (SIGMOD 2023): one plan language that covers both binary hash joins 
 
 - **Not taken:** it is recent research without a production precedent, so the native runner keeps the simpler split between binary steps and a generic join for cyclic cores. It is the obvious next step if the split loses on mixed shapes.
 
+## Dolt
+
+A version-controlled SQL database (Apache-2.0, Go) with Git's commands over tables. DoltLite, its embedded SQLite fork, is the closest neighbour of [[branching]]. Both version rows; tiramemsu versions statements.
+
+Read on 2026-12-28: the Dolt and DoltLite READMEs, DoltLite's storage, merge, GC, remote and concurrency docs, and DoltHub's posts on agent memory. No code was read and nothing was run. The full table is in `docs/design-options.md`, section 7.
+
+- **Storage:** a prolly tree, a content-addressed B-tree whose shape depends only on its content. Versions share equal chunks, a diff skips equal subtrees, and equal data has an equal root hash.
+- **History:** the unit is the Dolt commit, which a SQL commit does not create by default. In tiramemsu every transaction is history ([[time-model#Event Log]]). No built-in valid time was found.
+- **Merge:** three-way, per cell in Dolt and per row in DoltLite. Conflicts are normally resolved before the commit. Here both values stay live and are reported ([[branching#Concurrent Cardinality Is Not Resolved Silently]]).
+- **DoltLite:** created in March 2026, beta since 2026-08-31, with Rust, Python, Node and WASM bindings and versioned vector tables. Its file is not a SQLite file, and it took 12 format changes to reach beta.
+- **Adoption:** Dolt is the storage of Beads, an issue tracker and memory for coding agents, and DoltHub markets it for agent memory.
+- **Changed:** Git-style workflow was first left out, then adopted as forked files with merge-back, rebase and sync ([[branching#A Branch Is A Forked File]]). There are still no branches inside one file ([[time-model#Speculative Transactions]]).
+- **Not taken:** prolly trees, which would replace SQLite and redb; heads inside a file; collection of states no commit reaches, which breaks [[time-model#Never Forget]].
+- **Erasure:** content stays in Dolt while a commit reaches it, so removing it should mean rewriting history (inferred, not tested). Here destroying a key is enough ([[time-model#Erasure]]).
+- **Candidates, not decided:** remotes that carry change sets ([[branching#Peers Exchange Change Sets]]), an incremental state hash to prove that peers converged, less merge work under the writer lock, and a published nightly benchmark.
+
 ## Others
 
 Other systems were studied and informed smaller choices or gave warnings about what to avoid.
 
 - **Apache AGE:** Cypher → SQL translation plus a native variable-length operator ([[query#Physical Planning]]).
 - **XTDB v2:** bitemporal columns, and keeping current state separate from history.
-- **TerminusDB, Dolt:** git-style branching, deliberately not adopted ([[time-model#Speculative Transactions]]).
+- **TerminusDB:** git-style branches as delta layers inside one store, not adopted ([[time-model#Speculative Transactions]]). A branch here is a forked file ([[branching#A Branch Is A Forked File]]).
 - **Kùzu (archived 2025), CozoDB, cr-sqlite:** single-sponsor embedded databases stall, so the core is kept small and standard-tracking.
 - **simple-graph:** edges without ids and recursive-CTE traversal, both avoided.

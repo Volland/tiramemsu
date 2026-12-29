@@ -88,7 +88,7 @@ The rewind demo uses the same function in Python. Rejected: an API model (a key 
 
 ## Quoted Regions
 
-Q8: source files mark regions with `# region: name` and `endregion`; a README block after `<!-- from: path#region -->` must equal it, as `scripts/check-template-docs.sh` checks in each template README, `README.md` and the home page.
+Q8: source files mark regions with `# region: name` and `endregion`; a README block after `<!-- from: path#region -->` must equal it, as `scripts/check-template-docs.sh` checks in each template README, `README.md`, the home page and quick start.
 
 - motivated_by:: [[architecture#Project Website]] {note: "the site has no build step, so quotes are checked, not generated"}
 - introduced_by:: [[changes#Add Quickstart Templates]] {date: 2026-12-27}

@@ -11,7 +11,7 @@
 <body>
 <header class="top"><div class="wrap">
   <a class="brand" href="../"><img src="../assets/logo.svg" alt="">Tiramemsu</a>
-  <nav class="menu"><a href="../#features">Features</a><a href="../#start">Quick start</a><a href="./" aria-current="page">Articles</a><a href="../datalog/">Datalog</a><a href="../elpi/">ELPI</a><a href="../paper/">Papers</a><a href="https://github.com/Volland/tiramemsu">GitHub</a></nav>
+  <nav class="menu"><a href="../#why">Why</a><a href="../integrations/">Integrations</a><a href="../quickstart.html">Quick start</a><a href="../articles/" aria-current="page">Docs</a><a href="https://github.com/Volland/tiramemsu">GitHub</a></nav>
 </div></header>
 
 <article class="post">
@@ -50,7 +50,7 @@
 
 <ul>
   <li><strong>Rust.</strong> Link the <code>tiramemsu</code> crate and call <code>Db</code>, <code>View</code> and <code>Tx</code>. Cargo features choose how much of the query engine you link.</li>
-  <li><strong>Node.js and Python.</strong> Native addons call the JSON bridge in the same process. See the <a href="../#start">quick start</a>.</li>
+  <li><strong>Node.js and Python.</strong> Native addons call the JSON bridge in the same process. See the <a href="../quickstart.html">quick start</a>.</li>
   <li><strong>Agents over MCP.</strong> An MCP client starts <code>tiramemsu-mcp</code> as a child process and talks to it over stdio. The server owns the file. See <a href="mcp-memory.html">Give your agent a memory over MCP</a>.</li>
   <li><strong>Browser.</strong> A page talks to a Web Worker that runs the engine on SQLite in WebAssembly, in memory or in OPFS. The file can be exported and opened natively. See <a href="whats-new-0-3.html#wasm">the engine in the browser</a>.</li>
 </ul>

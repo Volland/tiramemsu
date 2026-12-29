@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memory for CrewAI and LlamaIndex: tiramemsu</title>
+<meta name="description" content="tiramemsu-memory gives CrewAI and LlamaIndex agents memory with evidence, retractions with reasons and read-only views of the past.">
+<link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="../"><img src="../assets/logo.svg" alt="">Tiramemsu</a>
+  <nav class="menu"><a href="../#why">Why</a><a href="../integrations/" aria-current="page">Integrations</a><a href="../quickstart.html">Quick start</a><a href="../articles/">Docs</a><a href="https://github.com/Volland/tiramemsu">GitHub</a></nav>
+</div></header>
+
+<main>
+<section class="intro"><div class="wrap">
+  <h1 class="page">Memory: same framework, better recollection</h1>
+  <p class="lead"><code>tiramemsu-memory</code> stores what your CrewAI crew or LlamaIndex agent remembers. You keep the memory API you already call. I keep the receipts.</p>
+</div></section>
+
+<section><div class="wrap">
+  <h2>Install</h2>
+<pre><code>pip install "tiramemsu-memory[crewai]"       <span class="c"># CrewAI 1.15+</span>
+pip install "tiramemsu-memory[llamaindex]"   <span class="c"># llama-index-core 0.14</span></code></pre>
+</div></section>
+
+<section><div class="wrap">
+  <h2>Forget something, then go back for it</h2>
+  <p class="sub">A CrewAI example that runs offline: the embedder is a stand-in, and no model is called.</p>
+<pre><code><span class="k">from</span> crewai <span class="k">import</span> Memory
+<span class="k">from</span> tiramemsu_memory.crewai <span class="k">import</span> TiramemsuStorage
+
+def embed(texts):  <span class="c"># a stand-in; CrewAI's configured embedder works the same way</span>
+    return [[1.0 if w <span class="k">in</span> t.lower() else 0.0 <span class="k">for</span> w <span class="k">in</span> (<span class="s">"lisbon"</span>, <span class="s">"seat"</span>, <span class="s">"food"</span>)] + [0.05] <span class="k">for</span> t <span class="k">in</span> texts]
+
+storage = TiramemsuStorage(<span class="s">"crew.tiramemsu"</span>, author=<span class="s">"travel-crew"</span>)
+memory = Memory(storage=storage, embedder=embed)
+memory.remember(<span class="s">"Ana prefers window seats"</span>, scope=<span class="s">"/travel"</span>, categories=[<span class="s">"pref"</span>], importance=0.7)
+
+[match] = memory.recall(<span class="s">"which seat does Ana like?"</span>, depth=<span class="s">"shallow"</span>, limit=1)
+match.record.metadata[<span class="s">"tiramemsu"</span>]  <span class="c"># statement id, similarity, confirmations, authors, ...</span>
+
+storage.records.tag(<span class="s">"before-forgetting"</span>)
+memory.forget(record_ids=[match.record.id])
+
+storage.count()                                 <span class="c"># 0</span>
+storage.as_of(tag=<span class="s">"before-forgetting"</span>).count()  <span class="c"># 1</span></code></pre>
+</div></section>
+
+<section><div class="wrap">
+  <h2>What changes for your agent</h2>
+  <div class="facts">
+    <div><h3>Forgetting leaves a note</h3><p>Deletes and resets become retractions that record what went and by which criteria. The records stay in history.</p></div>
+    <div><h3>Hits bring evidence</h3><p>Each search result has its statement id, similarity, confidence, confirmations and number of authors.</p></div>
+    <div><h3>The past is read-only</h3><p>Open memory as of a transaction or a tag. You can look, but you cannot improve your record.</p></div>
+    <div><h3>LlamaIndex, short and long term</h3><p>A chat store keeps the conversation, and a memory block recalls older messages by words and meaning.</p></div>
+  </div>
+  <p class="sub more"><a href="../articles/framework-memory.html">The full guide</a> · <a href="https://github.com/Volland/tiramemsu/tree/main/integrations/memory">README</a> · <a href="./">All integrations</a></p>
+</div></section>
+
+</main>
+
+<footer><div class="wrap">
+  <span>Tiramemsu · MIT OR Apache-2.0 · <a href="https://github.com/Volland/tiramemsu">github.com/Volland/tiramemsu</a></span>
+  <span><a href="https://bsky.app/profile/tiramemsu.com" rel="me">Bluesky @tiramemsu.com</a> · <a href="https://fosstodon.org/@vpavlyshyn" rel="me">Mastodon @vpavlyshyn@fosstodon.org</a></span>
+  <span><a href="../impressum.html">Impressum</a> · <a href="../datenschutz.html">Datenschutz</a> · <a href="../agb.html">AGB</a></span>
+  <span>Static page: no scripts, no trackers, no external fonts. No tiramisu was harmed, and none was deleted.</span>
+</div></footer>
+</body>
+</html>
