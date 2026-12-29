@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI SDK memory: tiramemsu</title>
+<meta name="description" content="@tiramemsu/ai-sdk gives Vercel AI SDK agents a memory with evidence, corrections that keep the old fact, and forgetting that stays in history.">
+<link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="../"><img src="../assets/logo.svg" alt="">Tiramemsu</a>
+  <nav class="menu"><a href="../#why">Why</a><a href="../integrations/" aria-current="page">Integrations</a><a href="../quickstart.html">Quick start</a><a href="../articles/">Docs</a><a href="https://github.com/Volland/tiramemsu">GitHub</a></nav>
+</div></header>
+
+<main>
+<section class="intro"><div class="wrap">
+  <h1 class="page">AI SDK: four tools and no more “as I may have mentioned”</h1>
+  <p class="lead"><code>@tiramemsu/ai-sdk</code> gives an agent built with the Vercel AI SDK a memory it can search, correct and explain. No server, and no model call inside the store.</p>
+</div></section>
+
+<section><div class="wrap">
+  <p class="note"><strong>Landing on npm soon.</strong> The package is written and tested, but it is not published yet, so there is no install command here. You can read the <a href="https://github.com/Volland/tiramemsu/tree/main/integrations/ai-sdk">source and full README</a> today.</p>
+  <h2>Hand me the tools</h2>
+<pre><code><span class="k">import</span> { generateText, stepCountIs } <span class="k">from</span> <span class="s">"ai"</span>;
+<span class="k">import</span> { anthropic } <span class="k">from</span> <span class="s">"@ai-sdk/anthropic"</span>;
+<span class="k">import</span> { createTiramemsuMemory } <span class="k">from</span> <span class="s">"@tiramemsu/ai-sdk"</span>;
+
+<span class="k">const</span> memory = createTiramemsuMemory({ path: <span class="s">"memory.tm"</span>, author: <span class="s">"support-bot"</span>, source: <span class="s">"chat"</span> });
+
+<span class="k">const</span> { text } = <span class="k">await</span> generateText({
+  model: anthropic(<span class="s">"claude-sonnet-5-6"</span>),
+  tools: memory.tools({ userId: <span class="s">"u42"</span> }),
+  stopWhen: stepCountIs(5),
+  prompt: <span class="s">"I moved to Lisbon last month. Where should I look for a flat?"</span>,
+});</code></pre>
+  <table>
+    <thead><tr><th>Tool</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td><code>recall_memory</code></td><td>Finds memories by words, and by meaning when you give it an embedder. Each hit has its statement id and evidence.</td></tr>
+      <tr><td><code>remember</code></td><td>Records a fact or a note, with optional confidence, source and valid time. Remembering it again confirms it.</td></tr>
+      <tr><td><code>correct_memory</code></td><td>Replaces a fact and requires a reason. The old fact stays readable in the past.</td></tr>
+      <tr><td><code>forget_memory</code></td><td>Takes a memory out of recall and requires a reason. It stays in history.</td></tr>
+    </tbody>
+  </table>
+</div></section>
+
+<section><div class="wrap">
+  <h2>Rewind a correction</h2>
+  <p class="sub">The same operations are plain async functions, so your code can use them without a model.</p>
+<pre><code><span class="k">const</span> memory = createTiramemsuMemory({ path: <span class="s">"memory.tm"</span>, author: <span class="s">"onboarding"</span> });
+<span class="k">const</span> scope = { userId: <span class="s">"u42"</span> };
+
+<span class="k">const</span> { id } = <span class="k">await</span> memory.remember(scope, {
+  subject: <span class="s">"u42"</span>, predicate: <span class="s">"livesIn"</span>, object: { entity: <span class="s">"Lisbon"</span> }, confidence: 0.9,
+});
+<span class="k">const</span> fixed = <span class="k">await</span> memory.correct(scope, {
+  id, object: { entity: <span class="s">"Porto"</span> }, reason: <span class="s">"user corrected the city"</span>,
+});
+
+<span class="k">const</span> { hits } = <span class="k">await</span> memory.recall(scope, { query: <span class="s">"Porto"</span> });
+hits[0].evidence.confidence; <span class="c">// 0.9, kept through the correction</span>
+
+<span class="k">const</span> before = <span class="k">await</span> memory.recall(scope, { query: <span class="s">"Lisbon"</span>, asOf: { tx: fixed.t - 1 } });
+before.hits[0].object; <span class="c">// { entity: "Lisbon" }</span></code></pre>
+</div></section>
+
+<section><div class="wrap">
+  <h2>Good to know</h2>
+  <div class="facts">
+    <div><h3>The model cannot fake the author</h3><p>Author and source come from your configuration. A tool call that names an author is refused.</p></div>
+    <div><h3>Context is opt-in</h3><p>A read-only middleware can add recalled memories to each new user turn. It runs only where you wrap a model.</p></div>
+    <div><h3>Threads can branch</h3><p>Give each thread its own fork. Closing it merges a clean result and leaves the rest for a person to review.</p></div>
+    <div><h3>A scope is not access control</h3><p>Scopes keep users apart in recall, but they share one file. For physical isolation, open one file per user.</p></div>
+  </div>
+  <p class="sub more">It needs <code>ai</code> 7 and Node 20 or later. <a href="https://github.com/Volland/tiramemsu/tree/main/integrations/ai-sdk">Full README</a> · <a href="./">All integrations</a></p>
+</div></section>
+
+</main>
+
+<footer><div class="wrap">
+  <span>Tiramemsu · MIT OR Apache-2.0 · <a href="https://github.com/Volland/tiramemsu">github.com/Volland/tiramemsu</a></span>
+  <span><a href="https://bsky.app/profile/tiramemsu.com" rel="me">Bluesky @tiramemsu.com</a> · <a href="https://fosstodon.org/@vpavlyshyn" rel="me">Mastodon @vpavlyshyn@fosstodon.org</a></span>
+  <span><a href="../impressum.html">Impressum</a> · <a href="../datenschutz.html">Datenschutz</a> · <a href="../agb.html">AGB</a></span>
+  <span>Static page: no scripts, no trackers, no external fonts. No tiramisu was harmed, and none was deleted.</span>
+</div></footer>
+</body>
+</html>

@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How it works: tiramemsu</title>
+<meta name="description" content="Immutable statements, two clocks, forks and evidence; how tiramemsu compares with vector stores and graph databases, how it is built, what is measured, and its known limits.">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="./"><img src="assets/logo.svg" alt="">Tiramemsu</a>
+  <nav class="menu"><a href="./#why">Why</a><a href="integrations/">Integrations</a><a href="quickstart.html">Quick start</a><a href="articles/">Docs</a><a href="https://github.com/Volland/tiramemsu">GitHub</a></nav>
+</div></header>
+
+<main>
+<section class="intro"><div class="wrap">
+  <h1 class="page">A look inside my head</h1>
+  <p class="lead">I let the engineers write this page. It has the design, the comparison, the numbers and the known limits, with fewer jokes.</p>
+</div></section>
+
+<section id="design"><div class="wrap">
+  <h2>Three things an agent’s memory should do</h2>
+  <p class="sub">An agent writes to its memory all day, often unsupervised. These three properties keep that from going wrong quietly.</p>
+  <div class="grid">
+    <div class="card"><span class="tag">Immutable</span><h3>Nothing is deleted or rewritten</h3><p>Deletes and rewrites of facts, transactions and vectors are refused. Forgetting is a retraction that stays in history. Two clocks on every fact, when it was learned and when it was true, let you read the memory as of any past moment. <a href="articles/time-travel.html">Time travel →</a></p> <a class="template" href="https://github.com/Volland/tiramemsu/tree/main/quickstarts/assistant">Template: assistant →</a></div>
+    <div class="card"><span class="tag">Forkable</span><h3>Work in a branch, merge back what was reviewed</h3><p>A fork is a copy-on-write file. The agent experiments there, and its net change returns as one transaction after a preview, a policy check or a person’s approval. A merge can be undone. <a href="articles/using-forks.html">Using forks →</a></p></div>
+    <div class="card"><span class="tag">Evidenced</span><h3>Every fact can say why</h3><p>Each statement has its own id, so confidence, source and belief are statements about it, layer on layer. Recall by words and meaning returns the evidence with each hit and never invents it. <a href="articles/layered-graphs.html">Layered graphs →</a></p> <a class="template" href="https://github.com/Volland/tiramemsu/tree/main/quickstarts/sanctions-screening">Template: sanctions screening →</a></div>
+  </div>
+
+  <h3 class="group">Why immutability makes forks safe</h3>
+  <p class="sub">A branch of a mutable store can only be kept or thrown away, because merging would overwrite something. Here a merge is an ordinary transaction that asserts and retracts, so the value that lost, the fork it came from and the approval all stay readable.</p>
+<pre><code>fork  = db.fork(<span class="s">"forks/task-42.db"</span>, label=<span class="s">"task-42"</span>)        <span class="c"># a clone; the parent keeps serving</span>
+child = Database(fork[<span class="s">"path"</span>])
+<span class="k">with</span> child.transact() <span class="k">as</span> tx:
+    tx.assert_(patient, dose, <span class="s">"7.5 mg"</span>)                       <span class="c"># the agent's work, invisible to the parent</span>
+
+preview = db.preview_merge_back(fork[<span class="s">"path"</span>])                <span class="c"># conflicts, changes, and a digest</span>
+<span class="k">if</span> preview[<span class="s">"clean"</span>]:
+    db.merge_back(fork[<span class="s">"path"</span>], expect=preview[<span class="s">"digest"</span>])      <span class="c"># exactly what was previewed, or PreviewStale</span>
+<span class="k">else</span>:
+    db.request_merge_back(fork[<span class="s">"path"</span>], note=<span class="s">"needs a clinician"</span>)   <span class="c"># waits for a reviewer</span>
+
+db.as_of(tx=12).triples(s=patient, p=dose)                  <span class="c"># what was believed before the merge</span></code></pre>
+  <p class="sub more">New in 0.16: <a href="articles/whats-new-0-16.html">memory for LangGraph, CrewAI, LlamaIndex and Claude Code</a>. In 0.14: <a href="articles/whats-new-0-14.html">memory you can branch</a>.</p>
+
+</div></section>
+
+<section id="layers"><div class="wrap">
+  <h2>Statement graphs and layers</h2>
+  <p class="sub">In many graphs a fact is an edge, and it is awkward to say something about the edge itself. In a statement graph every fact has its own id, so a fact can be the subject of another fact.</p>
+  <div class="layers">
+    <img src="assets/layers.svg" alt="A fact at the bottom, with statements about that fact stacked on top of it" loading="lazy">
+    <div><p>“The trip departs from Lisbon” is one statement. “That statement has confidence 0.6” is another, one layer up. Layers can go to any depth.</p>
+    <p>Correct a fact and its layers are replayed on the new one. Retract it and its layers are retracted too, so no evidence is left standing on nothing.</p>
+    <p><a href="articles/layered-graphs.html">Layered graphs</a> · <a href="articles/statement-graphs.html">Compared with the Statement Graphs paper</a></p></div>
+  </div>
+</div></section>
+
+<section id="compare"><div class="wrap">
+  <h2>How it compares</h2>
+  <table>
+    <thead><tr><th></th><th>Tiramemsu</th><th>Typical vector store</th><th>Typical graph database</th></tr></thead>
+    <tbody>
+      <tr><td>Deletes and overwrites</td><td class="win">Refused; retract instead</td><td>Allowed</td><td>Allowed</td></tr>
+      <tr><td>Branch and merge back</td><td class="win">Forks with previews, policy and undo</td><td>Not usually</td><td>Not usually</td></tr>
+      <tr><td>Time travel</td><td class="win">Two clocks, every query</td><td>Rarely</td><td>Rarely</td></tr>
+      <tr><td>Search a past moment</td><td class="win">Same results forever</td><td>Filter after top-k loses hits</td><td>Not usually</td></tr>
+      <tr><td>Facts about facts</td><td class="win">Native: statements have ids</td><td>Metadata fields</td><td>Edge properties, reification</td></tr>
+      <tr><td>Recall by words and meaning</td><td class="win">Built in, exact, with evidence</td><td>Approximate top-k</td><td>Plugin, if any</td></tr>
+      <tr><td>Deployment</td><td class="win">One file, embedded, also in the browser</td><td>Service or library</td><td>Server</td></tr>
+    </tbody>
+  </table>
+  <p class="sub">“Typical” means the common default, not every product.</p>
+</div></section>
+
+<section id="architecture"><div class="wrap">
+  <h2>How it is built</h2>
+  <p class="sub">Two front ends compile to one logical IR, and time is resolved in exactly one place, so every query and every path sees the same past. The diagram shows the SQLite path; on redb a native runner executes the same plan.</p>
+  <figure><img src="assets/architecture.svg" alt="Architecture: SPARQL, Cypher and the Rust API compile to one IR; a planner and a path engine read through a view-aware scan over one SQLite file" width="760" height="500"></figure>
+  <p><a href="articles/architecture.html">The full layer diagram, explained →</a> · <a href="articles/layered-graphs.html">Layered graphs, explained →</a></p>
+</div></section>
+
+<section id="status"><div class="wrap">
+  <h2>Where it stands</h2>
+  <p class="sub">Tiramemsu is new: designed in September 2026 and grown in the open since. Here is what is measured, and what is not.</p>
+  <div class="grid two">
+    <div class="card"><h3>Specs before code</h3><p>About 118 000 lines of Rust in fourteen crates and four bindings, 57 capability specs written before the code (OpenSpec), and a design graph kept in sync (lat.md).</p></div>
+    <div class="card"><h3>SPARQL</h3><p>634 of 781 in-scope W3C tests pass (66 more are skipped: named-graph data, unsupported formats). Every failing one is listed with a reason, and an unexpected result fails the build.</p></div>
+    <div class="card"><h3>Cypher</h3><p>2 615 of 3 880 openCypher TCK scenarios (67 %). Temporal types and a few dual-view cases are deferred and listed.</p></div>
+    <div class="card"><h3>Speed</h3><p>SPARQL point query 20 µs at 100 000 statements. Exact vector search over 10 000 768-d vectors in 12 ms. At a million statements a triangle through hubs takes 21 ms on redb, 4.9 s on SQLite’s own plan and 55 s on Oxigraph, and the WatDiv snowflake F1 20 ms on redb against 23 ms on SQLite. <a href="benchmarks.html">SQLite, redb and Oxigraph compared, losses included</a>.</p></div>
+  </div>
+  <p class="note"><strong>Known limits.</strong> Erasure covers only values of predicates marked <code>sys:sensitive</code>, and a fork holds its own copy of each key, so an erase must reach the forks too (<code>tm erase --with-forks</code>). Forking a busy SQLite memory or a large redb one is not cheap yet. Vector search is exact, so its cost grows with the number of visible vectors; past about a million an approximate tier will be needed. redb is experimental: its files are about three times larger than SQLite’s and saved answers are not supported on it yet. Writes are full transactions with ids, history and schema checks, so raw insert speed is far below a plain triple store. There is no network server. In the browser the database is SQLite with a rollback journal and refuses query budgets and bulk import.</p>
+</div></section>
+
+<section><div class="wrap">
+  <h2>Keep digging</h2>
+  <div class="btns"><a class="btn" href="features.html">All features</a><a class="btn" href="features.html#matrix">Feature matrix</a><a class="btn" href="benchmarks.html">Benchmarks</a><a class="btn" href="paper/">Papers</a></div>
+</div></section>
+
+</main>
+
+<footer><div class="wrap">
+  <span>Tiramemsu · MIT OR Apache-2.0 · <a href="https://github.com/Volland/tiramemsu">github.com/Volland/tiramemsu</a></span>
+  <span><a href="https://bsky.app/profile/tiramemsu.com" rel="me">Bluesky @tiramemsu.com</a> · <a href="https://fosstodon.org/@vpavlyshyn" rel="me">Mastodon @vpavlyshyn@fosstodon.org</a></span>
+  <span><a href="impressum.html">Impressum</a> · <a href="datenschutz.html">Datenschutz</a> · <a href="agb.html">AGB</a></span>
+  <span>Static page: no scripts, no trackers, no external fonts. No tiramisu was harmed, and none was deleted.</span>
+</div></footer>
+</body>
+</html>

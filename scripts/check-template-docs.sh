@@ -10,7 +10,7 @@
 # preceded by `<!-- type -->` is a command the reader types and is not compared.
 #
 # Checked: quickstarts/**/README.md, demos/README.md, README.md and
-# site/index.html. In a template or demo README every code block needs one of
+# site/{index,quickstart}.html. In a template or demo README every code block needs one of
 # the two markers; in README.md and the site only marked blocks are compared.
 # In HTML a block is the <pre> element after the marker, compared as text (tags
 # stripped, entities decoded).
@@ -92,7 +92,7 @@ if (root / "demos" / "README.md").is_file():
     docs.append(root / "demos" / "README.md")
 for d in docs:
     check(d, strict=True)
-for d in (root / "README.md", root / "site" / "index.html"):
+for d in (root / "README.md", root / "site" / "index.html", root / "site" / "quickstart.html"):
     if d.is_file():
         check(d, strict=False)
 

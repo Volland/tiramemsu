@@ -31,7 +31,7 @@ page = f'''<!doctype html>
 <body>
 <header class="top"><div class="wrap">
   <a class="brand" href="../"><img src="../assets/logo.svg" alt="">Tiramemsu</a>
-  <nav class="menu"><a href="../#features">Features</a><a href="../#start">Quick start</a><a href="../datalog/">Datalog guide</a><a href="./" aria-current="page">ELPI guide</a><a href="../n3/">N3 book</a><a href="../articles/">Articles</a></nav>
+  <nav class="menu"><a href="../#why">Why</a><a href="../integrations/">Integrations</a><a href="../quickstart.html">Quick start</a><a href="../articles/">Docs</a><a href="https://github.com/Volland/tiramemsu">GitHub</a></nav>
 </div></header>
 
 <article class="post">

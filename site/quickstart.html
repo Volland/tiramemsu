@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quick start: tiramemsu</title>
+<meta name="description" content="Run a correctable assistant with one line, use tiramemsu from Python, Node.js or Rust, or give your agent a memory over MCP.">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="./"><img src="assets/logo.svg" alt="">Tiramemsu</a>
+  <nav class="menu"><a href="./#why">Why</a><a href="integrations/">Integrations</a><a href="quickstart.html" aria-current="page">Quick start</a><a href="articles/">Docs</a><a href="https://github.com/Volland/tiramemsu">GitHub</a></nav>
+</div></header>
+
+<main>
+<section class="intro"><div class="wrap">
+  <h1 class="page">Give me a memory</h1>
+  <p class="lead">Try a finished assistant, write a few lines of code, or connect the agent you already have.</p>
+</div></section>
+
+<section id="start"><div class="wrap">
+  <h2>Run one now</h2>
+  <p class="sub">One line runs a correctable assistant from its template. The first recall prints 2.9 seconds after the command, from an empty <code>uv</code> cache on an Apple M2 Max under macOS, wheel download included (measured with the 0.15.1 wheel). <a href="https://github.com/Volland/tiramemsu/tree/main/quickstarts">All four templates</a> · <a href="articles/demos.html">Demos</a></p>
+<!-- type -->
+<pre><code>uv run https://raw.githubusercontent.com/Volland/tiramemsu/v0.16.0/quickstarts/assistant/assistant.py</code></pre>
+  <p class="sub">The same story in three languages: a fact with a layer, a correction that keeps the layer, and the question “what did we believe before the correction?”. Pick a language.</p>
+  <div class="tabs">
+    <input type="radio" name="lang" id="tab-py" checked><label for="tab-py">Python</label>
+    <input type="radio" name="lang" id="tab-js" ><label for="tab-js">Node.js</label>
+    <input type="radio" name="lang" id="tab-rs" ><label for="tab-rs">Rust</label>
+    <div class="panel p-py">
+      <p class="install"><code>pip install tiramemsu</code> · Python 3.9 or later · <a href="https://pypi.org/project/tiramemsu/">PyPI</a></p>
+<pre><code><span class="k">from</span> tiramemsu <span class="k">import</span> Database, Iri
+
+V = <span class="s">"urn:tiramemsu:v:"</span>  <span class="c"># written `v:` in queries</span>
+alice, works_at, acme, globex, confidence = (
+    Iri(V + name) for name in (<span class="s">"alice"</span>, <span class="s">"worksAt"</span>, <span class="s">"acme"</span>, <span class="s">"globex"</span>, <span class="s">"confidence"</span>)
+)
+db = Database(<span class="s">"memory.db"</span>)
+
+<span class="c"># 1. A fact is a statement with its own id, so it can carry layers.</span>
+<span class="k">with</span> db.transact() <span class="k">as</span> tx:
+    job = tx.assert_(alice, works_at, acme)
+    tx.assert_(job, confidence, 0.8)
+fact = tx.report.asserted[0]
+
+<span class="c"># 2. Correct it: the layers are replayed on the new fact, nothing is deleted.</span>
+<span class="k">with</span> db.transact() <span class="k">as</span> tx:
+    tx.supersede(fact, o=globex)
+
+<span class="c"># 3. What is believed now, and what was believed before the correction?</span>
+q = <span class="s">"SELECT ?org WHERE { v:alice v:worksAt ?org }"</span>
+db.as_of(tx=1).sparql(q)   <span class="c"># acme</span>
+db.now().sparql(q)         <span class="c"># globex</span>
+
+<span class="c"># 4. The same store in Cypher: the confidence layer is a relationship property.</span>
+db.now().cypher(<span class="s">"MATCH (p)-[r:worksAt]-&gt;(o) RETURN p, o, r.confidence AS conf"</span>)  <span class="c"># conf = 0.8</span>
+</code></pre>
+    </div>
+    <div class="panel p-js">
+      <p class="install"><code>npm install @tiramemsu/node</code> · Node 18 or later · <a href="https://www.npmjs.com/package/@tiramemsu/node">npm</a></p>
+<pre><code><span class="k">import</span> { Database, iri } <span class="k">from</span> <span class="s">"@tiramemsu/node"</span>;
+
+<span class="k">const</span> v = (name) =&gt; iri(<span class="s">`urn:tiramemsu:v:${name}`</span>); <span class="c">// written `v:` in queries</span>
+<span class="k">const</span> [alice, worksAt, acme, globex, confidence] =
+  [<span class="s">"alice"</span>, <span class="s">"worksAt"</span>, <span class="s">"acme"</span>, <span class="s">"globex"</span>, <span class="s">"confidence"</span>].map(v);
+<span class="k">const</span> db = Database.open(<span class="s">"memory.db"</span>);
+
+<span class="c">// 1. A fact is a statement with its own id, so it can carry layers.</span>
+<span class="k">const</span> first = db.transact((tx) =&gt; {
+  <span class="k">const</span> job = tx.assert(alice, worksAt, acme);
+  tx.assert(job, confidence, 0.8);
+});
+
+<span class="c">// 2. Correct it: the layers are replayed on the new fact, nothing is deleted.</span>
+db.transact((tx) =&gt; { tx.supersede(first.asserted[0], { o: globex }); });
+
+<span class="c">// 3. What is believed now, and what was believed before the correction?</span>
+<span class="k">const</span> q = <span class="s">"SELECT ?org WHERE { v:alice v:worksAt ?org }"</span>;
+db.asOf({ tx: 1 }).sparql(q);   <span class="c">// acme</span>
+db.now().sparql(q);             <span class="c">// globex</span>
+
+<span class="c">// 4. The same store in Cypher: the confidence layer is a relationship property.</span>
+db.now().cypher(<span class="s">"MATCH (p)-[r:worksAt]-&gt;(o) RETURN p, o, r.confidence AS conf"</span>); <span class="c">// conf = 0.8</span>
+</code></pre>
+    </div>
+    <div class="panel p-rs">
+      <p class="install"><code>cargo add tiramemsu</code> · <a href="https://crates.io/crates/tiramemsu">crates.io</a></p>
+<pre><code><span class="k">let</span> db = Db::open(dir.join(<span class="s">"memory.db"</span>), OpenOptions::default())?;
+
+<span class="c">// 1. A fact is a statement with its own id, so it can carry layers.</span>
+db.transact(TxOptions::default(), |tx| {
+    <span class="k">let</span> eid = <span class="k">match</span> tx.assert(v(<span class="s">"alice"</span>), v(<span class="s">"worksAt"</span>), v(<span class="s">"acme"</span>), Valid::ALWAYS)? {
+        Asserted::New(e) | Asserted::Existing(e) =&gt; e,
+    };
+    tx.assert(Value::Stmt(eid), v(<span class="s">"confidence"</span>), &amp;conf, Valid::ALWAYS)?;
+    tx.assert(Value::Stmt(eid), v(<span class="s">"source"</span>), Value::str(<span class="s">"chat-2026-09-29"</span>), Valid::ALWAYS)?;
+    Ok(())
+})?;
+
+<span class="c">// 2. Correct it: the layers are replayed on the new fact, nothing is deleted.</span>
+<span class="k">let</span> corrected = db.transact(TxOptions::default(), |tx| {
+    tx.supersede(fact, Patch { o: Some(v(<span class="s">"globex"</span>)), ..Patch::default() })?; Ok(())
+})?;
+
+<span class="c">// 3. What is believed now, and what was believed before the correction?</span>
+<span class="k">let</span> q = <span class="s">"SELECT ?who ?org WHERE { ?who v:worksAt ?org }"</span>;
+db.as_of(TimeRef::Tx(corrected.t.0 - <span class="s">1</span>)).sparql(q)?;   <span class="c">// alice → acme</span>
+db.now().sparql(q)?;                                        <span class="c">// alice → globex</span>
+
+<span class="c">// 4. The same store in Cypher: the confidence layer is a relationship property.</span>
+db.now().cypher(<span class="s">"MATCH (p)-[r:worksAt]-&gt;(o) RETURN p, o, r.confidence"</span>, &amp;CypherParams::default())?; <span class="c">// 0.8</span></code></pre>
+      <p class="sub">This is <code>crates/tiramemsu/examples/quickstart.rs</code>; run it with <code>cargo run -p tiramemsu --example quickstart</code>. Setup lines are trimmed here.</p>
+    </div>
+  </div>
+  <p class="sub">Every binding wraps the same core, so all three see the same past. See the <a href="https://github.com/Volland/tiramemsu/tree/main/bindings">bindings</a> for the full API.</p>
+
+  <h3 id="agent">Use it from an agent</h3>
+  <p class="sub">No code needed: register the MCP server and the agent gets tools such as <code>assert</code>, <code>query</code>, <code>recall</code>, <code>checkpoint</code> and <code>fork</code>. <a href="articles/mcp-memory.html">How it works →</a></p>
+<pre><code><span class="c"># install from crates.io, then register it with Claude Code</span>
+cargo install tiramemsu-mcp
+claude mcp add tiramemsu -- tiramemsu-mcp --db ./memory.db --text-index</code></pre>
+  <p class="sub more">Next: <a href="articles/using-forks.html">work in a branch</a>, <a href="articles/memory-checkpoints.html">tag and revert</a>, or <a href="articles/vector-cookbook.html">recall by meaning</a>.</p>
+</div></section>
+
+<section id="airport"><div class="wrap">
+  <h2>The wrong airport, in full</h2>
+  <p class="sub">The story from the home page as one script. A fact is recorded with its author and reason, then corrected, and the same question is asked before and after.</p>
+<pre><code><span class="k">from</span> tiramemsu <span class="k">import</span> Database, Iri
+
+V, SYS = <span class="s">"urn:tiramemsu:v:"</span>, <span class="s">"urn:tiramemsu:sys:"</span>
+trip, departs = Iri(V + <span class="s">"trip"</span>), Iri(V + <span class="s">"departsFrom"</span>)
+author, reason = Iri(SYS + <span class="s">"author"</span>), Iri(SYS + <span class="s">"reason"</span>)
+db = Database(<span class="s">"memory.db"</span>)
+
+<span class="k">with</span> db.transact() <span class="k">as</span> tx:
+    fact = tx.assert_(trip, departs, <span class="s">"Lisbon"</span>)
+    tx.assert_(fact, Iri(V + <span class="s">"confidence"</span>), 0.6)
+    tx.meta(author, <span class="s">"calendar-bot"</span>)
+    tx.meta(reason, <span class="s">"imported an old invite"</span>)
+wrong = tx.report.asserted[0]
+
+<span class="k">with</span> db.transact() <span class="k">as</span> tx:
+    tx.supersede(wrong, o=<span class="s">"Porto"</span>)
+    tx.meta(author, <span class="s">"ana"</span>)
+    tx.meta(reason, <span class="s">"wrong airport"</span>)
+
+why = <span class="s">""</span>"SELECT ?city ?who ?why WHERE {
+  v:trip v:departsFrom ?city ~ ?fact .
+  ?fact tm:txAdded ?t . ?t sys:author ?who ; sys:reason ?why }<span class="s">""</span>"
+<span class="k">for</span> view <span class="k">in</span> (db.as_of(tx=1), db.now()):
+    <span class="k">for</span> row <span class="k">in</span> view.sparql(why):
+        <span class="k">print</span>(row[<span class="s">"city"</span>], <span class="s">"|"</span>, row[<span class="s">"who"</span>], <span class="s">"|"</span>, row[<span class="s">"why"</span>])</code></pre>
+  <p class="sub more">It prints:</p>
+<pre><code>Lisbon | calendar-bot | imported an old invite
+Porto | ana | wrong airport</code></pre>
+</div></section>
+
+</main>
+
+<footer><div class="wrap">
+  <span>Tiramemsu · MIT OR Apache-2.0 · <a href="https://github.com/Volland/tiramemsu">github.com/Volland/tiramemsu</a></span>
+  <span><a href="https://bsky.app/profile/tiramemsu.com" rel="me">Bluesky @tiramemsu.com</a> · <a href="https://fosstodon.org/@vpavlyshyn" rel="me">Mastodon @vpavlyshyn@fosstodon.org</a></span>
+  <span><a href="impressum.html">Impressum</a> · <a href="datenschutz.html">Datenschutz</a> · <a href="agb.html">AGB</a></span>
+  <span>Static page: no scripts, no trackers, no external fonts. No tiramisu was harmed, and none was deleted.</span>
+</div></footer>
+</body>
+</html>
