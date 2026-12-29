@@ -1530,9 +1530,15 @@ class Database:
         durability: Optional[str] = None,
         flush_interval_ms: Optional[int] = None,
         flush_commits: Optional[int] = None,
+        sqlite_cache_size: Optional[int] = None,
+        sqlite_mmap_size: Optional[int] = None,
         create: bool = False,
     ) -> None:
         options: Dict[str, Any] = {}
+        if sqlite_cache_size is not None:
+            options["sqliteCacheSize"] = sqlite_cache_size
+        if sqlite_mmap_size is not None:
+            options["sqliteMmapSize"] = sqlite_mmap_size
         if backend is not None:
             options["backend"] = backend
         if durability is not None:

@@ -493,6 +493,23 @@ fn open_options_are_checked() {
     assert_eq!(db.call("info", &J::Null).unwrap()["readers"], 2);
 }
 
+// json-bridge "One call surface": scenario SQLite memory options
+#[test]
+fn sqlite_memory_options_reach_the_core() {
+    let defaults = Database::open_options(&J::Null).unwrap();
+    let set = Database::open_options(&json!({ "sqliteCacheSize": 1 << 20, "sqliteMmapSize": 0 }))
+        .unwrap();
+    assert_eq!(set.sqlite_cache_size, 1 << 20);
+    assert_eq!(set.sqlite_mmap_size, 0);
+    let one = Database::open_options(&json!({ "sqliteMmapSize": 1u64 << 30 })).unwrap();
+    assert_eq!(one.sqlite_mmap_size, 1 << 30);
+    assert_eq!(one.sqlite_cache_size, defaults.sqlite_cache_size);
+    for bad in [json!(-1), json!("1GB")] {
+        let e = Database::open_options(&json!({ "sqliteMmapSize": bad })).unwrap_err();
+        assert_eq!(e.code(), "InvalidArgument");
+    }
+}
+
 // json-bridge "Query results": SPARQL rows with provenance
 // @tg: verifies:: [[tests#Query Provenance#Bridge Returns Provenance]] {since: "2026-09-30", level: unit}
 #[test]

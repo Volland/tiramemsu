@@ -198,7 +198,9 @@ Every failure throws a `TiramemsuError` with a `code`:
 
 ## Options
 
-`Database.open(path, options?)` accepts `readers`, `busyTimeoutMs`, `termCacheCapacity`, `optimizeEvery`, `pathMaxHops`, `pathMaxStates`, `readerTimeoutMs`, `textIndex` (a boolean), `lftj` (a boolean) and `lftjMinRows`. Anything else is rejected.
+`Database.open(path, options?)` accepts `readers`, `busyTimeoutMs`, `termCacheCapacity`, `optimizeEvery`, `pathMaxHops`, `pathMaxStates`, `readerTimeoutMs`, `textIndex` (a boolean), `lftj` (a boolean), `lftjMinRows`, `sqliteCacheSize` and `sqliteMmapSize` (bytes). Anything else is rejected.
+
+Each reader maps up to `sqliteMmapSize` bytes of the file (default 256 MiB, 0 turns it off, and SQLite stops at just under 2 GiB). Raise it when several threads read a file larger than that.
 
 `lftj: true` routes pure cyclic patterns (triangles and longer cycles) to the native leapfrog-triejoin operator once some pattern matches at least `lftjMinRows` statements (default 100000; 0 = always). Results are the same either way; `view.explainSparql(text)` shows the route and, when a region stayed in SQL, why:
 

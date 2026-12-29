@@ -7,7 +7,7 @@ Defines the shared JSON call surface that the Node.js and Python packages wrap. 
 
 ### Requirement: One call surface
 
-The bridge SHALL expose `Database::open(path, options)` and `Database::call(op, args)`, and `call_text(op, args)` over JSON text. `call` SHALL accept the reads `sparql`, `cypher`, `triples`, `path`, `events`, `graphs`, `graphMembers`, `values`, `dependents` and `bundle`, the writes `transact`, `cypherWrite` and `with`, and `optimize` and `info`. An unknown operation SHALL fail with code `InvalidArgument`. `open` SHALL accept only the options `readers`, `busyTimeoutMs`, `termCacheCapacity`, `optimizeEvery`, `pathMaxHops` and `pathMaxStates`, and SHALL reject any other key with `InvalidArgument`.
+The bridge SHALL expose `Database::open(path, options)` and `Database::call(op, args)`, and `call_text(op, args)` over JSON text. `call` SHALL accept the reads `sparql`, `cypher`, `triples`, `path`, `events`, `graphs`, `graphMembers`, `values`, `dependents` and `bundle`, the writes `transact`, `cypherWrite` and `with`, and `optimize` and `info`. An unknown operation SHALL fail with code `InvalidArgument`. `open` SHALL accept only the options `readers`, `busyTimeoutMs`, `termCacheCapacity`, `optimizeEvery`, `pathMaxHops`, `pathMaxStates`, `sqliteCacheSize` and `sqliteMmapSize`, and SHALL reject any other key with `InvalidArgument`.
 
 #### Scenario: Unknown operation
 - **WHEN** `call("nope", {})` is called
@@ -16,6 +16,10 @@ The bridge SHALL expose `Database::open(path, options)` and `Database::call(op, 
 #### Scenario: Unknown open option
 - **WHEN** `Database::open(path, {"bogus": 1})` is called
 - **THEN** it fails with code `InvalidArgument` and creates no database
+
+#### Scenario: SQLite memory options
+- **WHEN** a database is opened with `{"sqliteMmapSize": 1073741824}`
+- **THEN** each pooled reader asks SQLite to map up to 1 GiB of the file, and a negative or non-numeric value fails with `InvalidArgument`
 
 #### Scenario: Reader count option
 - **WHEN** a database is opened with `{"readers": 2}` and `call("info")` is called

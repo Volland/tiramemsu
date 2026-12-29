@@ -15,6 +15,7 @@ OpenSpec changes in `openspec/changes/archive/`.
 
 ### Added
 
+- `sqliteCacheSize` and `sqliteMmapSize` as open options of the JSON bridge, `sqlite_cache_size` and `sqlite_mmap_size` in Python, and the same two in Node's `OpenOptions`. The Rust `OpenOptions` already had both.
 - `Limit::SchedulingSearch` (`schedulingSearch` in JSON): eyeron's new step limit on ordering rules that introduce existentials.
 - A `tm-n3` test that fails if `cargo tree -e normal -p tm-n3` lists an HTTP client or `ring`.
 - `tiramemsu-ingest`: `IngestPlan.replan()` plans the same sources again after `StalePlan` with the run's recorded model responses, and `RecordedModel(record, match="chunk")` matches a request by its chunk, ignoring the known facts in the system prompt.

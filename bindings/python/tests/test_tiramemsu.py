@@ -869,6 +869,17 @@ class TestQueryBudgets:
         assert db.now().triples() == []
         assert db.info()["readers"] == 1
 
+    def test_sqlite_memory_options(self, tmp_path: Any) -> None:
+        path = str(tmp_path / "m.db")
+        with Database(path, sqlite_cache_size=1 << 20, sqlite_mmap_size=1 << 30) as db:
+            with db.transact() as tx:
+                tx.assert_(iri("a"), iri("p"), "one")
+        with Database(path, sqlite_mmap_size=0) as db:
+            assert [t.o for t in db.now().triples()] == ["one"]
+        with pytest.raises(TiramemsuError) as e:
+            Database(path, sqlite_mmap_size=-1)
+        assert e.value.code == "InvalidArgument"
+
 
 # ----------------------------------------------------------------------- bulk import
 
