@@ -556,6 +556,15 @@ describe("query budgets", () => {
       expect(db.info().readers).toBe(1);
     } finally { cleanup(dir); }
   });
+
+  it("opens with SQLite memory options", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tiramemsu-test-"));
+    try {
+      const db = Database.open(join(dir, "m.db"), { sqliteCacheSize: 2 ** 20, sqliteMmapSize: 2 ** 30 });
+      expect(db.now().triples()).toEqual([]);
+      expect(() => Database.open(join(dir, "m.db"), { sqliteMmapSize: -1 })).toThrow(/sqliteMmapSize/);
+    } finally { cleanup(dir); }
+  });
 });
 
 describe("bulk import", () => {

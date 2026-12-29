@@ -198,7 +198,9 @@ Every failure raises `TiramemsuError` with a `.code`:
 
 ## Options
 
-`Database(path, readers=, busy_timeout_ms=, term_cache_capacity=, optimize_every=, path_max_hops=, path_max_states=, reader_timeout_ms=, text_index=, lftj=, lftj_min_rows=)`. It works as a context manager, and Python threads can query one `Database` in parallel, because the GIL is released during each call.
+`Database(path, readers=, busy_timeout_ms=, term_cache_capacity=, optimize_every=, path_max_hops=, path_max_states=, reader_timeout_ms=, text_index=, lftj=, lftj_min_rows=, sqlite_cache_size=, sqlite_mmap_size=)`. It works as a context manager, and Python threads can query one `Database` in parallel, because the GIL is released during each call.
+
+Each reader maps up to `sqlite_mmap_size` bytes of the file (default 256 MiB, 0 turns it off, and SQLite stops at just under 2 GiB). Raise it when several threads read a file larger than that. `sqlite_cache_size` is the writer's page cache in bytes (default 64 MiB).
 
 `lftj=True` routes pure cyclic patterns (triangles and longer cycles) to the native leapfrog-triejoin operator once some pattern matches at least `lftj_min_rows` statements (default 100000; 0 = always). Results are the same either way; `view.explain_sparql(text)` shows the route and, when a region stayed in SQL, why:
 

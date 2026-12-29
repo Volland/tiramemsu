@@ -491,6 +491,10 @@ export interface OpenOptions {
   flushIntervalMs?: number;
   /** redb group commit: a normal commit after this many non-durable ones is durable (default 1000). */
   flushCommits?: number;
+  /** SQLite: the writer's page cache in bytes (default 64 MiB; 0 leaves SQLite's own default). */
+  sqliteCacheSize?: number;
+  /** SQLite: how much of the file each reader maps into memory, in bytes (default 256 MiB; 0 turns it off). SQLite caps it at just under 2 GiB. */
+  sqliteMmapSize?: number;
   /** Fail with `AlreadyExists` when the file exists (default: false). */
   create?: boolean;
 }

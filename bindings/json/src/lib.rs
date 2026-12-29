@@ -324,7 +324,8 @@ impl Database {
     /// estimate threshold), `backend` (`"auto"`, `"sqlite"` or `"redb"`: the
     /// backend of a new file; an existing file is detected), `durability`
     /// (`"normal"`, `"immediate"` or `"none"`), `flushIntervalMs` and
-    /// `flushCommits` (redb group commit) and `create` (a boolean: fail with
+    /// `flushCommits` (redb group commit), `sqliteCacheSize` and `sqliteMmapSize`
+    /// (bytes; SQLite only) and `create` (a boolean: fail with
     /// `AlreadyExists` when the file exists); anything else is rejected.
     pub fn open(path: &str, options: &J) -> Res<Database> {
         let opts = Database::open_options(options)?;
@@ -397,6 +398,8 @@ impl Database {
                     "busyTimeoutMs" => opts.busy_timeout = Duration::from_millis(n),
                     "termCacheCapacity" => opts.term_cache_capacity = n as usize,
                     "optimizeEvery" => opts.optimize_every = n,
+                    "sqliteCacheSize" => opts.sqlite_cache_size = n as usize,
+                    "sqliteMmapSize" => opts.sqlite_mmap_size = n as usize,
                     "pathMaxHops" => opts.path_max_hops = n as u32,
                     "pathMaxStates" => opts.path_max_states = n as usize,
                     "readerTimeoutMs" => opts.reader_timeout = Some(Duration::from_millis(n)),

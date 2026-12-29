@@ -159,6 +159,7 @@ The error enum is `#[non_exhaustive]`. Each OpenSpec change adds the variants it
 | `path_max_hops` | 15 | `add-path-engine` |
 | `path_max_states` | 1 000 000 | `add-path-engine` |
 | `reader_timeout` | `None` (wait for a reader without limit); past it a read fails with `PoolTimeout` | `add-query-budgets` |
+| `sqlite_cache_size`, `sqlite_mmap_size` | 64 MiB, 256 MiB; the writer's page cache and how much of the file each pooled reader maps ([[storage#Schema]]). SQLite caps the map at just under 2 GiB | `optimize-storage-and-query-performance` |
 | `text_index` | false; true builds the derived text index at open (ignored without FTS5) | `add-text-retrieval` |
 | `backend` | `Auto` (detect existing files, create new ones on SQLite); `Sqlite` or `Redb` choose the backend of a new file and refuse a file of the other with `BackendMismatch` ([[backends#Backend Detection and CLI]]) | `add-redb-backend` |
 | `durability` | `Normal`; `Immediate` and `None` trade speed for how many of the newest commits a crash may lose ([[backends#Durability Modes]]) | `add-redb-backend` |
