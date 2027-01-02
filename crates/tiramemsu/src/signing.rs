@@ -67,7 +67,7 @@ pub fn key_id(public_key: &[u8; 32]) -> String {
     s
 }
 
-fn invalid(reason: impl Into<String>) -> Error {
+pub(crate) fn invalid(reason: impl Into<String>) -> Error {
     Error::SignatureInvalid {
         reason: reason.into(),
     }
@@ -75,7 +75,7 @@ fn invalid(reason: impl Into<String>) -> Error {
 
 /// RFC 8785 canonical form. Bundle JSON holds strings, integers, booleans, arrays
 /// and objects only, so number formatting is the integer form; a float is refused.
-fn canonical(j: &J, out: &mut String) -> Result<()> {
+pub(crate) fn canonical(j: &J, out: &mut String) -> Result<()> {
     match j {
         J::Null => out.push_str("null"),
         J::Bool(b) => out.push_str(if *b { "true" } else { "false" }),

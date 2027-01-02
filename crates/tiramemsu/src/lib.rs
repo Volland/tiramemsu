@@ -57,6 +57,8 @@ mod saved;
 mod sealing;
 #[cfg(feature = "signing")]
 mod signing;
+#[cfg(feature = "signing-pq")]
+mod signing_pq;
 #[cfg(feature = "sparql")]
 mod sparql;
 mod sync;
@@ -103,6 +105,11 @@ pub use saved::{
 pub use sealing::SealKeyInfo;
 #[cfg(feature = "signing")]
 pub use signing::{SignedBundle, SignedImport, TrustPolicy, SIGNED_BUNDLE_FORMAT};
+#[cfg(feature = "signing-pq")]
+pub use signing_pq::{
+    CompositePublicKey, CompositeSigningKey, CompositeTrustPolicy, SignedBundleV2, SignedImportV2,
+    ALG_COMPOSITE, SIGNED_BUNDLE_FORMAT_V2,
+};
 #[cfg(feature = "sparql")]
 pub use sparql::{SparqlOptions, SparqlResult};
 pub use sync::{MergePreview, PeerAssignment, SyncPeer};
