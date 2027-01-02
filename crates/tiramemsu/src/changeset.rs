@@ -252,6 +252,8 @@ impl ChangeSetFormat for ChangeSet {
             origins,
             statements,
             retractions,
+            // the exporter's own report; it is not part of the wire form
+            excluded: Vec::new(),
         })
     }
 }

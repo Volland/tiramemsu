@@ -96,6 +96,9 @@ pub struct ChangeSet {
     pub statements: Vec<ChangeStatement>,
     /// Retractions, by statement id.
     pub retractions: Vec<ChangeRetraction>,
+    /// With a graph filter: the statements left out because their closure reaches outside the
+    /// named graphs, so the receiver can tell a boundary from an empty range. Empty otherwise.
+    pub excluded: Vec<CanonId>,
 }
 
 /// Which statements an export keeps; whole closures only.
@@ -334,7 +337,10 @@ pub fn export_changes(
                 continue;
             }
             match load_row(store, t)? {
-                Some(row) if ids.travels(store, &row, opts.metadata)? => {
+                Some(row)
+                    if ids.travels(store, &row, opts.metadata)?
+                        && graphs.as_ref().is_none_or(|g| g.contains(&t)) =>
+                {
                     rows.insert(t, row);
                     queue.push(t);
                 }
@@ -433,6 +439,17 @@ pub fn export_changes(
         .into_iter()
         .filter(|o| mentioned.contains(&o.n))
         .collect();
+    // a named-graph export reports what its boundary cut off, by canonical id
+    let mut excluded_ids: Vec<CanonId> = Vec::new();
+    if graphs.is_some() {
+        let mut sorted: Vec<i64> = excluded.iter().copied().collect();
+        sorted.sort_unstable();
+        for e in sorted {
+            if let Some(id) = canon_of(&ctx, ObjectId::from_raw(e)) {
+                excluded_ids.push(id);
+            }
+        }
+    }
     Ok(ChangeSet {
         source_uuid,
         origin: own,
@@ -441,6 +458,7 @@ pub fn export_changes(
         origins,
         statements,
         retractions,
+        excluded: excluded_ids,
     })
 }
 
