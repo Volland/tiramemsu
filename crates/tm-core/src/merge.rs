@@ -300,7 +300,7 @@ pub fn export_changes(
     }
     // 2. which touched rows are roots: allowed by kind, filter and graph
     let graphs = match &opts.filter {
-        Some(f) if !f.graphs.is_empty() => Some(graph_members(store, &f.graphs)?),
+        Some(f) if !f.graphs.is_empty() => Some(graph_scope(store, &f.graphs)?),
         _ => None,
     };
     let mut rows: BTreeMap<i64, Row> = BTreeMap::new();
@@ -312,7 +312,9 @@ pub fn export_changes(
         if let Some(f) = &opts.filter {
             let p_iri = ids.iri(store, r.p)?;
             let by_pred = f.predicates.is_empty() || f.predicates.contains(&p_iri);
-            let by_graph = graphs.as_ref().is_none_or(|g| g.contains(&r.eid));
+            let by_graph = graphs
+                .as_ref()
+                .is_none_or(|g| g.members.contains(&r.eid) || g.memberships.contains(&r.eid));
             if !(by_pred && by_graph) {
                 continue;
             }
@@ -339,7 +341,7 @@ pub fn export_changes(
             match load_row(store, t)? {
                 Some(row)
                     if ids.travels(store, &row, opts.metadata)?
-                        && graphs.as_ref().is_none_or(|g| g.contains(&t)) =>
+                        && graphs.as_ref().is_none_or(|g| g.members.contains(&t)) =>
                 {
                     rows.insert(t, row);
                     queue.push(t);
@@ -482,9 +484,21 @@ fn cterm(
     })
 }
 
-/// Eids that are members of one of the graphs (`sys:inGraph` rows live now).
-fn graph_members(store: &dyn ReadStore, graphs: &[String]) -> Result<HashSet<i64>> {
-    let mut out = HashSet::new();
+/// The statements of the named graphs and the `sys:inGraph` rows that place them there.
+struct GraphScope {
+    /// Statements that are members of one of the graphs: live now, or retracted together with
+    /// their membership (a cascade), so a retraction in the range still belongs to its graph.
+    /// A statement whose membership was retracted on its own has left the graph and is not one.
+    members: HashSet<i64>,
+    /// The membership rows themselves, which travel with the statements they place.
+    memberships: HashSet<i64>,
+}
+
+fn graph_scope(store: &dyn ReadStore, graphs: &[String]) -> Result<GraphScope> {
+    let mut out = GraphScope {
+        members: HashSet::new(),
+        memberships: HashSet::new(),
+    };
     let Some(ig) = crate::term::lookup_value(store, &Value::iri(vocab::SYS_IN_GRAPH))? else {
         return Ok(out);
     };
@@ -497,8 +511,16 @@ fn graph_members(store: &dyn ReadStore, graphs: &[String]) -> Result<HashSet<i64
             p: Some(ig.raw()),
             o: Some(gid.raw()),
         };
-        for r in store.scan(pat, Scope::Live)? {
-            out.insert(r?.s);
+        for r in store.scan(pat, Scope::All)? {
+            let r = r?;
+            let kept = match r.t_ret {
+                None => true,
+                Some(t) => load_row(store, r.s)?.is_some_and(|st| st.t_ret == Some(t)),
+            };
+            if kept {
+                out.members.insert(r.s);
+                out.memberships.insert(r.eid);
+            }
         }
     }
     Ok(out)
